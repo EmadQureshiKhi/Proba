@@ -1,0 +1,38 @@
+{
+  "name": "proba",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.7.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --parallel typecheck",
+    "lint": "eslint .",
+    "test": "pnpm -r test",
+    "killtest": "tsx tests/e2e/killtest.ts",
+    "proba": "NODE_OPTIONS=--no-deprecation tsx apps/server/src/cli/proba.ts",
+    "dev": "NODE_OPTIONS=--no-deprecation tsx apps/server/src/cli/proba.ts dev",
+    "bootstrap": "NODE_OPTIONS=--no-deprecation tsx apps/server/src/cli/proba.ts bootstrap",
+    "proba:seed-demo": "NODE_OPTIONS=--no-deprecation tsx apps/server/src/cli/seed-demo.ts",
+    "verify": "NODE_OPTIONS=--no-deprecation tsx scripts/verify.ts",
+    "tunnel": "tsx scripts/tunnel.ts"
+  },
+  "pnpm": {
+    "overrides": {
+      "@nervosnetwork/fiber-js": "0.10.1"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
+    "eslint": "10.17.0",
+    "pg": "8.23.1",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

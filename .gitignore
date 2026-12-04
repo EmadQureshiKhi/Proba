@@ -1,0 +1,37 @@
+/internal/
+/BRIEF.md
+
+# Agent notes and settings (kept local, never published)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+.env
+.env.*
+!.env.example
+node_modules
+target
+dist
+build
+.next
+.turbo
+artifacts
+*.log
+keys/
+*.key
+*-keypair.json
+.DS_Store
+
+# Local runtime state (nodes, database, evidence uploads, test output)
+.data/
+uploads/
+test-results/
+playwright-report/
+coverage/
+*.tsbuildinfo
+
+# Web screenshot output
+apps/web/e2e/screenshots/
+
+
+tools/.venv/
