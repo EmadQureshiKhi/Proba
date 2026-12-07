@@ -1,0 +1,143 @@
+/*
+ * Proba design tokens. Warm paper ground, white panels, near-black ink and one coral accent for the thing that
+ * matters on each screen. Money states keep their own tints so "locked", "paid" and "returned" read the same
+ * everywhere; paid is green, never coral. Every text pair here meets WCAG AA (4.5:1) on its intended background;
+ * coral itself is a fill (with ink text on it, 6:1), and text in the accent uses --brand-ink.
+ */
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Pixel";
+  src: url("../assets/fonts/GeistPixel-Square.woff2") format("woff2");
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Ground and surfaces */
+  --paper: #f6f3ee;
+  --surface: #ffffff;
+  --surface-sunk: #f1ede6;
+  --surface-raised: #ffffff;
+  --surface-foot: #fbf9f6;
+  --line: #e7e2d9;
+  --line-strong: #d3ccc0;
+  --field-line: #8c867d; /* 3.6:1 on white, for input borders */
+
+  /* Ink */
+  --ink: #121110;
+  --ink-2: #34312d;
+  --ink-3: #65615a;
+  --ink-inverse: #ffffff;
+
+  /* Accent: coral. A fill with ink on it; --brand-ink for accent text on light grounds. */
+  --brand: #ff5a1f;
+  --brand-hover: #ff6e3a;
+  --brand-press: #e8501a;
+  --on-brand: #121110;
+  --brand-ink: #b33a08;
+  --brand-tint: #fff0e8;
+  --brand-tint-strong: #ffd2bd;
+  --brand-line: #ffc4a8;
+
+  /* Money and review states */
+  --locked: #8a5300;
+  --locked-tint: #fcf0d9;
+  --locked-line: #ecd3a0;
+  --settled: #1c7a45;
+  --settled-tint: #e6f3ea;
+  --settled-line: #b9dcc5;
+  --returned: #3d5a80;
+  --returned-tint: #e8eef5;
+  --review: #3f4ba8;
+  --review-tint: #eceefb;
+  --danger: #b42318;
+  --danger-tint: #fdecea;
+  --danger-line: #f3c2bd;
+  --warn: #8a5300;
+  --warn-tint: #fcf0d9;
+
+  /* Meter fills (graphics, 3:1 against white or paper) */
+  --fill-paid: #1c7a45;
+  --fill-reserved: #6a75c9;
+  --fill-locked: #d79a2b;
+  --fill-returned: #7f97b8;
+  /* Striped "returned": money on its way back to the builder. */
+  --fill-returning: repeating-linear-gradient(135deg, #7f97b8 0 3px, #c3cfdf 3px 6px);
+
+  /* Focus: a dark coral outline (4.7:1 on paper) with a soft coral halo. */
+  --focus: #c2410c;
+  --focus-ring: 0 0 0 3px rgba(255, 90, 31, 0.3);
+
+  /* Type */
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: "Geist Pixel", "Geist Mono", ui-monospace, monospace;
+  --text-2xs: 0.6875rem; /* 11 */
+  --text-xs: 0.75rem; /* 12 */
+  --text-sm: 0.8125rem; /* 13 */
+  --text-md: 0.9375rem; /* 15 */
+  --text-base: 1rem; /* 16 */
+  --text-lg: 1.125rem; /* 18 */
+  --text-xl: 1.375rem; /* 22 */
+  --text-2xl: 1.75rem; /* 28 */
+  --text-3xl: 2.25rem; /* 36 */
+  --text-4xl: 3rem; /* 48 */
+  --leading-tight: 1.15;
+  --leading-snug: 1.3;
+  --leading-body: 1.55;
+  --caps-track: 0.12em;
+
+  /* Space (4 px base) */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --s9: 96px;
+
+  /* Shape */
+  --r1: 8px;
+  --r2: 10px;
+  --r3: 14px;
+  --r4: 20px;
+  --pill: 999px;
+  --shadow-1: 0 1px 2px rgba(18, 17, 16, 0.04);
+  --shadow-2: 0 1px 2px rgba(18, 17, 16, 0.04), 0 10px 28px -16px rgba(18, 17, 16, 0.14);
+  --shadow-3: 0 2px 6px rgba(18, 17, 16, 0.05), 0 28px 70px -24px rgba(18, 17, 16, 0.32);
+
+  /* Layout */
+  --page-max: 1120px;
+  --page-narrow: 720px;
+  --header-h: 56px;
+  --sidebar-w: 264px;
+  --tap: 44px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-1: 120ms;
+  --dur-2: 220ms;
+  --dur-3: 420ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+  }
+}
