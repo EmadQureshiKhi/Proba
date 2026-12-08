@@ -1,0 +1,143 @@
+/**
+ * One typed function per Proba API endpoint. Screens import these, never raw paths.
+ * Shapes come from @proba/shared (the contract the server validates against).
+ */
+import type {
+  AttestationDto,
+  BuilderCampaignDto,
+  DeleteRecordingDto,
+  EnrollmentDto,
+  TaskFeedDetailDto,
+  ChannelDto,
+  ClaimDto,
+  CreateCampaignBody,
+  InvoiceRequestDto,
+  MeDto,
+  OpsAppealDto,
+  OpsEvidenceDto,
+  OpsOverviewDto,
+  PayoutDto,
+  PublicCampaignDto,
+  RegisterOptionsBody,
+  ReportDto,
+  StatsDto,
+  StepInput,
+  SubmissionDetailDto,
+  SubmissionDto,
+  SubmitClaimBody,
+  TrancheDto,
+} from "@proba/shared";
+import { api, type HubInfo } from "./client";
+
+const enc = encodeURIComponent;
+
+// ---------- Auth ----------
+export interface PasskeyOptionsResponse {
+  options: Record<string, unknown>;
+  prfSalt: string;
+}
+export const auth = {
+  registerOptions: (body: RegisterOptionsBody) => api<PasskeyOptionsResponse>("/api/auth/register/options", { body }),
+  registerVerify: (response: Record<string, unknown>) => api<MeDto>("/api/auth/register/verify", { body: { response } }),
+  loginOptions: () => api<PasskeyOptionsResponse>("/api/auth/login/options", { body: {} }),
+  loginVerify: (response: Record<string, unknown>) => api<MeDto>("/api/auth/login/verify", { body: { response } }),
+  logout: () => api<{ ok: true }>("/api/auth/logout", { method: "POST", body: {} }),
+};
+
+// ---------- Me and wallet ----------
+export interface SponsorshipDto {
+  status: string;
+  txHash: string | null;
+  amountShannons: string;
+  error: string | null;
+}
+export const me = {
+  get: () => api<MeDto>("/api/me"),
+  registerNode: (pubkey: string, ckbAddress: string) =>
+    api<{ pubkey: string; ckbAddress: string; replaced: boolean }>("/api/me/node", { body: { pubkey, ckbAddress } }),
+  requestSponsor: () => api<{ txHash: string | null; status: string; amountShannons: string }>("/api/me/sponsor", { method: "POST", body: {} }),
+  sponsor: () => api<{ sponsorship: SponsorshipDto | null }>("/api/me/sponsor"),
+  channel: () => api<ChannelDto>("/api/me/channel"),
+  presence: () => api<{ woke: number }>("/api/me/presence", { method: "POST", body: {} }),
+  payouts: () => api<{ payouts: PayoutDto[] }>("/api/me/payouts"),
+  invoiceRequests: () => api<{ requests: InvoiceRequestDto[] }>("/api/me/invoice-requests"),
+  attachPayoutInvoice: (payoutId: string, invoice: string) => api<{ ok: true }>(`/api/payouts/${enc(payoutId)}/invoice`, { body: { invoice } }),
+  submissions: () => api<{ submissions: SubmissionDto[] }>("/api/me/submissions"),
+  /** Delete the tester's own recording once its step is decided; the evidence hash stays on the report. */
+  deleteRecording: (submissionId: string) => api<DeleteRecordingDto>(`/api/me/submissions/${enc(submissionId)}/recording`, { method: "DELETE" }),
+  /** Labelled custodial fallback wallet: Proba holds this balance. */
+  custodial: () => api<{ custodial: true; balanceShannons: string; entries: Array<Record<string, unknown>> }>("/api/me/custodial"),
+  tasks: () => api<TaskFeedDetailDto>("/api/me/tasks"),
+};
+
+export const hub = {
+  info: () => api<HubInfo>("/api/hub"),
+};
+
+// ---------- Builder ----------
+export type UpdateCampaignInput = Partial<Omit<CreateCampaignBody, "template">> & { steps?: StepInput[] };
+
+export const campaigns = {
+  /** The signed-in builder's campaigns, newest first. */
+  mine: () => api<{ campaigns: BuilderCampaignDto[] }>("/api/campaigns"),
+  create: (body: CreateCampaignBody) => api<BuilderCampaignDto>("/api/campaigns", { body }),
+  get: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}`),
+  update: (id: string, body: UpdateCampaignInput) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}`, { method: "PATCH", body }),
+  requestTranches: (id: string, count: number) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches`, { body: { count } }),
+  /** Ask the hub to look at tranche holds now (call right after the wallet paid one); returns every tranche. */
+  checkTranches: (id: string) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches/check`, { method: "POST", body: {} }),
+  publish: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/publish`, { body: { policyAttested: true } }),
+  reviewQueue: (id: string) => api<{ submissions: SubmissionDto[] }>(`/api/campaigns/${enc(id)}/review-queue`),
+  close: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/close`, { body: {} }),
+  report: (id: string) => api<ReportDto>(`/api/campaigns/${enc(id)}/report`),
+  reportUrl: (id: string, format: "csv" | "json") => `/api/campaigns/${enc(id)}/report?format=${format}`,
+};
+
+export const submissions = {
+  approve: (id: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/approve`, { body: {} }),
+  reject: (id: string, reason: string, note?: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/reject`, { body: { reason, note } }),
+  appeal: (id: string, note: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/appeal`, { body: { note } }),
+};
+
+export const tranches = {
+  /** Builder's node issues an invoice for the unused remainder of a partly used tranche. */
+};
+
+// ---------- Tester ----------
+export interface PaymentInvoiceDto {
+  invoice: string;
+  amountShannons: string;
+  /** True when the payee is Proba's own sample merchant rather than the builder's app node. */
+  sampleMerchant?: boolean;
+  payeeName?: string;
+}
+
+export const tester = {
+  campaign: (slug: string) => api<PublicCampaignDto>(`/api/c/${enc(slug)}`),
+  enroll: (campaignId: string) => api<EnrollmentDto>(`/api/campaigns/${enc(campaignId)}/enroll`, { body: {} }),
+  claim: (stepId: string, occurrenceKey?: string) => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey } }),
+  /** Upload path; use uploadEvidence() for progress. */
+  evidencePath: (claimId: string) => `/api/claims/${enc(claimId)}/evidence`,
+  submit: (claimId: string, body: SubmitClaimBody) => api<SubmissionDto>(`/api/claims/${enc(claimId)}/submit`, { body }),
+  paymentInvoice: (claimId: string) => api<PaymentInvoiceDto>(`/api/claims/${enc(claimId)}/payment-invoice`, { method: "POST", body: {} }),
+  attest: (claimId: string) => api<AttestationDto>(`/api/claims/${enc(claimId)}/attest`, { body: {} }),
+};
+
+// ---------- Ops ----------
+export const ops = {
+  overview: () => api<OpsOverviewDto>("/api/ops/overview"),
+  /** Operator-route appeals: "open" ones, or "all" of them. */
+  appeals: (status: "open" | "all") => api<{ appeals: OpsAppealDto[] }>(`/api/ops/appeals?status=${status}&route=operator`),
+  decideAppeal: (id: string, decision: "uphold" | "overturn", note?: string) => api<SubmissionDetailDto>(`/api/ops/appeals/${enc(id)}/decide`, { body: note ? { decision, note } : { decision } }),
+  /** Every recording with this evidence hash (404 when none). */
+  findEvidence: (sha256: string) => api<{ recordings: OpsEvidenceDto[] }>(`/api/ops/evidence?sha256=${enc(sha256)}`),
+  deleteEvidence: (uploadId: string) => api<{ deleted: boolean; recording: OpsEvidenceDto }>(`/api/ops/evidence/${enc(uploadId)}`, { method: "DELETE" }),
+};
+
+export const STREAM_PATH = "/api/stream";
+
+// ---------- Public stats ----------
+export const stats = {
+  /** Live counters for the landing page; the server recomputes them at most once a minute. */
+  get: () => api<StatsDto>("/api/stats"),
+};
