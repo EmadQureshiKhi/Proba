@@ -1,0 +1,120 @@
+/**
+ * Mock mode only: a short, playable sample "screen recording" so the review player has something real to
+ * play. Drawn on a canvas because this is a fixture generator, not the evidence recorder (which records the
+ * display stream directly).
+ */
+let clip: Promise<string | null> | null = null;
+const CACHE = "proba-mock-clip-v2";
+
+/** The clip is cached in localStorage, so only the very first load waits about 2.5 s to record it. */
+export function sampleClipUrl(): Promise<string | null> {
+  clip ??= fromCache() ?? makeClip().catch(() => null);
+  return clip;
+}
+
+function fromCache(): Promise<string | null> | null {
+  try {
+    const raw = localStorage.getItem(CACHE);
+    if (!raw) return null;
+    const [type, b64] = raw.split("|");
+    const bin = atob(b64 ?? "");
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    return Promise.resolve(URL.createObjectURL(new Blob([bytes], { type: type ?? "video/webm" })));
+  } catch {
+    return null;
+  }
+}
+
+async function remember(blob: Blob): Promise<void> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  try {
+    localStorage.setItem(CACHE, `${blob.type}|${btoa(bin)}`);
+  } catch {
+    // Too big for storage: regenerate next time.
+  }
+}
+
+async function makeClip(): Promise<string | null> {
+  if (typeof MediaRecorder === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 960;
+  canvas.height = 600;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || typeof canvas.captureStream !== "function") return null;
+  const type = ["video/webm;codecs=vp8", "video/webm", "video/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+  if (!type) return null;
+  const stream = canvas.captureStream(15);
+  const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 600_000 });
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const start = performance.now();
+  const frame = () => {
+    const t = (performance.now() - start) / 1000;
+    draw(ctx, t);
+  };
+  frame();
+  const timer = setInterval(frame, 1000 / 15);
+  rec.start(250);
+  await new Promise((r) => setTimeout(r, 2400));
+  await new Promise<void>((resolve) => {
+    rec.onstop = () => resolve();
+    rec.stop();
+  });
+  clearInterval(timer);
+  stream.getTracks().forEach((tr) => tr.stop());
+  const blob = new Blob(chunks, { type });
+  void remember(blob);
+  return URL.createObjectURL(blob);
+}
+
+function draw(ctx: CanvasRenderingContext2D, t: number) {
+  const W = 960;
+  const H = 600;
+  ctx.fillStyle = "#dfe3e1";
+  ctx.fillRect(0, 0, W, H);
+  // Browser chrome with the URL bar visible.
+  ctx.fillStyle = "#f3f4f3";
+  ctx.fillRect(0, 0, W, 64);
+  ctx.fillStyle = "#ffffff";
+  roundRect(ctx, 120, 16, 620, 32, 16);
+  ctx.fillStyle = "#47524e";
+  ctx.font = "16px system-ui, sans-serif";
+  ctx.fillText(t < 1.2 ? "proba.example/tasks" : "harbor-pay.example/signup", 140, 38);
+  ["#e5675c", "#f2bd4f", "#5fc160"].forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.arc(28 + i * 22, 32, 7, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  if (t < 1.2) {
+    ctx.fillStyle = "#18201d";
+    ctx.fillRect(0, 64, W, H - 64);
+    ctx.fillStyle = "#9fb3ab";
+    ctx.font = "600 22px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Sample recording", 480, 250);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "700 64px ui-monospace, monospace";
+    ctx.fillText("SAMPLE", 480, 340);
+    ctx.textAlign = "start";
+  } else {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 64, W, H - 64);
+    ctx.fillStyle = "#18201d";
+    ctx.font = "700 34px system-ui, sans-serif";
+    ctx.fillText("Create your Harbor Pay account", 220, 190);
+    ctx.fillStyle = "#e6e9e7";
+    roundRect(ctx, 300, 240, 360, 48, 10);
+    roundRect(ctx, 300, 304, 360, 48, 10);
+    ctx.fillStyle = "#0d6b57";
+    roundRect(ctx, 300, 380, 360 * Math.min(1, (t - 1.2) / 1), 52, 10);
+  }
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  ctx.fill();
+}
