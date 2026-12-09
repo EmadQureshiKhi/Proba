@@ -1,0 +1,503 @@
+/**
+ * Screenshots of every screen in mock mode at desktop (1440x900) and mobile (390x844) widths.
+ * Run the mock dev server first:  cd apps/web && VITE_PROBA_MOCK=1 PROBA_WEB_PORT=42050 PROBA_API_PORT=42059 npx vite
+ * Then:  npx tsx apps/web/e2e/screens.ts [filter,filter...]
+ * Output: apps/web/e2e/screenshots/<width>/<name>.png (git-ignored).
+ */
+import { chromium, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
+const OUT = join(dirname(fileURLToPath(import.meta.url)), "screenshots");
+/** Optional comma-separated name filters, e.g. "builder,card-full". */
+const filters = (process.argv[2] ?? "").split(",").filter(Boolean);
+
+type Persona = "guest" | "builder" | "tester" | "fresh" | "operator";
+interface Ids {
+  c: Record<string, string>;
+  steps: Record<string, string[]>;
+}
+interface Shot {
+  name: string;
+  persona: Persona;
+  path: string | ((ids: Ids) => string);
+  params?: string;
+  before?: (page: Page, ctx: BrowserContext) => Promise<void>;
+  after?: (page: Page, ctx: BrowserContext) => Promise<void>;
+  wait?: number;
+  full?: boolean;
+  /** Phones cannot share their screen, so recorder shots exist only at desktop width. */
+  desktopOnly?: boolean;
+}
+
+const SHOTS: Shot[] = [
+  { name: "landing", persona: "guest", path: "/" },
+  { name: "signup", persona: "guest", path: "/signup?role=tester" },
+  { name: "signin", persona: "guest", path: "/signin" },
+  { name: "how-it-runs", persona: "guest", path: "/how-it-runs" },
+  { name: "card-open", persona: "guest", path: "/c/harbor-pay-k3m9" },
+  { name: "card-full", persona: "guest", path: "/c/quill-reader-f8w3" },
+  { name: "report-live", persona: "guest", path: "/r/harbor-pay-k3m9" },
+  { name: "report-closed", persona: "guest", path: "/r/kettle-beta-m4t6" },
+  { name: "not-found", persona: "guest", path: "/nope" },
+
+  { name: "builder-home", persona: "builder", path: "/build" },
+  { name: "builder-templates", persona: "builder", path: "/build/new" },
+  { name: "builder-editor", persona: "builder", path: "/build/new/validation_pack" },
+  {
+    name: "builder-editor-policy",
+    persona: "builder",
+    path: "/build/new/validation_pack",
+    after: async (p) => {
+      await p.locator("textarea").first().fill("Start the recording, then leave a 5-star review on Google Play.");
+      await p.getByRole("button", { name: "Save and fund" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "builder-funding", persona: "builder", path: (ids) => `/build/${ids.c["ledgerline-bugs-p2x8"]}/fund` },
+  {
+    name: "builder-funding-paying",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["ledgerline-bugs-p2x8"]}/fund`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Fund with my wallet" }).click();
+      await p.waitForTimeout(5000);
+      await p.getByRole("checkbox").check();
+    },
+  },
+  { name: "builder-dashboard", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}?published=1` },
+  {
+    name: "builder-close-dialog",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Close campaign" }).click();
+      await p.waitForTimeout(300);
+    },
+    full: false,
+  },
+  { name: "builder-dashboard-closed", persona: "builder", path: (ids) => `/build/${ids.c["kettle-beta-m4t6"]}` },
+  { name: "builder-dashboard-wallet-locked", persona: "builder", path: (ids) => `/build/${ids.c["tally-play-test-a71c"]}`, params: "mock-wallet=locked" },
+  { name: "builder-review", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review` },
+  {
+    name: "builder-review-detail",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review`,
+    after: async (p) => {
+      await p.getByRole("button", { name: /Linh T\./ }).click();
+      await p.getByRole("combobox").first().selectOption("url_or_code_not_visible");
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "builder-review-decided", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review?tab=decided` },
+  {
+    name: "builder-review-deleted",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review?tab=decided`,
+    after: async (p) => {
+      const id = await mockSubmission(p, (s) => s.evidenceDeleted !== null && s.testerName === "Chidi O.", "id");
+      const url = new URL(p.url());
+      url.searchParams.set("s", id);
+      await p.goto(url.toString());
+      await p.waitForLoadState("networkidle");
+      await p.waitForTimeout(600);
+    },
+  },
+  { name: "builder-wallet", persona: "builder", path: "/wallet", wait: 3500 },
+
+  { name: "tester-tasks", persona: "tester", path: "/tasks" },
+  { name: "tester-tasks-setting-up", persona: "tester", path: "/tasks", params: "mock-wallet=opening_channel" },
+  { name: "tester-welcome", persona: "tester", path: "/c/harbor-pay-k3m9/welcome", params: "mock-wallet=funding", wait: 2500 },
+  { name: "tester-card-enrolled", persona: "tester", path: "/c/harbor-pay-k3m9" },
+  {
+    name: "tester-runner-payment",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![1]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Get the app's invoice" }).click();
+      await p.waitForTimeout(500);
+    },
+  },
+  {
+    name: "tester-runner-paid",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![1]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Get the app's invoice" }).click();
+      await p.getByRole("button", { name: "Pay with my wallet" }).click();
+      await p.getByRole("button", { name: "Submit step" }).click();
+      await p.waitForTimeout(3500);
+    },
+  },
+  {
+    name: "tester-runner-wrong-network",
+    persona: "tester",
+    params: "mock-wrong-network=1",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![1]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Get the app's invoice" }).click();
+      await p.waitForTimeout(500);
+    },
+  },
+  {
+    name: "tester-runner-record",
+    persona: "fresh",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![0]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.waitForTimeout(400);
+    },
+  },
+  {
+    name: "tester-runner-overlay",
+    persona: "fresh",
+    desktopOnly: true,
+    params: "mock-speed=fast",
+    full: false,
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![0]}`,
+    after: async (p) => {
+      await stubScreenShare(p);
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Start recording" }).click();
+      await p.waitForTimeout(3600);
+    },
+  },
+  {
+    name: "tester-runner-recording",
+    persona: "fresh",
+    desktopOnly: true,
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![0]}`,
+    after: async (p) => {
+      await stubScreenShare(p);
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Start recording" }).click();
+      await p.getByRole("button", { name: "Back to Proba" }).click({ timeout: 6000 });
+      await p.waitForTimeout(2500);
+    },
+  },
+  {
+    name: "tester-runner-upload",
+    persona: "fresh",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![0]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      const alt = p.getByRole("button", { name: "Upload a recording instead" });
+      if (await alt.count()) await alt.click();
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "tester-welcome-fresh", persona: "fresh", path: "/c/harbor-pay-k3m9/welcome", wait: 4000 },
+  {
+    name: "tester-runner-daily",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["tally-play-test-a71c"]}/${ids.steps["tally-play-test-a71c"]![0]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.waitForTimeout(400);
+    },
+  },
+  { name: "tester-submissions", persona: "tester", path: "/submissions", params: "mock-hold-queue=1" },
+  {
+    name: "tester-submissions-delete-dialog",
+    persona: "tester",
+    path: "/submissions",
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Delete recording" }).first().click();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "tester-submissions-delete-rejected-dialog",
+    persona: "tester",
+    path: "/submissions",
+    full: false,
+    after: async (p) => {
+      await p.locator("article", { hasText: "Low effort" }).getByRole("button", { name: "Delete recording" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "tester-submissions-rejected-deleted",
+    persona: "tester",
+    path: "/submissions",
+    after: async (p) => {
+      const card = p.locator("article", { hasText: "Low effort" });
+      await card.getByRole("button", { name: "Delete recording" }).click();
+      await p.getByRole("dialog").getByRole("button", { name: "Delete recording" }).click();
+      await p.getByRole("dialog").waitFor({ state: "hidden" });
+      await card.scrollIntoViewIfNeeded();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "tester-submissions-under-appeal",
+    persona: "tester",
+    path: "/submissions",
+    after: async (p) => {
+      const card = p.locator("article", { hasText: "Low effort" });
+      await card.getByRole("button", { name: "Appeal this decision" }).click();
+      await card.locator("textarea").fill("The session code shows at 0:02 and I talk through every screen.");
+      await card.getByRole("button", { name: "Send appeal" }).click();
+      await card.getByText("You can delete it once your appeal is decided.").waitFor();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "tester-submissions-deleted",
+    persona: "tester",
+    path: "/submissions",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Delete recording" }).first().click();
+      await p.getByRole("dialog").getByRole("button", { name: "Delete recording" }).click();
+      await p.getByRole("dialog").waitFor({ state: "hidden" });
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "tester-earnings", persona: "tester", path: "/earnings", params: "mock-hold-queue=1" },
+  {
+    name: "tester-earnings-receipt",
+    persona: "tester",
+    path: "/earnings",
+    params: "mock-hold-queue=1",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Show proof" }).first().click();
+      await p.getByRole("button", { name: "Check the preimage" }).first().click();
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "tester-wallet", persona: "tester", path: "/wallet", wait: 3500 },
+  { name: "tester-wallet-other-tab", persona: "tester", path: "/tasks", params: "mock-wallet=other_tab" },
+  // Mainnet rules: run these against a mock server started with VITE_PROBA_NETWORK=mainnet VITE_PROBA_RULES=mainnet.
+  { name: "mainnet-landing", persona: "guest", path: "/" },
+  { name: "mainnet-tester-earn-first", persona: "tester", path: "/wallet", params: "mock-wallet=awaiting_approval" },
+  { name: "mainnet-tester-deposit", persona: "tester", path: "/wallet", params: "mock-wallet=awaiting_deposit" },
+  { name: "mainnet-tester-cashout", persona: "tester", path: "/wallet", params: "mock-speed=fast", wait: 5000 },
+  { name: "mainnet-builder-deposit", persona: "builder", path: "/wallet", params: "mock-wallet=awaiting_deposit" },
+  { name: "mainnet-other-device", persona: "tester", path: "/tasks", params: "mock-wallet=other_device" },
+  { name: "mainnet-lost-channel", persona: "tester", path: "/wallet", params: "mock-wallet=lost_channel" },
+  {
+    name: "mainnet-recover-confirm",
+    persona: "tester",
+    path: "/wallet",
+    params: "mock-wallet=lost_channel",
+    after: async (page) => {
+      await page.getByRole("button", { name: "Recover my channel" }).first().click();
+      await page.getByRole("dialog", { name: "Recover your channel's balance?" }).waitFor({ timeout: 10_000 });
+    },
+  },
+  { name: "mainnet-restoring", persona: "tester", path: "/wallet", params: "mock-wallet=restoring" },
+  { name: "mainnet-lost-channel-old", persona: "tester", path: "/wallet", params: "mock-wallet=lost_channel_old" },
+  {
+    name: "mainnet-after-cashout",
+    persona: "tester",
+    path: "/wallet",
+    params: "mock-speed=fast",
+    wait: 5000,
+    after: async (page) => {
+      await page.getByLabel("Your CKB address").fill("ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqtp4v9ll345yg0lztplapzwvt24gpq8g4sgwlken");
+      await page.getByRole("button", { name: "Cash out", exact: true }).click();
+      await page.getByRole("button", { name: "Close channel and send" }).click();
+      await page.getByText(/^Cashed out/).waitFor({ timeout: 15_000 });
+    },
+  },
+  { name: "mainnet-earnings", persona: "tester", path: "/earnings", params: "mock-speed=fast", wait: 3000 },
+  {
+    name: "mainnet-new-channel-confirm",
+    persona: "tester",
+    path: "/wallet",
+    params: "mock-wallet=lost_channel_old",
+    after: async (page) => {
+      await page.getByRole("button", { name: "Start a new channel" }).first().click();
+      await page.getByRole("dialog", { name: "Start a new channel?" }).waitFor({ timeout: 10_000 });
+    },
+  },
+  {
+    name: "mainnet-new-channel",
+    persona: "tester",
+    path: "/wallet",
+    params: "mock-wallet=lost_channel_old",
+    after: async (page) => {
+      await page.getByRole("button", { name: "Start a new channel" }).first().click();
+      await page.getByRole("button", { name: "Close the old channel" }).click();
+      await page.getByText(/stayed locked in it/).waitFor({ timeout: 10_000 });
+    },
+  },
+  {
+    name: "mainnet-no-prf",
+    persona: "tester",
+    path: "/wallet",
+    params: "mock-prf=0",
+    after: async (page) => {
+      await page.getByRole("button", { name: "Unlock wallet" }).first().click();
+      await page.getByText("This passkey cannot hold a mainnet wallet").waitFor({ timeout: 10_000 });
+    },
+  },
+  { name: "tester-wallet-new", persona: "tester", path: "/tasks", params: "mock-wallet=new&mock-speed=fast", wait: 3500 },
+  { name: "tester-wallet-unsupported", persona: "tester", path: "/wallet", params: "mock-wallet=unsupported" },
+  { name: "tester-wallet-retired", persona: "tester", path: "/wallet", params: "mock-wallet=retired" },
+  { name: "tester-reconnecting", persona: "tester", path: "/tasks", params: "mock-sse=down", wait: 4000 },
+  {
+    name: "tester-offline",
+    persona: "tester",
+    path: "/earnings",
+    after: async (_p, ctx) => {
+      await ctx.setOffline(true);
+      await _p.waitForTimeout(300);
+    },
+  },
+
+  { name: "ops", persona: "operator", path: "/ops" },
+  { name: "ops-appeals", persona: "operator", path: "/ops/appeals" },
+  { name: "ops-appeals-decided", persona: "operator", path: "/ops/appeals?tab=decided" },
+  { name: "ops-recordings", persona: "operator", path: "/ops/recordings" },
+  {
+    name: "ops-recordings-found",
+    persona: "operator",
+    path: "/ops/recordings",
+    after: async (p) => findRecording(p, await mockSubmission(p, (s) => s.status === "pending_review" && s.testerName === "Grace W." && s.evidenceUrl !== null, "evidenceSha256")),
+  },
+  {
+    name: "ops-recordings-confirm",
+    persona: "operator",
+    path: "/ops/recordings",
+    full: false,
+    after: async (p) => {
+      await findRecording(p, await mockSubmission(p, (s) => s.status === "approved" && s.testerName === "Linh T." && s.evidenceUrl !== null, "evidenceSha256"));
+      await p.getByRole("button", { name: "Delete recording" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "ops-recordings-deleted",
+    persona: "operator",
+    path: "/ops/recordings",
+    after: async (p) => findRecording(p, await mockSubmission(p, (s) => s.evidenceDeleted !== null && s.testerName === "Chidi O.", "evidenceSha256")),
+  },
+  {
+    name: "ops-recordings-none",
+    persona: "operator",
+    path: "/ops/recordings",
+    after: async (p) => findRecording(p, "0".repeat(64)),
+  },
+  {
+    name: "ops-recordings-invalid",
+    persona: "operator",
+    path: "/ops/recordings",
+    after: async (p) => findRecording(p, "not-a-hash"),
+  },
+];
+
+interface MockSub {
+  id: string;
+  testerName: string;
+  status: string;
+  evidenceSha256: string;
+  evidenceUrl: string | null;
+  evidenceDeleted: unknown;
+}
+
+/** A field of the first seeded mock submission matching `pick`. */
+async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: "id" | "evidenceSha256"): Promise<string> {
+  const subs = await page.evaluate(() => (window as unknown as { probaMock: { db: () => { submissions: MockSub[] } } }).probaMock.db().submissions);
+  const s = subs.find(pick);
+  if (!s) throw new Error("no matching mock submission");
+  return s[field];
+}
+
+/** Operator recordings tool: paste a hash and search. */
+async function findRecording(page: Page, hash: string) {
+  await page.getByLabel("Evidence hash").fill(hash);
+  await page.getByRole("button", { name: "Find recording" }).click();
+  await page.waitForTimeout(600);
+}
+
+/** Test-only: make getDisplayMedia return a canvas stream so the recorder UI can be screenshotted headless. */
+async function stubScreenShare(page: Page) {
+  await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 400;
+    const ctx = canvas.getContext("2d")!;
+    setInterval(() => {
+      ctx.fillStyle = `hsl(${Date.now() % 360} 30% 60%)`;
+      ctx.fillRect(0, 0, 640, 400);
+    }, 100);
+    navigator.mediaDevices.getDisplayMedia = async () => canvas.captureStream(10);
+  });
+}
+
+const VIEWPORTS = [
+  { label: "desktop", width: 1440, height: 900, mobile: false },
+  { label: "mobile", width: 390, height: 844, mobile: true },
+];
+
+async function idsFor(page: Page): Promise<Ids> {
+  return page.evaluate(() => {
+    const db = (window as unknown as { probaMock: { db: () => { campaigns: Array<{ slug: string; id: string; steps: Array<{ id: string }> }> } } }).probaMock.db();
+    const c: Record<string, string> = {};
+    const steps: Record<string, string[]> = {};
+    for (const x of db.campaigns) {
+      c[x.slug] = x.id;
+      steps[x.slug] = x.steps.map((s) => s.id);
+    }
+    return { c, steps };
+  });
+}
+
+async function run(browser: Browser) {
+  for (const vp of VIEWPORTS) {
+    mkdirSync(join(OUT, vp.label), { recursive: true });
+    for (const shot of SHOTS) {
+      if (filters.length && !filters.some((f) => shot.name.includes(f))) continue;
+      if (shot.desktopOnly && vp.mobile) continue;
+      const ctx = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        deviceScaleFactor: vp.mobile ? 2 : 1,
+        isMobile: vp.mobile,
+        hasTouch: vp.mobile,
+        userAgent: vp.mobile ? "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36" : undefined,
+        reducedMotion: "reduce",
+      });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+      // Seed and sign in as the persona on a neutral page, then read the generated ids.
+      await page.goto(`${BASE}/how-it-runs?mock-reset=1&mock-clear=1&mock-latency=0&mock-as=${shot.persona}${shot.params ? `&${shot.params}` : ""}`);
+      await page.waitForFunction(() => "probaMock" in window);
+      // The sample review clip is recorded once (about 2.5 s) and cached; let it finish before navigating.
+      await page.waitForFunction(() => localStorage.getItem("proba-mock-clip-v2"), undefined, { timeout: 10_000 }).catch(() => errors.push("sample clip not cached"));
+      const ids = await idsFor(page);
+      const path = typeof shot.path === "function" ? shot.path(ids) : shot.path;
+      await page.goto(`${BASE}${path}`);
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(shot.wait ?? 1200);
+      try {
+        await shot.after?.(page, ctx);
+      } catch (e) {
+        errors.push(`after(): ${(e as Error).message.split("\n")[0]}`);
+      }
+      if (shot.full !== false) await page.evaluate(() => window.scrollTo(0, 0));
+      const file = join(OUT, vp.label, `${shot.name}.png`);
+      await page.screenshot({ path: file, fullPage: shot.full !== false });
+      console.log(`${vp.label.padEnd(8)} ${shot.name}${errors.length ? `  ERRORS: ${errors.join(" | ").slice(0, 300)}` : ""}`);
+      await ctx.close();
+    }
+  }
+}
+
+const browser = await chromium.launch();
+try {
+  await run(browser);
+} finally {
+  await browser.close();
+}
