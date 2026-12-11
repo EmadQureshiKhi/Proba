@@ -1,0 +1,121 @@
+/**
+ * The UI's view of the user's own Fiber wallet. Screens depend on this interface only;
+ * the real implementation runs the browser node (wallet/node.ts), a fake backs mock mode.
+ */
+import type { NodeKeys } from "./node";
+
+export type WalletPhase =
+  | "locked" // no keys yet (signed out, or passkey not unlocked)
+  | "starting" // fiber-js booting
+  | "connecting" // dialling the Proba hub
+  | "registering" // telling Proba this node's pubkey
+  | "funding" // waiting for Proba's deposit (testnet: a free top-up) to confirm
+  | "awaiting_approval" // mainnet rules: the node runs and earns; its channel opens with the deposit paid from its first earnings
+  | "awaiting_deposit" // mainnet rules: waiting for CKB at the wallet's own address (builders, and anyone who cashed out)
+  | "lost_channel" // mainnet rules: the hub has an open channel with this wallet that this browser has no data for
+  | "restoring" // the lost channel was closed; its balance is being claimed back with the channel-key backup
+  | "opening_channel" // channel to the hub is being opened and confirmed (about 2 minutes)
+  | "ready" // can receive payouts and pay invoices
+  | "other_tab" // another tab holds this profile's node
+  | "other_device" // mainnet rules: this wallet is running on another device right now
+  | "error";
+
+export interface WalletChannel {
+  state: string;
+  /** What this wallet can still receive over its channel (the hub's side). */
+  receivableShannons: bigint;
+  /** What this wallet can spend (its own side). */
+  spendableShannons: bigint;
+  /** Each ready channel's own side: one payment (a tranche hold) must fit inside a single channel. */
+  spendableEach?: bigint[];
+}
+
+export interface WalletState {
+  phase: WalletPhase;
+  pubkey: string | null;
+  ckbAddress: string | null;
+  channel: WalletChannel | null;
+  /** Connected to the hub right now. */
+  online: boolean;
+  sponsorTxHash: string | null;
+  error: string | null;
+  /** Human progress line for the setup indicator, e.g. "Waiting for the channel to confirm". */
+  detail: string | null;
+  /** True when keys came from a device-local key rather than the passkey (PRF unsupported). */
+  deviceKey: boolean;
+  /** CKB held at the wallet's own address on chain (deposits, closed channels); null when unknown. */
+  onChainShannons: bigint | null;
+  /** awaiting_deposit: how much to send to the wallet address before its channel can open. */
+  depositNeededShannons: bigint | null;
+  /** Mainnet rules, builders: a further channel opening from a new deposit (its funding), while the first works on. */
+  toppingUpShannons: bigint | null;
+  /**
+   * lost_channel: the wallet's side of the channel this browser has no data for (reserve included). Fiber keeps a
+   * channel's signing keys only in the browser that opened it, so this cannot move without that browser's data.
+   */
+  lostShannons: bigint | null;
+  /** A channel closed because this browser lost its data (past 30 days), and the wallet's side left in it. */
+  abandoned: { since: Date; strandedShannons: bigint } | null;
+  /** lost_channel: every lost channel has an encrypted key backup, so its balance can be claimed back. */
+  lostRecoverable: boolean;
+  /** restoring: each closed channel, what comes back, and the claim transaction once sent. */
+  restoring: { since: Date; channels: Array<{ channelId: string; shannons: bigint; closeTxHash: string | null; claimTxHash: string | null; waiting: "close" | "settlement" | null }> } | null;
+  /** Every open channel's keys are backed up (encrypted); null while unknown. */
+  backedUp: boolean | null;
+  /** The last cash-out (in the past 30 days): what left the channel, reserve included, and where it went. */
+  cashOut: { at: Date; to: string; shannons: bigint } | null;
+}
+
+export interface PayResult {
+  paymentHash: string;
+  status: "Created" | "Inflight" | "Success" | "Failed";
+  preimage: string | null;
+  failedError: string | null;
+}
+
+export interface WalletController {
+  getState(): WalletState;
+  subscribe(listener: (s: WalletState) => void): () => void;
+  /** Boot the node with these keys, register it, connect to the hub and make sure a channel exists (opened in the background). */
+  start(keys: NodeKeys, opts?: { deviceKey?: boolean }): Promise<void>;
+  stop(): Promise<void>;
+  /** Issue an invoice from this wallet; the preimage never leaves the browser until the invoice is paid. */
+  issueInvoice(amountShannons: bigint, description: string): Promise<{ invoice: string; paymentHash: string }>;
+  /** Pay an invoice from this wallet and wait (up to timeoutMs) for a terminal state. */
+  payInvoice(invoice: string, opts?: { tlcExpiryLimitMs?: bigint; timeoutMs?: number }): Promise<PayResult>;
+  /** Issue invoices for any payouts the server is waiting on (approved while offline, expired invoice, refunds). */
+  fulfilInvoiceRequests(): Promise<number>;
+  /**
+   * Cash out: close the channel and send this wallet's whole side to an outside CKB address. Optional: the
+   * custodial wallet and the mock do not offer it.
+   */
+  cashOut?(address: string): Promise<void>;
+  /** lost_channel: after the owner confirms, the hub closes the channel and its balance returns to the wallet address. */
+  /** lost_channel: close the channel this browser lost (its balance stays locked) and open a new one. */
+  startNewChannel?(): Promise<void>;
+  /** lost_channel with a key backup: close the lost channel and claim its balance back to the wallet. */
+  restoreChannel?(): Promise<void>;
+  /** Mainnet rules, builders: whether a screen is asking for a top-up (only then does new CKB open a further channel). */
+  wantTopUp?(on: boolean): void;
+}
+
+export const LOCKED_STATE: WalletState = {
+  phase: "locked",
+  pubkey: null,
+  ckbAddress: null,
+  channel: null,
+  online: false,
+  sponsorTxHash: null,
+  error: null,
+  detail: null,
+  deviceKey: false,
+  onChainShannons: null,
+  depositNeededShannons: null,
+  toppingUpShannons: null,
+  lostShannons: null,
+  abandoned: null,
+  lostRecoverable: false,
+  restoring: null,
+  backedUp: null,
+  cashOut: null,
+};
