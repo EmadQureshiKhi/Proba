@@ -1,0 +1,125 @@
+import { nodeIdToPeerId } from "@fiber-pay/sdk";
+import { loadEnv } from "./config/env.js";
+import { createDb, migrate } from "./db/index.js";
+import { FiberRpc } from "./fiber/rpc.js";
+import { RpcHub } from "./fiber/hub.js";
+import { EventBus } from "./services/events.js";
+import { PayoutService } from "./services/payouts.js";
+import { BUILDER_SPONSOR_SHANNONS, SponsorPool, testerDepositShannons } from "./ckb/sponsor-pool.js";
+import { existsSync } from "node:fs";
+import { CKB, addressOf, balanceShannons, ckbClient, signerFor } from "./ckb/l1.js";
+import { keyPath, loadOrCreateKey, readKey } from "./ckb/keys.js";
+import { HubFunds } from "./services/hub-funds.js";
+import { buildApp } from "./http/app.js";
+import { JobRunner } from "./workers/runner.js";
+import { TrancheService } from "./services/tranches.js";
+import { SecretBox } from "./services/secrets.js";
+import { fundingRoutes } from "./http/routes/funding.js";
+import { SampleMerchant } from "./services/merchant.js";
+import { reconcile } from "./services/reconcile.js";
+import { CustodyService, RpcCustodyNode } from "./services/custody.js";
+import { custodyRoutes } from "./http/routes/custody.js";
+import { DemoFunder } from "./services/demo-funder.js";
+import { setSampleMerchantPubkey } from "./services/sample-merchant.js";
+import { campaignRoutes } from "./http/routes/campaigns.js";
+import { testerRoutes } from "./http/routes/tester.js";
+import { evidenceRoutes } from "./http/routes/evidence.js";
+import { reportRoutes } from "./http/routes/reports.js";
+import { statsRoutes } from "./http/routes/stats.js";
+import { opsRoutes } from "./http/routes/ops.js";
+import { reviewTimeoutsJob } from "./workers/review-timeouts.js";
+import { claimExpiryJob } from "./workers/claim-expiry.js";
+import { campaignCloserJob } from "./workers/campaign-closer.js";
+import { evidenceRetentionJob } from "./workers/evidence-retention.js";
+import { scriptToAddress } from "@fiber-pay/sdk";
+import { PORTS } from "./config/ports.js";
+import type { Ctx } from "./context.js";
+
+const env = loadEnv();
+const db = createDb(env.DATABASE_URL);
+const applied = await migrate(db);
+const rpc = new FiberRpc(env.HUB_RPC_URL);
+const hub = new RpcHub(rpc, env.PROBA_NETWORK);
+const info = await hub.nodeInfo();
+const peerId = await nodeIdToPeerId(info.pubkey);
+const ckb = ckbClient(env.PROBA_NETWORK, env.CKB_RPC_URL);
+// The hub's own on-chain wallet funds its side of new channels; watch it where the hub's key lives on this host.
+const hubAddress = existsSync(keyPath("hub")) ? await addressOf(ckb, readKey("hub")) : null;
+const hubFunds = hubAddress ? new HubFunds(() => balanceShannons(ckb, hubAddress), (BigInt(env.PROBA_HUB_AUTO_ACCEPT_CKB) + 100n) * CKB) : null;
+await hubFunds?.refresh().catch(() => undefined);
+// The labelled sample merchant (our own fnn) is optional: without it, make_payment steps need a partner node.
+const merchantRpc = new FiberRpc(process.env.MERCHANT_RPC_URL ?? `http://127.0.0.1:${PORTS.merchantRpc}`);
+const merchantPubkey = await merchantRpc
+  .call<{ pubkey: string }>("node_info")
+  .then((r) => r.pubkey.replace(/^0x/, "").toLowerCase())
+  .catch(() => null);
+setSampleMerchantPubkey(merchantPubkey);
+const bus = new EventBus();
+// Custodial fallback wallets are optional: they need Proba's custody node. Never on mainnet, where Proba would
+// hold people's money.
+const custodyRpc = new FiberRpc(process.env.CUSTODY_RPC_URL ?? `http://127.0.0.1:${PORTS.custodyRpc}`);
+const custodyInfo =
+  env.PROBA_NETWORK === "mainnet"
+    ? null
+    : await custodyRpc
+        .call<{ pubkey: string; default_funding_lock_script: { code_hash: string; hash_type: string; args: string } }>("node_info")
+        .catch(() => null);
+const custody = custodyInfo
+  ? new CustodyService(db, hub, new RpcCustodyNode(custodyRpc, custodyInfo.pubkey.replace(/^0x/, "").toLowerCase(), scriptToAddress(custodyInfo.default_funding_lock_script as never, "testnet"), env.PROBA_NETWORK))
+  : null;
+// Proba's own demo builder node (optional) keeps the judge-path demo campaigns funded.
+const builderRpc = new FiberRpc(process.env.BUILDER_RPC_URL ?? `http://127.0.0.1:${PORTS.builderRpc}`);
+const builderPubkey = await builderRpc
+  .call<{ pubkey: string }>("node_info")
+  .then((r) => r.pubkey.replace(/^0x/, "").toLowerCase())
+  .catch(() => null);
+const payouts = new PayoutService(db, hub, bus);
+const demoFunder = builderPubkey ? new DemoFunder(db, builderRpc, builderPubkey, payouts, env.PROBA_NETWORK) : null;
+const tranches = new TrancheService(db, hub, bus, SecretBox.fromEnvOrFile(), payouts);
+payouts.setGuard(tranches);
+const ctx: Ctx = {
+  env,
+  db,
+  hub,
+  hubIdentity: { pubkey: info.pubkey, peerId, wsAddr: `${env.HUB_PUBLIC_WS}/p2p/${peerId}` },
+  bus,
+  payouts,
+  sponsor: new SponsorPool(signerFor(ckb, loadOrCreateKey("treasury")), testerDepositShannons(env.PROBA_POLICY)),
+  // Mainnet rules: builders bring their own CKB; no top-ups.
+  builderSponsor: env.PROBA_POLICY === "mainnet" ? null : new SponsorPool(signerFor(ckb, loadOrCreateKey("treasury")), BUILDER_SPONSOR_SHANNONS),
+  ckb,
+  hubFunds,
+  rpcStats: () => rpc.stats,
+  funding: tranches,
+  paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
+};
+
+const app = await buildApp(ctx, [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
+if (applied.length) app.log.info({ applied }, "migrations applied");
+await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
+
+const runner = new JobRunner((msg, err) => app.log.error({ err }, msg));
+if (env.PROBA_WORKERS === "1") {
+  runner.start([
+    { name: "payout-outbox", everyMs: 250, run: () => payouts.drain() },
+    { name: "tranche-watcher", everyMs: 2000, run: () => tranches.watch() },
+    { name: "tranche-deadline-guard", everyMs: 60_000, run: () => tranches.guardDeadlines() },
+    { name: "reconcile", everyMs: 5 * 60_000, run: () => reconcile(db, hub, payouts) },
+    reviewTimeoutsJob(ctx),
+    claimExpiryJob(ctx),
+    campaignCloserJob(ctx),
+    evidenceRetentionJob(ctx),
+    ...(custody ? [{ name: "custody-credits", everyMs: 5000, run: () => custody.refresh() }] : []),
+    ...(demoFunder ? [{ name: "demo-funder", everyMs: 30_000, run: () => demoFunder.run() }] : []),
+    ...(hubFunds ? [{ name: "hub-funds", everyMs: 60_000, run: () => hubFunds.refresh() }] : []),
+  ]);
+}
+
+const shutdown = async () => {
+  await runner.stop();
+  await app.close();
+  await db.destroy();
+  process.exit(0);
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
