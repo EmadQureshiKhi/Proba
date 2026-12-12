@@ -1,0 +1,565 @@
+/**
+ * Payout outbox: exactly-once Fiber payouts to invoices the payee's own node issued.
+ *
+ * Invariants
+ * - One payout row per (submission, kind); its payment hash is unique platform-wide.
+ * - get_payment is called before every send. A hash is only (re)sent when fnn has no session for it
+ *   or reports the last attempt Failed. A timeout or 429 on send_payment is "outcome unknown" and is
+ *   resolved by polling get_payment, never by sending again.
+ * - Each send is recorded in payout_attempt before the RPC, so a crash between send and record is visible.
+ * - A worker leases a row by pushing next_attempt_at forward inside the same statement that selects it
+ *   (FOR UPDATE SKIP LOCKED), so two workers never handle one payout at the same time.
+ */
+import { NETWORK_INFO } from "@proba/shared";
+import { createHash } from "node:crypto";
+import type { Db, Tx } from "../db/index.js";
+import { sql } from "../db/index.js";
+import type { Payout, PayoutStatus } from "../db/types.js";
+import type { HubFiber, ParsedInvoice, PaymentState } from "../fiber/hub.js";
+import { RpcRemoteError, RpcTransportError } from "../fiber/rpc.js";
+import type { EventBus } from "./events.js";
+import { appendLedger } from "./ledger.js";
+
+export class InvoiceRejected extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "InvoiceRejected";
+  }
+}
+
+export interface InvoiceExpectation {
+  amount: bigint;
+  description: string;
+  payeePubkey: string;
+  /** Minimum seconds the invoice must still be valid for. */
+  minRemainingS: number;
+}
+
+export interface SendGuardResult {
+  status: Extract<PayoutStatus, "ready" | "frozen">;
+  reason: string;
+  retryInMs: number;
+}
+
+/** Campaign-level checks run just before a send (tranche exposure, campaign state). */
+export interface PayoutGuard {
+  /** Runs inside the outbox's per-campaign transaction; use `tx` for every query (no extra pool connections). */
+  beforeSend(payout: Payout, tx: Tx): Promise<SendGuardResult | null>;
+  afterPaid(payout: Payout): Promise<void>;
+  /** Wait for any background work the guard started (e.g. a settle). */
+  flush?(): Promise<void>;
+}
+
+export interface PayoutServiceOptions {
+  /** Payouts handled at once. RPC concurrency is separately capped by the hub client's limiter. */
+  concurrency?: number;
+  maxAttempts?: number;
+  /** Seconds an invoice must remain valid when a send is attempted; below this the payee is asked for a new one. */
+  minRemainingAtSendS?: number;
+  waitingPayeeRetryMs?: number;
+  pollWindowMs?: number;
+  /** fnn max_fee_amount: 0 keeps payouts on the direct hub-to-payee channel. */
+  maxFeeShannons?: bigint;
+  now?: () => Date;
+}
+
+const LEASE_MS = 90_000;
+/** Longest final TLC delta Proba accepts on a payee invoice (fnn's default is 160 minutes). */
+export const MAX_FINAL_DELTA_MS = 24n * 3_600_000n;
+const FOUR_HOURS_MS = 4n * 3_600_000n;
+
+export function sha256Hex(hexInput: string): string {
+  return `0x${createHash("sha256").update(Buffer.from(hexInput.replace(/^0x/, ""), "hex")).digest("hex")}`;
+}
+
+function normPubkey(p: string): string {
+  return p.replace(/^0x/, "").toLowerCase();
+}
+
+export class PayoutService {
+  private readonly inProgress = new Set<string>();
+  private guard: PayoutGuard | null = null;
+  readonly opts: Required<Omit<PayoutServiceOptions, "now">> & { now: () => Date };
+
+  constructor(
+    private readonly db: Db,
+    private readonly hub: HubFiber,
+    private readonly bus: EventBus,
+    opts: PayoutServiceOptions = {},
+  ) {
+    this.opts = {
+      concurrency: opts.concurrency ?? 8,
+      maxAttempts: opts.maxAttempts ?? 10,
+      minRemainingAtSendS: opts.minRemainingAtSendS ?? 600,
+      waitingPayeeRetryMs: opts.waitingPayeeRetryMs ?? 5 * 60_000,
+      pollWindowMs: opts.pollWindowMs ?? 15_000,
+      maxFeeShannons: opts.maxFeeShannons ?? 0n,
+      now: opts.now ?? (() => new Date()),
+    };
+  }
+
+  setGuard(guard: PayoutGuard): void {
+    this.guard = guard;
+  }
+
+  /** Parse and check a payee invoice against what Proba expects to pay. Throws InvoiceRejected. */
+  async validateInvoice(invoice: string, expect: InvoiceExpectation): Promise<ParsedInvoice> {
+    let parsed: ParsedInvoice;
+    try {
+      parsed = await this.hub.parseInvoice(invoice.trim());
+    } catch (err) {
+      if (err instanceof RpcRemoteError) throw new InvoiceRejected("unparseable", "This is not a valid Fiber invoice.");
+      throw err;
+    }
+    if (parsed.currency !== NETWORK_INFO[this.hub.network].invoiceCurrency) throw new InvoiceRejected("wrong_network", "This invoice is for another network.");
+    if (parsed.amount !== expect.amount) {
+      throw new InvoiceRejected("wrong_amount", `Invoice amount ${parsed.amount ?? "none"} does not match ${expect.amount}.`);
+    }
+    if (parsed.description !== expect.description) throw new InvoiceRejected("wrong_description", "Invoice description does not carry this evidence hash.");
+    if (!parsed.payeePubkey || normPubkey(parsed.payeePubkey) !== normPubkey(expect.payeePubkey)) {
+      throw new InvoiceRejected("wrong_payee", "Invoice was not issued by your registered wallet.");
+    }
+    if (parsed.hashAlgorithm !== "sha256") throw new InvoiceRejected("wrong_hash_algorithm", "Invoice must use sha256.");
+    // A payee could otherwise hold the hub's payment (and its liquidity) for up to two weeks.
+    if (parsed.finalExpiryDeltaMs !== null && parsed.finalExpiryDeltaMs > MAX_FINAL_DELTA_MS) {
+      throw new InvoiceRejected("final_delta_too_long", "Invoice asks for too long a payment window.");
+    }
+    const remainingS = parsed.expiresAt ? (parsed.expiresAt.getTime() - this.opts.now().getTime()) / 1000 : Infinity;
+    if (remainingS < expect.minRemainingS) throw new InvoiceRejected("expiring", "Invoice expires too soon.");
+    const used = await this.db
+      .selectFrom("payout_attempt")
+      .select("id")
+      .where("payment_hash", "=", parsed.paymentHash)
+      .unionAll(this.db.selectFrom("payout").select("id").where("payment_hash", "=", parsed.paymentHash))
+      .executeTakeFirst();
+    if (used) throw new InvoiceRejected("hash_reused", "This invoice's payment hash was already used.");
+    return parsed;
+  }
+
+  /**
+   * Create the payout for an approved submission (or a refund) inside the caller's transaction.
+   * With an invoice it is ready to send; without one the payee's node is asked for an invoice.
+   * Call kick() after the transaction commits.
+   */
+  async createPayout(
+    tx: Tx,
+    p: {
+      campaignId: string;
+      submissionId: string | null;
+      kind: "base" | "bonus" | "repro_fee" | "refund";
+      payeeAccountId: string;
+      payeePubkey: string;
+      amount: bigint;
+      description: string;
+      invoice?: { invoice: string; paymentHash: string; expiresAt: Date | null } | null;
+    },
+  ): Promise<Payout> {
+    const ready = Boolean(p.invoice);
+    const row = await tx
+      .insertInto("payout")
+      .values({
+        campaign_id: p.campaignId,
+        submission_id: p.submissionId,
+        payee_account_id: p.payeeAccountId,
+        payee_pubkey: normPubkey(p.payeePubkey),
+        kind: p.kind,
+        amount_shannons: p.amount,
+        description: p.description,
+        invoice: p.invoice?.invoice ?? null,
+        payment_hash: p.invoice?.paymentHash ?? null,
+        invoice_expires_at: p.invoice?.expiresAt ?? null,
+        status: ready ? "ready" : "needs_invoice",
+        next_attempt_at: this.opts.now(),
+        approved_at: this.opts.now(),
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await appendLedger(tx, {
+      campaignId: p.campaignId,
+      type: "payout.approved",
+      refId: row.id,
+      data: { kind: p.kind, submissionId: p.submissionId, amountShannons: p.amount.toString(), payee: row.payee_pubkey, paymentHash: row.payment_hash },
+    });
+    if (!ready) {
+      this.bus.publish({ type: "payout.invoice_needed", payoutId: row.id, campaignId: p.campaignId, payeeAccountId: p.payeeAccountId, status: "needs_invoice" });
+    }
+    return row;
+  }
+
+  /** Attach a validated invoice to a payout waiting for one. */
+  async attachInvoice(tx: Tx, payoutId: string, parsed: ParsedInvoice): Promise<void> {
+    const res = await tx
+      .updateTable("payout")
+      .set({ invoice: parsed.invoice, invoice_expires_at: parsed.expiresAt, invoice_final_delta_ms: parsed.finalExpiryDeltaMs, payment_hash: parsed.paymentHash, status: "ready", next_attempt_at: this.opts.now(), updated_at: new Date(), last_error: null })
+      .where("id", "=", payoutId)
+      .where("status", "in", ["needs_invoice", "superseded"])
+      .executeTakeFirst();
+    if (res.numUpdatedRows !== 1n) throw new InvoiceRejected("not_waiting", "This payout is not waiting for an invoice.");
+  }
+
+  private active = 0;
+  private draining = false;
+  private redrain = false;
+
+  /**
+   * Lease due payouts into free worker slots and handle them without waiting for each other.
+   * Called by the interval job and kicked whenever a payout becomes ready, so a fresh approval
+   * reaches send_payment within milliseconds instead of waiting for the next tick.
+   */
+  async drain(): Promise<number> {
+    if (this.draining) {
+      this.redrain = true;
+      return 0;
+    }
+    this.draining = true;
+    let started = 0;
+    try {
+      do {
+        this.redrain = false;
+        const free = this.opts.concurrency - this.active;
+        if (free <= 0) break;
+        const rows = (await this.lease(free)).filter((r) => !this.inProgress.has(r.id));
+        for (const r of rows) {
+          started++;
+          this.active++;
+          void this.handle(r).finally(() => {
+            this.active--;
+            void this.drain();
+          });
+        }
+        if (rows.length === free) this.redrain = true;
+      } while (this.redrain);
+    } catch {
+      // A transient database or RPC error: the interval job drains again shortly.
+    } finally {
+      this.draining = false;
+    }
+    return started;
+  }
+
+  /** Test helper: drain until nothing is due or in flight. */
+  async settle(maxMs = 30_000): Promise<void> {
+    const deadline = Date.now() + maxMs;
+    for (;;) {
+      await this.drain();
+      await this.guard?.flush?.();
+      if (this.active === 0 && !this.draining) {
+        const due = await this.db
+          .selectFrom("payout")
+          .select("id")
+          .where("status", "in", ["ready", "waiting_payee", "needs_capacity", "sending"])
+          .where("next_attempt_at", "<=", this.opts.now())
+          .executeTakeFirst();
+        if (!due) return;
+      }
+      if (Date.now() > deadline) throw new Error("outbox did not settle");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  kick(): void {
+    void this.drain();
+  }
+
+  private async lease(n: number): Promise<Payout[]> {
+    // Reconciliation freezes every send when the database and the hub disagree about money.
+    const frozen = await this.db.selectFrom("system_flag").select("value").where("key", "=", "payouts_frozen").executeTakeFirst();
+    if (frozen?.value === true) return [];
+    const leased = await sql<Payout>`
+      UPDATE payout SET next_attempt_at = ${this.later(LEASE_MS)}, updated_at = now()
+      WHERE id IN (
+        SELECT id FROM payout
+        WHERE status IN ('ready', 'waiting_payee', 'needs_capacity', 'sending') AND next_attempt_at <= ${this.opts.now()}
+        ORDER BY next_attempt_at
+        LIMIT ${n}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING *`.execute(this.db);
+    return leased.rows;
+  }
+
+  /** Peers and channels are read once per short window and shared by concurrent payouts. */
+  private peersMemo: { at: number; value: Promise<Array<{ pubkey: string }>> } | null = null;
+  private channelsMemo: { at: number; value: Promise<Awaited<ReturnType<HubFiber["listChannels"]>>> } | null = null;
+
+  private peers(maxAgeMs = 500) {
+    if (!this.peersMemo || Date.now() - this.peersMemo.at > maxAgeMs) {
+      this.peersMemo = { at: Date.now(), value: this.hub.listPeers() };
+      this.peersMemo.value.catch(() => (this.peersMemo = null));
+    }
+    return this.peersMemo.value;
+  }
+
+  private channels(maxAgeMs = 500) {
+    if (!this.channelsMemo || Date.now() - this.channelsMemo.at > maxAgeMs) {
+      this.channelsMemo = { at: Date.now(), value: this.hub.listChannels() };
+      this.channelsMemo.value.catch(() => (this.channelsMemo = null));
+    }
+    return this.channelsMemo.value;
+  }
+
+  /** Wake payouts waiting for this payee, e.g. when their node comes back online. */
+  async wakePayee(payeePubkey: string): Promise<number> {
+    const res = await this.db
+      .updateTable("payout")
+      .set({ next_attempt_at: this.opts.now(), updated_at: new Date() })
+      .where("payee_pubkey", "=", normPubkey(payeePubkey))
+      .where("status", "in", ["waiting_payee", "needs_capacity"])
+      .executeTakeFirst();
+    const n = Number(res.numUpdatedRows);
+    this.peersMemo = null;
+    this.channelsMemo = null;
+    if (n) this.kick();
+    return n;
+  }
+
+  private async handle(p: Payout): Promise<void> {
+    this.inProgress.add(p.id);
+    try {
+      if (!p.payment_hash || !p.invoice) {
+        // Never ask for a new invoice while an earlier send of this payout might still land.
+        const earlier = await this.db.selectFrom("payout_attempt").select(["payment_hash"]).where("payout_id", "=", p.id).where((eb) => eb.or([eb("outcome", "is", null), eb("outcome", "=", "unknown")])).execute();
+        for (const e of earlier) {
+          const st = await this.hub.getPayment(e.payment_hash);
+          if (st?.status === "Success") {
+            await this.db.updateTable("payout").set({ payment_hash: e.payment_hash }).where("id", "=", p.id).where("payment_hash", "is", null).execute();
+            return void (await this.markPaid({ ...p, payment_hash: e.payment_hash }, st));
+          }
+          if (st && st.status !== "Failed") {
+            return void (await this.update(p, { last_error: "an earlier send is still in flight", next_attempt_at: this.later(10_000) }));
+          }
+          await this.closeOpenAttempts(p.id, "failed", st?.failedError ?? "no session");
+        }
+        await this.update(p, { status: "needs_invoice", last_error: "no invoice" });
+        return;
+      }
+      // 1. Ask fnn what it knows about this hash before anything else.
+      const known = await this.hub.getPayment(p.payment_hash);
+      if (known?.status === "Success") return void (await this.markPaid(p, known));
+      if (known && (known.status === "Inflight" || known.status === "Created")) {
+        return void (await this.update(p, { status: "sending", next_attempt_at: this.later(this.pollDelay(p)) }));
+      }
+      // known is null (never sent) or Failed: a send is allowed.
+      if (known?.status === "Failed") {
+        await this.closeOpenAttempts(p.id, "failed", known.failedError);
+      }
+      if (p.attempts >= this.opts.maxAttempts) {
+        await this.fail(p, `gave up after ${p.attempts} attempts: ${known?.failedError ?? p.last_error ?? "unknown"}`);
+        return;
+      }
+      // 2. Pre-send checks.
+      const expiresAt = p.invoice_expires_at ?? (await this.hub.parseInvoice(p.invoice)).expiresAt;
+      const remainingS = expiresAt ? (expiresAt.getTime() - this.opts.now().getTime()) / 1000 : Infinity;
+      if (remainingS < this.opts.minRemainingAtSendS) {
+        await this.supersede(p);
+        return;
+      }
+      const isPeer = (list: Array<{ pubkey: string }>) => list.some((x) => normPubkey(x.pubkey) === p.payee_pubkey);
+      // A shared lookup may predate a reconnect; never park a payout as offline on a stale answer.
+      if (!isPeer(await this.peers()) && !isPeer(await this.peers(0))) {
+        await this.update(p, { status: "waiting_payee", last_error: "payee offline", next_attempt_at: this.later(this.opts.waitingPayeeRetryMs) });
+        this.publish(p, "payout.waiting", "waiting_payee");
+        return;
+      }
+      const canSend = (list: Awaited<ReturnType<HubFiber["listChannels"]>>) =>
+        list.some((c) => normPubkey(c.peerPubkey) === p.payee_pubkey && c.stateName === "ChannelReady" && c.enabled && c.localBalance - c.offeredTlcBalance >= p.amount_shannons - p.deposit_shannons);
+      // As with peers, re-check a "no capacity" answer against a fresh channel list (a channel may have just opened).
+      const sendable = canSend(await this.channels()) || canSend(await this.channels(0));
+      if (!sendable) {
+        await this.update(p, { status: "needs_capacity", last_error: "no ready channel with enough outbound to payee", next_attempt_at: this.later(this.opts.waitingPayeeRetryMs) });
+        this.publish(p, "payout.waiting", "needs_capacity");
+        return;
+      }
+      // 3. Campaign exposure check and the move to `sending` happen under one per-campaign lock, so concurrent
+      //    workers cannot all pass the check before any of them counts as committed. Then record the attempt and send.
+      const claimed = await this.db.transaction().execute(async (tx) => {
+        if (this.guard && p.campaign_id) {
+          await sql`SELECT pg_advisory_xact_lock(hashtext(${`exposure:${p.campaign_id}`}))`.execute(tx);
+        }
+        // The row may have changed since it was leased (e.g. the payee's wallet was replaced): never send then.
+        const current = await tx.selectFrom("payout").select(["status", "payment_hash", "invoice"]).where("id", "=", p.id).forUpdate().executeTakeFirst();
+        if (!current || current.payment_hash !== p.payment_hash || current.invoice !== p.invoice || current.status !== p.status) {
+          return { abort: true as const };
+        }
+        if (this.guard && p.campaign_id) {
+          const wait = await this.guard.beforeSend(p, tx);
+          if (wait) return { wait };
+        }
+        const a = await tx.insertInto("payout_attempt").values({ payout_id: p.id, payment_hash: p.payment_hash! }).returning("id").executeTakeFirstOrThrow();
+        await tx
+          .updateTable("payout")
+          .set({ status: "sending", attempts: sql`attempts + 1`, first_sent_at: sql`coalesce(first_sent_at, now())`, updated_at: new Date() })
+          .where("id", "=", p.id)
+          .execute();
+        return { attempt: a.id };
+      });
+      if ("abort" in claimed) return;
+      if ("wait" in claimed) {
+        const wait = claimed.wait!;
+        await this.update(p, { status: wait.status, last_error: wait.reason, next_attempt_at: this.later(wait.retryInMs) });
+        return;
+      }
+      const attempt = claimed.attempt;
+      let state: PaymentState;
+      try {
+        // Pin the TLC window (final delta + 4 h) so a payee cannot hold the hub's payment for days.
+        const finalDelta = p.invoice_final_delta_ms ?? (await this.hub.parseInvoice(p.invoice)).finalExpiryDeltaMs ?? 9_600_000n;
+        state = await this.hub.sendPayment({ invoice: p.invoice, maxFeeAmount: this.opts.maxFeeShannons, tlcExpiryLimitMs: finalDelta + FOUR_HOURS_MS });
+      } catch (err) {
+        if (err instanceof RpcTransportError) {
+          await this.finishAttempt(attempt, "unknown", err.message);
+          await this.update({ ...p, attempts: p.attempts + 1 }, { status: "sending", last_error: `outcome unknown: ${err.message}`, next_attempt_at: this.later(3000) });
+          return;
+        }
+        if (err instanceof RpcRemoteError) {
+          await this.finishAttempt(attempt, "refused", err.message);
+          await this.onRefused({ ...p, attempts: p.attempts + 1 }, err.message);
+          return;
+        }
+        throw err;
+      }
+      // 4. Watch it settle for a short window; anything slower is picked up by the next tick.
+      state = await this.pollUntilTerminal(p.payment_hash, state);
+      if (state.status === "Success") {
+        await this.finishAttempt(attempt, "success", null);
+        await this.markPaid({ ...p, attempts: p.attempts + 1 }, state);
+      } else if (state.status === "Failed") {
+        await this.finishAttempt(attempt, "failed", state.failedError);
+        await this.onRefused({ ...p, attempts: p.attempts + 1 }, state.failedError ?? "failed");
+      } else {
+        await this.update(p, { status: "sending", next_attempt_at: this.later(2000) });
+      }
+    } catch (err) {
+      // Unknown errors keep the lease and retry later; nothing was sent unless an attempt row says so.
+      await this.update(p, { last_error: `worker error: ${(err as Error).message}`, next_attempt_at: this.later(10_000) }).catch(() => {});
+    } finally {
+      this.inProgress.delete(p.id);
+    }
+  }
+
+  private async pollUntilTerminal(hash: string, state: PaymentState): Promise<PaymentState> {
+    const deadline = Date.now() + this.opts.pollWindowMs;
+    let current = state;
+    let delay = 150;
+    while ((current.status === "Created" || current.status === "Inflight") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(1000, delay * 1.5);
+      current = (await this.hub.getPayment(hash)) ?? current;
+    }
+    return current;
+  }
+
+  private async onRefused(p: Payout, message: string): Promise<void> {
+    // fnn already has a session for this hash (e.g. our own earlier send): ask it, never send again.
+    if (/already exists/i.test(message)) {
+      return void (await this.update(p, { status: "sending", last_error: message, next_attempt_at: this.opts.now() }));
+    }
+    if (/expired/i.test(message)) return void (await this.supersede(p));
+    const offline = /(peer|not connected|offline|no path|route|unreachable|disconnected)/i.test(message);
+    const capacity = /(insufficient|balance|capacity|liquidity)/i.test(message);
+    if (p.attempts >= this.opts.maxAttempts) return void (await this.fail(p, message));
+    const status: PayoutStatus = capacity ? "needs_capacity" : offline ? "waiting_payee" : "ready";
+    // A peer that just reconnected is "online" before its channel finishes reestablishing, which fnn reports
+    // as "no path found": retry within seconds first, then fall back to the slow presence-driven schedule.
+    const quick = Math.min(60_000, 3000 * 2 ** Math.max(0, p.attempts - 1));
+    const backoff = capacity ? this.opts.waitingPayeeRetryMs : offline ? (p.attempts <= 5 ? quick : this.opts.waitingPayeeRetryMs) : Math.min(5 * 60_000, 2000 * 2 ** p.attempts);
+    await this.update(p, { status, last_error: message, next_attempt_at: this.later(backoff) });
+    this.publish(p, "payout.waiting", status);
+  }
+
+  private async markPaid(p: Payout, state: PaymentState): Promise<void> {
+    if (!state.preimage || sha256Hex(state.preimage) !== p.payment_hash) {
+      await this.alert("preimage_mismatch", `Payment ${p.payment_hash} succeeded without a matching preimage`, { payoutId: p.id });
+    }
+    const paid = await this.db.transaction().execute(async (tx) => {
+      const res = await tx
+        .updateTable("payout")
+        .set({ status: "paid", preimage: state.preimage, fee_shannons: state.fee, paid_at: state.updatedAt, last_error: null, updated_at: new Date() })
+        .where("id", "=", p.id)
+        .where("status", "<>", "paid")
+        .returningAll()
+        .executeTakeFirst();
+      if (!res) return null;
+      await sql`UPDATE payout_attempt SET outcome = 'success', finished_at = now() WHERE payout_id = ${p.id} AND outcome IS NULL`.execute(tx);
+      await appendLedger(tx, {
+        campaignId: p.campaign_id,
+        type: "payout.paid",
+        refId: p.id,
+        data: {
+          kind: p.kind,
+          submissionId: p.submission_id,
+          amountShannons: p.amount_shannons.toString(),
+          depositShannons: p.deposit_shannons.toString(),
+          paymentHash: p.payment_hash,
+          preimage: state.preimage,
+          payee: p.payee_pubkey,
+          description: p.description,
+          feeShannons: state.fee.toString(),
+          approvedAt: p.approved_at.toISOString(),
+          paidAt: state.updatedAt.toISOString(),
+        },
+      });
+      return res;
+    });
+    if (!paid) return;
+    this.publish(paid, "payout.paid", "paid");
+    if (this.guard && paid.campaign_id) await this.guard.afterPaid(paid);
+  }
+
+  /** A payout the payee's wallet deposit paid in full, on chain (mainnet rules): tell the payee, let tranches follow. */
+  async paidByDeposit(p: Payout): Promise<void> {
+    this.publish(p, "payout.paid", "paid");
+    if (this.guard && p.campaign_id) await this.guard.afterPaid(p);
+  }
+
+  private async supersede(p: Payout): Promise<void> {
+    // Only reached after get_payment showed no live session for this hash, so the old invoice can be dropped.
+    await this.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable("payout")
+        .set({ status: "needs_invoice", invoice: null, payment_hash: null, last_error: "invoice expired or expiring; new invoice requested", updated_at: new Date() })
+        .where("id", "=", p.id)
+        .execute();
+      await appendLedger(tx, { campaignId: p.campaign_id, type: "payout.invoice_superseded", refId: p.id, data: { paymentHash: p.payment_hash } });
+    });
+    this.publish(p, "payout.invoice_needed", "needs_invoice");
+  }
+
+  private async fail(p: Payout, reason: string): Promise<void> {
+    await this.update(p, { status: "failed_final", last_error: reason });
+    await this.alert("payout_failed_final", `Payout ${p.id} failed after ${p.attempts} attempts: ${reason}`, { payoutId: p.id });
+    this.publish(p, "payout.updated", "failed_final");
+  }
+
+  private async closeOpenAttempts(payoutId: string, outcome: "failed", error: string | null): Promise<void> {
+    await sql`UPDATE payout_attempt SET outcome = ${outcome}, error = ${error}, finished_at = now() WHERE payout_id = ${payoutId} AND (outcome IS NULL OR outcome = 'unknown')`.execute(this.db);
+  }
+
+  private async finishAttempt(id: string, outcome: "success" | "failed" | "unknown" | "refused", error: string | null): Promise<void> {
+    await this.db.updateTable("payout_attempt").set({ outcome, error, finished_at: new Date() }).where("id", "=", id).execute();
+  }
+
+  private async update(p: Payout, set: Partial<{ status: PayoutStatus; last_error: string | null; next_attempt_at: Date }>): Promise<void> {
+    await this.db.updateTable("payout").set({ ...set, updated_at: new Date() }).where("id", "=", p.id).where("status", "<>", "paid").execute();
+    if (set.status && set.status !== p.status && set.status !== "sending") this.publish(p, "payout.updated", set.status);
+  }
+
+  private async alert(kind: string, message: string, data: Record<string, unknown>): Promise<void> {
+    await this.db.insertInto("ops_alert").values({ kind, message, data: JSON.stringify(data) }).execute();
+  }
+
+  private publish(p: Payout, type: "payout.paid" | "payout.waiting" | "payout.updated" | "payout.invoice_needed", status: string): void {
+    this.bus.publish({ type, payoutId: p.id, campaignId: p.campaign_id, payeeAccountId: p.payee_account_id, status });
+  }
+
+  private pollDelay(p: Payout): number {
+    // p.updated_at moves on every lease, so measure from the first send; payments normally settle in
+    // about a second, and only a payee that vanished mid-payment stays Inflight for long.
+    const ageMs = this.opts.now().getTime() - (p.first_sent_at?.getTime() ?? this.opts.now().getTime());
+    return ageMs < 120_000 ? 1000 : ageMs < 10 * 60_000 ? 5000 : 30_000;
+  }
+
+  private later(ms: number): Date {
+    return new Date(this.opts.now().getTime() + ms);
+  }
+}
