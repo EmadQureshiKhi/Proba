@@ -1,0 +1,85 @@
+/** Row-to-DTO mappers. Every bigint leaves as a decimal string and every numeric as a number. */
+import { isSampleMerchant } from "./sample-merchant.js";
+import { toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto, type CampaignTimesDto } from "@proba/shared";
+import type { Campaign, Claim, StepDef, Tranche } from "../db/types.js";
+import type { Budget } from "./budget.js";
+
+export function stepDto(s: StepDef): StepDto {
+  return {
+    id: s.id,
+    position: s.position,
+    kind: s.kind,
+    title: s.title,
+    instructions: s.instructions,
+    priceUsd: Number(s.builder_price_usd),
+    payoutShannons: s.tester_payout_shannons.toString(),
+    maxPerTester: s.max_per_tester,
+    reviewer: s.reviewer,
+    disputeRule: s.dispute_rule,
+    timeoutS: s.timeout_s,
+    minDurationS: s.min_duration_s,
+    maxDurationS: s.max_duration_s,
+  };
+}
+
+export function campaignDto(c: Campaign, steps: StepDef[]): CampaignDto & CampaignTimesDto {
+  return {
+    id: c.id,
+    slug: c.slug,
+    template: c.template,
+    title: c.title,
+    appUrl: c.app_url,
+    appNodePubkey: c.app_node_pubkey,
+    status: c.status,
+    ckbUsdRate: Number(c.ckb_usd_rate),
+    testerCap: c.tester_cap,
+    clockSpeed: c.clock_speed,
+    demo: c.demo,
+    sampleMerchant: isSampleMerchant(c.app_node_pubkey),
+    steps: [...steps].sort((a, b) => a.position - b.position).map(stepDto),
+    createdAt: c.created_at.toISOString(),
+    publishedAt: c.published_at?.toISOString() ?? null,
+    closedAt: c.closed_at?.toISOString() ?? null,
+    closesAt: c.closes_at?.toISOString() ?? null,
+  };
+}
+
+export function trancheDto(t: Tranche): TrancheDto {
+  return {
+    id: t.id,
+    idx: t.idx,
+    amountShannons: t.amount_shannons.toString(),
+    status: t.status,
+    invoice: t.invoice,
+    paymentHash: t.payment_hash,
+    tlcExpiryAt: t.tlc_expiry_at?.toISOString() ?? null,
+    settleDeadlineAt: t.settle_deadline_at?.toISOString() ?? null,
+    sendParams: t.invoice && t.status === "requested" ? { invoice: t.invoice, tlc_expiry_limit: toHex(t.tlc_expiry_limit_ms) } : null,
+  };
+}
+
+const nonNegative = (v: bigint) => (v < 0n ? 0n : v).toString();
+
+export function budgetDto(b: Budget): BudgetDto {
+  return {
+    lockedShannons: b.locked.toString(),
+    settledShannons: b.settled.toString(),
+    paidShannons: b.paid.toString(),
+    reservedShannons: b.reserved.toString(),
+    returnedShannons: b.returned.toString(),
+    refundingShannons: b.refunding.toString(),
+    availableShannons: nonNegative(b.available),
+  };
+}
+
+export function claimDto(c: Claim): ClaimDto {
+  return {
+    id: c.id,
+    stepId: c.step_def_id,
+    occurrenceKey: c.occurrence_key,
+    sessionCode: c.session_code,
+    status: c.status,
+    reservedShannons: c.reserved_shannons.toString(),
+    expiresAt: c.expires_at.toISOString(),
+  };
+}
