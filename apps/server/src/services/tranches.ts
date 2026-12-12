@@ -1,0 +1,581 @@
+/**
+ * Campaign budget as Fiber hold-invoice tranches on the hub.
+ *
+ * - The builder's own browser node pays K hold invoices; the money stays locked in the builder's channel
+ *   (a pending TLC) until the hub settles or cancels. "Locked, not sent."
+ * - Proba owns each tranche's preimage (32 random bytes, sealed at rest, committed before new_invoice).
+ * - The hold window is pinned: invoice final_expiry_delta = H + 160 min + 60 min and the builder's
+ *   send_payment uses tlc_expiry_limit = final_expiry_delta + 4 h, which makes the TLC expiry exactly
+ *   send + final_expiry_delta + 4 h (measured on testnet).
+ * - Exposure rule: with settled amount S, committed payouts P and the next Received tranche T, a payout p is
+ *   sent only if P + p <= S + T; otherwise T is settled first. Fronted money never exceeds one tranche and is
+ *   always backed by a Received hold the hub can settle; with no Received tranche left nothing is fronted.
+ * - After each payout, a tranche is settled once paid receipts cover it, so every settlement is justified by
+ *   published receipts.
+ * - Every tranche is settled or cancelled at least 3 hours before its TLC expiry minus 161 minutes.
+ * - At close: settle what committed payouts need, refund the partly used remainder to the builder's own
+ *   invoice, cancel the rest.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { payoutDescription, trancheDescription, STEP_RULES, TEMPLATES } from "@proba/shared";
+import type { Db, Tx } from "../db/index.js";
+import { sql } from "../db/index.js";
+import type { Campaign, Payout, Tranche } from "../db/types.js";
+import type { HubFiber } from "../fiber/hub.js";
+import { RpcTransportError } from "../fiber/rpc.js";
+import type { EventBus } from "./events.js";
+import { appendLedger } from "./ledger.js";
+import type { PayoutGuard, PayoutService, SendGuardResult } from "./payouts.js";
+import type { CampaignFunding } from "./funding.js";
+import type { SecretBox } from "./secrets.js";
+import { activeNode } from "./nodes.js";
+import { campaignBudget } from "./budget.js";
+import { badRequest, conflict } from "../http/errors.js";
+
+const MIN_MS = 60_000n;
+const HOUR_MS = 60n * MIN_MS;
+const DAY_MS = 24n * HOUR_MS;
+/** fnn fails a held TLC back at expiry minus 160 min minus up to 60 s. */
+const FAILBACK_MS = 161n * MIN_MS;
+/** Resolve every hold this long before the fail-back point. */
+const SAFETY_MS = 3n * HOUR_MS;
+const MAX_HOLD_MS = 8n * DAY_MS;
+const MIN_HOLD_MS = DAY_MS;
+const MAX_TRANCHES = 10;
+const MAX_TRANCHES_TOTAL = 100;
+
+export interface HoldPlan {
+  holdMs: bigint;
+  finalExpiryDeltaMs: bigint;
+  tlcExpiryLimitMs: bigint;
+  invoiceExpirySeconds: number;
+}
+
+/**
+ * Hold length H: campaign duration plus the longest review timeout plus 24 hours (all on the campaign
+ * clock), between 1 and 8 days.
+ */
+export function holdPlan(campaign: Pick<Campaign, "template" | "clock_speed">, longestTimeoutS: number): HoldPlan {
+  const speed = BigInt(campaign.clock_speed);
+  const durationMs = (BigInt(TEMPLATES[campaign.template].durationDays) * DAY_MS) / speed;
+  const reviewMs = (BigInt(longestTimeoutS) * 1000n) / speed;
+  const graceMs = DAY_MS / speed;
+  let holdMs = durationMs + reviewMs + graceMs;
+  if (holdMs > MAX_HOLD_MS) holdMs = MAX_HOLD_MS;
+  // A floor of a day keeps demo-clock campaigns from cycling tranches every few hours.
+  if (holdMs < MIN_HOLD_MS) holdMs = MIN_HOLD_MS;
+  const finalExpiryDeltaMs = holdMs + 160n * MIN_MS + 60n * MIN_MS;
+  return {
+    holdMs,
+    finalExpiryDeltaMs,
+    tlcExpiryLimitMs: finalExpiryDeltaMs + 4n * HOUR_MS,
+    invoiceExpirySeconds: Number(holdMs / 1000n) + 3600,
+  };
+}
+
+export function sha256Hex(buf: Buffer): string {
+  return `0x${createHash("sha256").update(buf).digest("hex")}`;
+}
+
+export class TrancheService implements CampaignFunding, PayoutGuard {
+  constructor(
+    private readonly db: Db,
+    private readonly hub: HubFiber,
+    private readonly bus: EventBus,
+    private readonly box: SecretBox,
+    private readonly payouts: PayoutService,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /** Total tester payouts the campaign can owe: every step at its max per tester, for every tester, plus bonuses. */
+  async campaignBudgetShannons(campaignId: string): Promise<{ budget: bigint; largestStep: bigint; campaign: Campaign }> {
+    const campaign = await this.db.selectFrom("campaign").selectAll().where("id", "=", campaignId).executeTakeFirstOrThrow();
+    const steps = await this.db.selectFrom("step_def").selectAll().where("campaign_id", "=", campaignId).execute();
+    let perTester = 0n;
+    let largest = 0n;
+    for (const s of steps) {
+      perTester += s.tester_payout_shannons * BigInt(s.max_per_tester);
+      if (s.tester_payout_shannons > largest) largest = s.tester_payout_shannons;
+    }
+    const bonusUsd = TEMPLATES[campaign.template].completionBonusUsd ?? 0;
+    if (bonusUsd > 0) {
+      const bonus = BigInt(Math.floor(bonusUsd / Number(campaign.ckb_usd_rate))) * 100_000_000n;
+      perTester += bonus;
+      if (bonus > largest) largest = bonus;
+    }
+    return { budget: perTester * BigInt(campaign.tester_cap), largestStep: largest, campaign };
+  }
+
+  /**
+   * Create tranche hold invoices. On a draft campaign the budget is split into `count` equal tranches;
+   * on a funded or live campaign `count` more tranches of the same size are added.
+   */
+  async requestTranches(campaignId: string, builderId: string, count: number): Promise<Tranche[]> {
+    if (count < 1 || count > MAX_TRANCHES) throw badRequest("bad_count", `Request 1 to ${MAX_TRANCHES} tranches.`);
+    const { budget, largestStep, campaign } = await this.campaignBudgetShannons(campaignId);
+    if (campaign.builder_id !== builderId) throw badRequest("not_owner", "Not your campaign.");
+    if (!["draft", "funding", "live"].includes(campaign.status)) throw conflict("bad_status", "This campaign can no longer be funded.");
+    if (budget <= 0n) throw badRequest("no_budget", "Add at least one paid step first.");
+    const steps = await this.db.selectFrom("step_def").select(["kind"]).where("campaign_id", "=", campaignId).execute();
+    const longestTimeoutS = Math.max(0, ...steps.map((s) => STEP_RULES[s.kind].autoApproveAfterS ?? 0));
+    const plan = holdPlan(campaign, longestTimeoutS);
+    const existing = await this.db.selectFrom("tranche").select(["idx", "amount_shannons"]).where("campaign_id", "=", campaignId).orderBy("idx", "desc").execute();
+    if (existing.length + count > MAX_TRANCHES_TOTAL) throw conflict("too_many_tranches", "This campaign has the maximum number of tranches.");
+    let size = campaign.tranche_shannons > 0n ? campaign.tranche_shannons : ceilCkb(budget / BigInt(count) + (budget % BigInt(count) === 0n ? 0n : 1n));
+    if (size < largestStep) size = largestStep;
+    const created: Tranche[] = [];
+    let idx = (existing[0]?.idx ?? 0) + 1;
+    for (let i = 0; i < count; i++, idx++) {
+      const preimage = randomBytes(32);
+      const paymentHash = sha256Hex(preimage);
+      // Commit the sealed preimage before the hub ever sees the hash.
+      const row = await this.db
+        .insertInto("tranche")
+        .values({
+          campaign_id: campaignId,
+          idx,
+          amount_shannons: size,
+          payment_hash: paymentHash,
+          preimage_enc: this.box.seal(preimage),
+          final_expiry_delta_ms: plan.finalExpiryDeltaMs,
+          tlc_expiry_limit_ms: plan.tlcExpiryLimitMs,
+          hold_ms: plan.holdMs,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      try {
+        const invoice = await this.hub.newHoldInvoice({
+          amount: size,
+          paymentHash,
+          description: trancheDescription(campaignId, idx),
+          expirySeconds: plan.invoiceExpirySeconds,
+          finalExpiryDeltaMs: plan.finalExpiryDeltaMs,
+        });
+        const updated = await this.db.transaction().execute(async (tx) => {
+          const t = await tx.updateTable("tranche").set({ invoice }).where("id", "=", row.id).returningAll().executeTakeFirstOrThrow();
+          await appendLedger(tx, { campaignId, type: "tranche.requested", refId: row.id, data: { idx, amountShannons: size.toString(), paymentHash, holdMs: plan.holdMs.toString() } });
+          return t;
+        });
+        created.push(updated);
+        this.bus.publish({ type: "tranche.requested", campaignId, trancheId: row.id });
+      } catch (err) {
+        await this.db.updateTable("tranche").set({ status: "failed", last_error: (err as Error).message }).where("id", "=", row.id).execute();
+        throw err;
+      }
+    }
+    await this.db
+      .updateTable("campaign")
+      .set({
+        status: campaign.status === "draft" ? "funding" : campaign.status,
+        tranche_count: existing.length + count,
+        tranche_shannons: size,
+        hold_ms: plan.holdMs,
+        updated_at: this.now(),
+      })
+      .where("id", "=", campaignId)
+      .execute();
+    this.bus.publish({ type: "campaign.updated", campaignId });
+    return created;
+  }
+
+  /**
+   * Watcher, every few seconds:
+   * - requested: notice the builder's hold arriving and record its real TLC deadline (from a channel list read
+   *   after the invoice shows Received, so the TLC is never missed);
+   * - received: confirm the hold is still there (invoice Received and TLC pending), otherwise it is lost;
+   * - settling: confirm the settlement completed (invoice Paid) before the money counts as received.
+   */
+  async watch(): Promise<number> {
+    const live = await this.db
+      .selectFrom("tranche")
+      .selectAll()
+      .where((eb) => eb.or([eb.and([eb("status", "=", "requested"), eb("invoice", "is not", null)]), eb("status", "in", ["received", "settling"])]))
+      .orderBy("campaign_id")
+      .orderBy("idx")
+      .execute();
+    if (!live.length) return 0;
+    let changed = 0;
+    let tlcs: Map<string, { expiry: Date }> | null = null;
+    const pending = async (fresh = false) => {
+      if (!tlcs || fresh) {
+        const channels = await this.hub.listChannels();
+        tlcs = new Map(channels.flatMap((c) => c.pendingTlcs.map((t) => [t.paymentHash, t] as const)));
+      }
+      return tlcs;
+    };
+    for (const t of live) {
+      const status = await this.hub.getInvoiceStatus(t.payment_hash);
+      if (t.status === "requested") {
+        if (status === "Received") {
+          // Read the channels after seeing Received so the TLC that made it Received is in the list.
+          const tlc = (await pending(true)).get(t.payment_hash);
+          if (!tlc) continue; // not visible yet: try again next tick
+          const deadline = new Date(tlc.expiry.getTime() - Number(FAILBACK_MS + SAFETY_MS));
+          // A hold paid without our pinned limit can be shorter than planned: refuse it and ask again.
+          if (deadline.getTime() - this.now().getTime() < Number(t.hold_ms) / 2) {
+            await this.cancelHold(t, "hold window shorter than planned");
+            changed++;
+            continue;
+          }
+          const moved = await this.db.transaction().execute(async (tx) => {
+            const res = await tx
+              .updateTable("tranche")
+              .set({ status: "received", received_at: this.now(), tlc_expiry_at: tlc.expiry, settle_deadline_at: deadline })
+              .where("id", "=", t.id)
+              .where("status", "=", "requested")
+              .executeTakeFirst();
+            if (res.numUpdatedRows !== 1n) return false;
+            await appendLedger(tx, { campaignId: t.campaign_id, type: "tranche.received", refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, tlcExpiry: tlc.expiry.toISOString() } });
+            return true;
+          });
+          if (moved) {
+            changed++;
+            this.bus.publish({ type: "tranche.received", campaignId: t.campaign_id, trancheId: t.id });
+            this.payouts.kick();
+          }
+        } else if (status === "Cancelled" || status === "Expired") {
+          await this.mark(t, status === "Expired" ? "expired" : "cancelled", "tranche.cancelled", { reason: `hub invoice ${status}` });
+          changed++;
+        }
+      } else if (t.status === "received") {
+        const tlcPresent = (await pending()).has(t.payment_hash);
+        if (status === "Received" && tlcPresent) continue;
+        if (status === "Received" && !(await pending(true)).has(t.payment_hash)) {
+          await this.lost(t, "the builder's held payment disappeared (failed back or channel closed)");
+          changed++;
+        } else if (status === "Cancelled" || status === "Expired") {
+          await this.lost(t, `hub invoice ${status}`);
+          changed++;
+        }
+      } else if (t.status === "settling") {
+        if (status === "Paid") {
+          await this.confirmSettled(t);
+          changed++;
+        } else if (status === "Received" && !(await pending(true)).has(t.payment_hash)) {
+          await this.lost(t, "settlement failed: the held payment failed back before the builder's wallet completed it");
+          changed++;
+        } else if (status === "Cancelled" || status === "Expired") {
+          await this.lost(t, `settlement failed: hub invoice ${status}`);
+          changed++;
+        }
+      }
+    }
+    return changed;
+  }
+
+  private async mark(t: Tranche, status: "cancelled" | "expired" | "failed", ledgerType: string, data: Record<string, unknown>): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      await tx.updateTable("tranche").set({ status, cancelled_at: this.now() }).where("id", "=", t.id).execute();
+      await appendLedger(tx, { campaignId: t.campaign_id, type: ledgerType, refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, ...data } });
+    });
+    this.bus.publish({ type: "tranche.cancelled", campaignId: t.campaign_id, trancheId: t.id });
+  }
+
+  /** A hold that backed fronted payouts is gone: stop counting it and alert the operator. */
+  private async lost(t: Tranche, reason: string): Promise<void> {
+    await this.mark(t, "failed", "tranche.lost", { reason, wasStatus: t.status });
+    await this.db
+      .insertInto("ops_alert")
+      .values({ kind: "tranche_lost", message: `Tranche ${t.idx} of campaign ${t.campaign_id}: ${reason}`, data: JSON.stringify({ trancheId: t.id, paymentHash: t.payment_hash }) })
+      .execute();
+  }
+
+  private async confirmSettled(t: Tranche): Promise<void> {
+    const confirmed = await this.db.transaction().execute(async (tx) => {
+      const res = await tx.updateTable("tranche").set({ status: "settled", settled_at: this.now(), last_error: null }).where("id", "=", t.id).where("status", "=", "settling").executeTakeFirst();
+      if (res.numUpdatedRows !== 1n) return false;
+      const a = await this.amounts(tx, t.campaign_id);
+      await appendLedger(tx, {
+        campaignId: t.campaign_id,
+        type: "tranche.settled",
+        refId: t.id,
+        data: {
+          idx: t.idx,
+          amountShannons: t.amount_shannons.toString(),
+          paymentHash: t.payment_hash,
+          preimage: `0x${this.box.open(t.preimage_enc).toString("hex")}`,
+          paidReceiptsShannons: a.paid.toString(),
+          committedShannons: a.committedSent.toString(),
+        },
+      });
+      return true;
+    });
+    if (!confirmed) return;
+    this.bus.publish({ type: "tranche.settled", campaignId: t.campaign_id, trancheId: t.id });
+    this.payouts.kick();
+    await this.maybeQueueRefund(t.campaign_id);
+  }
+
+  /**
+   * Campaign totals and the next Received tranche, read in one statement so they come from one snapshot. Read
+   * separately, a settle committing in between showed "nothing settling" and then the tranche after the one being
+   * settled as next, so a second tranche was settled and the hub fronted two.
+   */
+  private async amounts(
+    db: Db | Tx,
+    campaignId: string,
+  ): Promise<{ settled: bigint; settling: bigint; committedSent: bigint; paid: bigint; committedAll: bigint; refundsCommitted: bigint; nextReceivedId: string | null }> {
+    const r = await sql<{ settled: bigint; settling: bigint; committed_sent: bigint; paid: bigint; committed_all: bigint; refunds_committed: bigint; next_received_id: string | null }>`
+      SELECT
+        (SELECT id FROM tranche WHERE campaign_id = ${campaignId} AND status = 'received' ORDER BY idx LIMIT 1) AS next_received_id,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status = 'settled') AS settled,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status = 'settling') AS settling,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND status IN ('sending', 'paid')) AS committed_sent,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind <> 'refund' AND status = 'paid') AS paid,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind <> 'refund' AND status <> 'failed_final') AS committed_all,
+        (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind = 'refund' AND status <> 'failed_final') AS refunds_committed`.execute(db);
+    const row = r.rows[0]!;
+    return {
+      settled: row.settled,
+      settling: row.settling,
+      committedSent: row.committed_sent,
+      paid: row.paid,
+      committedAll: row.committed_all,
+      refundsCommitted: row.refunds_committed,
+      nextReceivedId: row.next_received_id,
+    };
+  }
+
+  /** The tranche amounts() saw as next Received. settle() re-checks its status under the row lock. */
+  private async nextReceived(db: Db | Tx, a: { nextReceivedId: string | null }): Promise<Tranche | null> {
+    if (!a.nextReceivedId) return null;
+    return (await db.selectFrom("tranche").selectAll().where("id", "=", a.nextReceivedId).executeTakeFirst()) ?? null;
+  }
+
+  private readonly settlesInFlight = new Map<string, Promise<void>>();
+
+  /** Settle on its own connection, outside the caller's transaction, then let the outbox retry. */
+  private settleSoon(t: Tranche, reason: string): void {
+    if (this.settlesInFlight.has(t.id)) return;
+    const run = new Promise<void>((resolve) => setImmediate(resolve))
+      .then(() => this.settle(t, reason))
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        this.settlesInFlight.delete(t.id);
+        this.payouts.kick();
+      });
+    this.settlesInFlight.set(t.id, run);
+  }
+
+  /** Resolves once every settle started by the exposure guard has finished (used by tests and shutdown). */
+  async flush(): Promise<void> {
+    while (this.settlesInFlight.size) await Promise.all([...this.settlesInFlight.values()]);
+  }
+
+  /**
+   * PayoutGuard, run inside the outbox's per-campaign transaction (on its connection).
+   * The hub fronts at most one tranche: the one being settled, or else the next Received one it can settle.
+   * Money counts as received only once a settlement is confirmed, so a builder who is offline when a tranche
+   * is settled pauses payouts at one tranche of exposure instead of letting the hub front the whole budget.
+   */
+  async beforeSend(p: Payout, tx: Tx): Promise<SendGuardResult | null> {
+    if (!p.campaign_id) return null;
+    const a = await this.amounts(tx, p.campaign_id);
+    if (p.kind === "refund") {
+      // A refund is paid only from confirmed settlements, after every step payout is covered.
+      const ok = a.settling === 0n && a.settled >= a.committedAll + a.refundsCommitted;
+      return ok ? null : { status: "ready", reason: "refund waits for settlements to complete", retryInMs: 15_000 };
+    }
+    if (a.settling > 0n) {
+      if (a.committedSent + p.amount_shannons <= a.settled + a.settling) return null;
+      return { status: "ready", reason: "waiting for the builder's wallet to complete the last settlement", retryInMs: 5000 };
+    }
+    const next = await this.nextReceived(tx, a);
+    if (a.committedSent + p.amount_shannons <= a.settled + (next?.amount_shannons ?? 0n)) return null;
+    if (!next) return { status: "ready", reason: "waiting for the builder to fund the next tranche", retryInMs: 30_000 };
+    this.settleSoon(next, "exposure");
+    return { status: "ready", reason: "settling the next tranche", retryInMs: 2000 };
+  }
+
+  /** PayoutGuard: settle the next tranche once paid receipts cover it (never while another is settling). */
+  async afterPaid(p: Payout): Promise<void> {
+    if (!p.campaign_id || p.kind === "refund") return;
+    const a = await this.amounts(this.db, p.campaign_id);
+    if (a.settling > 0n) return;
+    const next = await this.nextReceived(this.db, a);
+    if (next && a.paid >= a.settled + next.amount_shannons) await this.settle(next, "covered_by_receipts");
+  }
+
+  /**
+   * Hand the hub a Received tranche's preimage. On acceptance the tranche is `settling` until the watcher sees
+   * the invoice Paid. Any error is resolved by asking the hub, never by matching error text.
+   */
+  async settle(t: Tranche, reason: string): Promise<"settling" | "settled" | "unchanged" | "failed"> {
+    const result = await this.db.transaction().execute(async (tx) => {
+      const locked = await tx.selectFrom("tranche").selectAll().where("id", "=", t.id).forUpdate().executeTakeFirstOrThrow();
+      if (locked.status === "settling" || locked.status === "settled") return locked.status;
+      if (locked.status !== "received") return "unchanged" as const;
+      const preimage = `0x${this.box.open(locked.preimage_enc).toString("hex")}`;
+      let accepted = false;
+      let errorText: string | null = null;
+      try {
+        await this.hub.settleInvoice(locked.payment_hash, preimage);
+        accepted = true;
+      } catch (err) {
+        errorText = (err as Error).message;
+        if (err instanceof RpcTransportError) {
+          // Outcome unknown: the next attempt asks again (a repeat settle of an accepted one is refused, see below).
+          await tx.updateTable("tranche").set({ last_error: `settle outcome unknown: ${errorText}` }).where("id", "=", t.id).execute();
+          return "unchanged" as const;
+        }
+      }
+      if (!accepted) {
+        const status = await this.hub.getInvoiceStatus(locked.payment_hash);
+        // Paid, or Received with fnn refusing because it already holds a preimage: our earlier settle was accepted.
+        const alreadyAccepted = status === "Paid" || (status === "Received" && /preimage|already/i.test(errorText ?? ""));
+        if (alreadyAccepted) {
+          // fall through to `settling`
+        } else if (status === "Cancelled" || status === "Expired" || status === null) {
+          await tx.updateTable("tranche").set({ status: "failed", last_error: `settle refused: ${errorText}`, cancelled_at: this.now() }).where("id", "=", t.id).execute();
+          await appendLedger(tx, { campaignId: t.campaign_id, type: "tranche.lost", refId: t.id, data: { idx: t.idx, paymentHash: t.payment_hash, reason: errorText } });
+          return "failed" as const;
+        } else {
+          await tx.updateTable("tranche").set({ last_error: `settle refused: ${errorText}` }).where("id", "=", t.id).execute();
+          return "unchanged" as const;
+        }
+      }
+      await tx.updateTable("tranche").set({ status: "settling", settle_requested_at: this.now(), last_error: null }).where("id", "=", t.id).execute();
+      await appendLedger(tx, { campaignId: t.campaign_id, type: "tranche.settle_requested", refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, reason } });
+      return "settling" as const;
+    });
+    if (result === "settling") {
+      // With the builder online the hub reports Paid within about a second: confirm without waiting for the next tick.
+      const status = await this.hub.getInvoiceStatus(t.payment_hash).catch(() => null);
+      if (status === "Paid") {
+        const fresh = await this.db.selectFrom("tranche").selectAll().where("id", "=", t.id).executeTakeFirstOrThrow();
+        await this.confirmSettled(fresh);
+        return "settled";
+      }
+    }
+    if (result === "failed") {
+      await this.db.insertInto("ops_alert").values({ kind: "tranche_lost", message: `Tranche ${t.idx} of campaign ${t.campaign_id} could not be settled`, data: JSON.stringify({ trancheId: t.id }) }).execute();
+    }
+    return result;
+  }
+
+  /** Cancel a hold that is not needed. Errors are resolved by asking the hub what the invoice's status is. */
+  private async cancelHold(t: Tranche, reason: string): Promise<boolean> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const locked = await tx.selectFrom("tranche").selectAll().where("id", "=", t.id).forUpdate().executeTakeFirstOrThrow();
+      if (locked.status !== "requested" && locked.status !== "received") return locked.status === "cancelled" ? "cancelled" : "skipped";
+      try {
+        await this.hub.cancelInvoice(locked.payment_hash);
+      } catch (err) {
+        const errorText = (err as Error).message;
+        if (err instanceof RpcTransportError) {
+          await tx.updateTable("tranche").set({ last_error: `cancel outcome unknown: ${errorText}` }).where("id", "=", t.id).execute();
+          return "unchanged";
+        }
+        const status = await this.hub.getInvoiceStatus(locked.payment_hash);
+        // fnn refuses to cancel once it holds our preimage (an earlier settle whose response was lost). Paid, or
+        // Received with that refusal, means the money is being collected: it must count, not be called cancelled.
+        if (status === "Paid" || (status === "Received" && /preimage/i.test(errorText))) {
+          await tx.updateTable("tranche").set({ status: "settling", settle_requested_at: this.now(), last_error: `cancel refused: ${errorText}` }).where("id", "=", t.id).execute();
+          return "settling";
+        }
+        if (status !== "Cancelled" && status !== "Expired" && status !== null) {
+          await tx.updateTable("tranche").set({ last_error: `cancel refused: ${errorText}` }).where("id", "=", t.id).execute();
+          return "unchanged";
+        }
+      }
+      await tx.updateTable("tranche").set({ status: "cancelled", cancelled_at: this.now(), last_error: null }).where("id", "=", t.id).execute();
+      await appendLedger(tx, { campaignId: t.campaign_id, type: "tranche.cancelled", refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, reason } });
+      return "cancelled";
+    });
+    if (outcome === "cancelled") this.bus.publish({ type: "tranche.cancelled", campaignId: t.campaign_id, trancheId: t.id });
+    return outcome === "cancelled";
+  }
+
+  /**
+   * Deadline guard: a hold nearing its fail-back point is settled if approved or still-undecided work needs it,
+   * otherwise cancelled. A live campaign then gets one replacement tranche the builder funds next time they open Proba.
+   */
+  async guardDeadlines(): Promise<number> {
+    // Earliest deadline first, then tranche order, so the outcome never depends on row order.
+    const due = await this.db
+      .selectFrom("tranche")
+      .selectAll()
+      .where("status", "=", "received")
+      .where((eb) => eb.or([eb("settle_deadline_at", "<=", this.now()), eb("settle_deadline_at", "is", null)]))
+      .orderBy("settle_deadline_at")
+      .orderBy("campaign_id")
+      .orderBy("idx")
+      .execute();
+    for (const t of due) {
+      const a = await this.amounts(this.db, t.campaign_id);
+      const { reserved } = await campaignBudget(this.db, t.campaign_id);
+      const needed = a.committedAll + reserved > a.settled + a.settling;
+      const resolved = needed ? ["settling", "settled"].includes(await this.settle(t, "deadline")) : await this.cancelHold(t, "deadline");
+      if (!resolved) continue;
+      const campaign = await this.db.selectFrom("campaign").select(["status", "builder_id"]).where("id", "=", t.campaign_id).executeTakeFirstOrThrow();
+      if (campaign.status === "live") await this.requestTranches(t.campaign_id, campaign.builder_id, 1).catch(() => undefined);
+    }
+    return due.length;
+  }
+
+  /**
+   * CampaignFunding, once nothing is undecided: settle what committed payouts need, cancel every other hold,
+   * and queue the builder's refund of the unused remainder once every settlement is confirmed. Idempotent.
+   */
+  async finalize(campaignId: string): Promise<void> {
+    // Unpaid hold invoices are cancelled first so a late payment cannot lock new money.
+    const requested = await this.db.selectFrom("tranche").selectAll().where("campaign_id", "=", campaignId).where("status", "=", "requested").orderBy("idx").execute();
+    for (const t of requested) await this.cancelHold(t, "campaign closed before funding");
+    for (;;) {
+      const a = await this.amounts(this.db, campaignId);
+      if (a.settled + a.settling >= a.committedAll) break;
+      const next = await this.nextReceived(this.db, a);
+      if (!next) break; // committed payouts beyond the funded budget cannot happen: claims reserve against funds
+      const r = await this.settle(next, "close");
+      if (r !== "settling" && r !== "settled") throw new Error(`could not settle tranche ${next.idx} at close`);
+    }
+    const remaining = await this.db.selectFrom("tranche").selectAll().where("campaign_id", "=", campaignId).where("status", "=", "received").orderBy("idx").execute();
+    for (const t of remaining) await this.cancelHold(t, "unused at close");
+    await this.maybeQueueRefund(campaignId);
+  }
+
+  /** Queue the builder's refund once a closing campaign has no hold left in flight. */
+  private async maybeQueueRefund(campaignId: string): Promise<void> {
+    const campaign = await this.db.selectFrom("campaign").selectAll().where("id", "=", campaignId).executeTakeFirstOrThrow();
+    if (!campaign.finalizing_at && campaign.status !== "closed") return;
+    const open = await this.db.selectFrom("tranche").select("id").where("campaign_id", "=", campaignId).where("status", "in", ["requested", "received", "settling"]).executeTakeFirst();
+    if (open) return;
+    const a = await this.amounts(this.db, campaignId);
+    const refund = a.settled - a.committedAll;
+    if (refund > 0n) await this.queueRefund(campaign, refund);
+  }
+
+  private async queueRefund(campaign: Campaign, amount: bigint): Promise<void> {
+    const campaignId = campaign.id;
+    const node = await activeNode(this.db, campaign.builder_id);
+    const head = await this.db.selectFrom("ledger_event").select("hash").where("campaign_id", "=", campaignId).orderBy("seq", "desc").limit(1).executeTakeFirst();
+    const refId = crypto.randomUUID();
+    const description = payoutDescription({ kind: "refund", campaignId, refId, evidenceSha256: (head?.hash ?? "0".repeat(64)).replace(/^0x/, "") });
+    await this.db
+      .transaction()
+      .execute(async (tx) => {
+        await this.payouts.createPayout(tx, {
+          campaignId,
+          submissionId: null,
+          kind: "refund",
+          payeeAccountId: campaign.builder_id,
+          payeePubkey: node?.pubkey ?? "00",
+          amount,
+          description,
+          invoice: null,
+        });
+      })
+      .catch((err: unknown) => {
+        // One refund per campaign (unique index): a concurrent finalize already queued it.
+        if (!/payout_one_refund/.test(String((err as Error).message))) throw err;
+      });
+  }
+}
+
+function ceilCkb(shannons: bigint): bigint {
+  const ckb = 100_000_000n;
+  return ((shannons + ckb - 1n) / ckb) * ckb;
+}

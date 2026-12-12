@@ -1,0 +1,30 @@
+/**
+ * Seams between the campaign domain and the Fiber-facing services.
+ * The tranche service implements CampaignFunding; the sample-merchant service implements PaymentSteps.
+ */
+import type { Campaign } from "../db/types.js";
+
+export interface CampaignFunding {
+  /**
+   * Called by the campaign closer once no claim is active and no submission is undecided.
+   * Cancels Received tranches that are not needed, settles a partly used one and queues the builder's refund.
+   * Idempotent: safe to call again after a crash.
+   */
+  finalize(campaignId: string): Promise<void>;
+}
+
+export interface PaymentProof {
+  invoice: string;
+  preimage: string;
+}
+
+export interface PaymentSteps {
+  /** Issue the app-under-test invoice a tester pays for a make_payment claim. */
+  invoiceForClaim(campaign: Campaign, claimId: string): Promise<{ invoice: string; amountShannons: bigint }>;
+  /**
+   * Verify a make_payment proof: the preimage matches the invoice's payment hash under its hash algorithm, the
+   * payee is the campaign's app node, and a sample-merchant invoice was issued for this claim. Returns the payment
+   * hash. Reuse is not checked here: the submission transaction claims the hash in payment_proof_seen.
+   */
+  verifyProof(campaign: Campaign, claimId: string, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }>;
+}
