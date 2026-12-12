@@ -1,0 +1,132 @@
+/**
+ * Tester routes: the public campaign card, enrollment, the task feed, claims, attestation, the app invoice
+ * for payment steps, submission, the tester's submissions, appeals and deleting their own recordings.
+ */
+import { isSampleMerchant } from "../../services/sample-merchant.js";
+import type { FastifyInstance } from "fastify";
+import {
+  AppealBody,
+  CreateClaimBody,
+  SubmitClaimBody,
+  attestationEvidenceSha256,
+  type AttestationDto,
+  type DeleteRecordingDto,
+  type EnrollmentDto,
+  type PaymentInvoiceDto,
+} from "@proba/shared";
+import type { Ctx } from "../../context.js";
+import { sessionAccount } from "../../services/auth.js";
+import { findCampaign, isPublic, publicCampaignDto } from "../../services/campaigns.js";
+import { countryFromHeader, createClaim, enroll, ownedClaim, taskFeed } from "../../services/claims.js";
+import { claimDto } from "../../services/dto.js";
+import { issueAttestation } from "../../services/attest.js";
+import { deleteOwnRecording } from "../../services/evidence.js";
+import { openAppeal } from "../../services/review.js";
+import { submitClaim } from "../../services/submissions.js";
+import { submissionDetails } from "../../services/submission-view.js";
+import { badRequest, conflict, notFound } from "../errors.js";
+import { requireAccount } from "../session.js";
+import { idParam, stringParam } from "./params.js";
+
+export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
+  /** Public campaign card by slug; drafts and unpublished campaigns are visible to their builder only. */
+  app.get("/api/c/:slug", async (req) => {
+    const viewer = await sessionAccount(ctx.db, req);
+    const c = await findCampaign(ctx.db, stringParam(req, "slug", "Campaign not found"));
+    if (!c) throw notFound("Campaign not found");
+    if (!isPublic(c) && viewer?.id !== c.builder_id && viewer?.role !== "operator") throw notFound("Campaign not found");
+    return publicCampaignDto(ctx.db, c, viewer?.id ?? null);
+  });
+
+  app.post("/api/campaigns/:id/enroll", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const { enrollment, created } = await enroll(ctx, account, idParam(req, "Campaign not found"), {
+      ip: req.ip ?? null,
+      // The frontend adds x-proba-ip-country (deploy/vercel/middleware.js); the others cover a host that sets them itself.
+      country: countryFromHeader(req.headers["x-proba-ip-country"] ?? req.headers["x-vercel-ip-country"] ?? req.headers["cf-ipcountry"]),
+    });
+    if (created) ctx.bus.publish({ type: "campaign.updated", campaignId: enrollment.campaign_id });
+    reply.status(created ? 201 : 200);
+    const dto: EnrollmentDto = { id: enrollment.id, campaignId: enrollment.campaign_id, status: enrollment.status, createdAt: enrollment.created_at.toISOString() };
+    return dto;
+  });
+
+  app.get("/api/me/tasks", async (req) => {
+    const account = await requireAccount(ctx, req);
+    return taskFeed(ctx, account, new Date());
+  });
+
+  app.post("/api/claims", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const body = CreateClaimBody.parse(req.body);
+    const { claim, created } = await createClaim(ctx, account, body, new Date());
+    reply.status(created ? 201 : 200);
+    return claimDto(claim);
+  });
+
+  app.get("/api/claims/:id", async (req) => {
+    const account = await requireAccount(ctx, req);
+    const { claim } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
+    return claimDto(claim);
+  });
+
+  /** SIMULATED Play Integrity: a signed attestation for today's daily open. */
+  app.post("/api/claims/:id/attest", async (req) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const now = new Date();
+    const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
+    if (step.kind !== "daily_open") throw badRequest("not_daily", "Only daily open steps take an attestation.");
+    if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
+    const day = Number(claim.occurrence_key.replace(/^d/, ""));
+    const token = issueAttestation({ tester: account.id, campaign: campaign.id, claim: claim.id, day }, now);
+    const dto: AttestationDto = { token, evidenceSha256: await attestationEvidenceSha256(token), day, simulated: true };
+    return dto;
+  });
+
+  /** The app-under-test invoice a make_payment claim pays from the tester's wallet. */
+  app.post("/api/claims/:id/payment-invoice", async (req) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const now = new Date();
+    const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
+    if (step.kind !== "make_payment") throw badRequest("not_payment", "Only payment steps have an app invoice.");
+    if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
+    if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
+    const inv = await ctx.paymentSteps.invoiceForClaim(campaign, claim.id);
+    const dto: PaymentInvoiceDto = { invoice: inv.invoice, amountShannons: inv.amountShannons.toString(), sampleMerchant: isSampleMerchant(campaign.app_node_pubkey) };
+    return dto;
+  });
+
+  app.post("/api/claims/:id/submit", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const body = SubmitClaimBody.parse(req.body);
+    const s = await submitClaim(ctx, account, idParam(req, "Claim not found"), body, new Date());
+    const [dto] = await submissionDetails(ctx.db, [s.id]);
+    reply.status(201);
+    return dto;
+  });
+
+  app.get("/api/me/submissions", async (req) => {
+    const account = await requireAccount(ctx, req);
+    const ids = await ctx.db.selectFrom("submission").select("id").where("tester_id", "=", account.id).orderBy("created_at", "desc").limit(500).execute();
+    return { submissions: (await submissionDetails(ctx.db, ids.map((r) => r.id))).reverse() };
+  });
+
+  app.post("/api/submissions/:id/appeal", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const { note } = AppealBody.parse(req.body);
+    const { submission } = await openAppeal(ctx, account.id, idParam(req, "Submission not found"), note, new Date());
+    const [dto] = await submissionDetails(ctx.db, [submission.id]);
+    reply.status(201);
+    return dto;
+  });
+
+  /** The tester deletes their own recording once the step is decided; the hash stays on the report and ledger. */
+  app.delete("/api/me/submissions/:id/recording", async (req) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const id = idParam(req, "Submission not found");
+    const deleted = await deleteOwnRecording(ctx, account.id, id, new Date());
+    const [submission] = await submissionDetails(ctx.db, [id]);
+    const dto: DeleteRecordingDto = { deleted, submission: submission! };
+    return dto;
+  });
+}
