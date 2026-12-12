@@ -1,0 +1,274 @@
+/** Browser Fiber nodes registered to accounts, and their one-time testnet sponsorship. */
+import { isAddressOn, type Network } from "@proba/shared";
+import { sql, type Db, type Tx } from "../db/index.js";
+import type { FiberNode, Payout, SponsorshipTable } from "../db/types.js";
+import type { Selectable } from "kysely";
+import { badRequest, conflict } from "../http/errors.js";
+import { BUILDER_SPONSOR_SHANNONS, SponsorPoolEmptyError, type SponsorPool } from "../ckb/sponsor-pool.js";
+import type { ccc } from "@ckb-ccc/core";
+import { appendLedger } from "./ledger.js";
+
+const PUBKEY_RE = /^(02|03)[0-9a-f]{64}$/;
+
+export function normalisePubkey(pubkey: string): string {
+  const p = pubkey.trim().replace(/^0x/, "").toLowerCase();
+  if (!PUBKEY_RE.test(p)) throw badRequest("bad_pubkey", "Expected a 33-byte compressed public key.");
+  return p;
+}
+
+export async function activeNode(db: Db, accountId: string): Promise<FiberNode | null> {
+  return (await db.selectFrom("fiber_node").selectAll().where("account_id", "=", accountId).where("retired_at", "is", null).executeTakeFirst()) ?? null;
+}
+
+/**
+ * Retire the account's current wallet in favour of `newPubkey`. Payouts waiting on the old wallet need an invoice
+ * from the new one, unless a send to the old wallet might still land (an attempt with no definite outcome): those
+ * stay put until the outbox resolves them.
+ */
+export async function retireNode(tx: Tx, accountId: string, nodeId: string, newPubkey: string): Promise<void> {
+  await tx.updateTable("fiber_node").set({ retired_at: new Date() }).where("id", "=", nodeId).execute();
+  await tx
+    .updateTable("payout")
+    .set({ status: "needs_invoice", invoice: null, payment_hash: null, payee_pubkey: newPubkey, last_error: "wallet replaced; new invoice needed", updated_at: new Date() })
+    .where("payee_account_id", "=", accountId)
+    .where("status", "in", ["ready", "waiting_payee", "needs_capacity", "needs_invoice"])
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb.selectFrom("payout_attempt").select("payout_attempt.id").whereRef("payout_attempt.payout_id", "=", "payout.id").where((x) => x.or([x("payout_attempt.outcome", "is", null), x("payout_attempt.outcome", "=", "unknown")])),
+        ),
+      ),
+    )
+    .execute();
+}
+
+/**
+ * Register (or confirm) the account's browser node. A different pubkey means the browser lost its
+ * node store: the old node is retired and payouts still waiting on it are asked for new invoices.
+ */
+export async function registerNode(db: Db, accountId: string, pubkeyIn: string, ckbAddress: string, network: Network = "testnet"): Promise<{ node: FiberNode; replaced: boolean }> {
+  const pubkey = normalisePubkey(pubkeyIn);
+  if (!isAddressOn(network, ckbAddress)) throw badRequest("bad_address", `Expected a CKB ${network} address.`);
+  return db.transaction().execute(async (tx) => {
+    const owner = await tx.selectFrom("fiber_node").select(["account_id"]).where("pubkey", "=", pubkey).where("custodial", "=", false).executeTakeFirst();
+    if (owner && owner.account_id !== accountId) throw conflict("node_taken", "This wallet belongs to another account.");
+    const current = await tx.selectFrom("fiber_node").selectAll().where("account_id", "=", accountId).where("retired_at", "is", null).forUpdate().executeTakeFirst();
+    if (current?.pubkey === pubkey) return { node: current, replaced: false };
+    if (owner) throw conflict("node_retired", "This wallet was retired for your account; reload Proba to set up a new one.");
+    let replaced = false;
+    if (current) {
+      await retireNode(tx, accountId, current.id, pubkey);
+      replaced = true;
+    }
+    const node = await tx.insertInto("fiber_node").values({ account_id: accountId, pubkey, ckb_address: ckbAddress }).returningAll().executeTakeFirstOrThrow();
+    return { node, replaced };
+  });
+}
+
+type Sponsorship = Selectable<SponsorshipTable>;
+
+export interface SponsorLimits {
+  perIpPerDay: number;
+  /** All addresses together. A backstop for the per-address count, which trusts forwarded-for headers. */
+  perHour: number;
+  /**
+   * Mainnet rules: the deposit is the payee's own money. It is sent only once their approved, unpaid earnings
+   * cover it, and it pays those earnings (oldest first) on chain, so Proba gives nothing away.
+   */
+  fromEarnings?: boolean;
+  /** Called after commit for each payout the deposit paid in full (tranche settlement follows paid work). */
+  onDepositPaid?: (p: Payout) => Promise<void>;
+}
+
+/** Payouts a deposit may pay: approved, unpaid, never sent, not already covered. */
+function depositablePayouts(tx: Tx, accountId: string) {
+  return tx
+    .selectFrom("payout")
+    .selectAll()
+    .where("payee_account_id", "=", accountId)
+    .where("kind", "in", ["base", "bonus", "repro_fee"])
+    .where("status", "in", ["needs_invoice", "superseded", "ready", "waiting_payee", "needs_capacity"])
+    .where("attempts", "=", 0)
+    .where((eb) => eb("deposit_shannons", "<", eb.ref("amount_shannons")))
+    .orderBy("approved_at")
+    .orderBy("id");
+}
+
+/** What a deposit could cover now, in shannons. */
+export async function depositableShannons(db: Db | Tx, accountId: string): Promise<bigint> {
+  const rows = await depositablePayouts(db as Tx, accountId).execute();
+  return rows.reduce((a, p) => a + (p.amount_shannons - p.deposit_shannons), 0n);
+}
+
+/**
+ * Send the one-time testnet sponsorship (600 CKB) that funds the node's channel to the hub.
+ *
+ * Pool cells never contend, so nothing on the chain side stops a burst of parallel requests: the database does.
+ * One transaction, serialised by an advisory lock (sponsorships are rare, so one lock for all is cheap), checks the
+ * hourly cap and the daily per-address count, and the partial unique index on live sponsorships admits one row per
+ * account. Only the request that inserted the row sends, after commit; every other request gets the account's
+ * existing sponsorship back.
+ */
+export async function sponsorNode(
+  db: Db,
+  pool: Pick<SponsorPool, "amount" | "sponsor">,
+  accountId: string,
+  ip: string | null,
+  limits: SponsorLimits,
+): Promise<{ txHash: string | null; status: string; amountShannons: bigint }> {
+  const node = await activeNode(db, accountId);
+  if (!node) throw badRequest("no_node", "Set up your wallet first.");
+  if (node.custodial) throw badRequest("custodial_wallet", "The custodial wallet needs no top-up.");
+  const live = (tx: Tx) => tx.selectFrom("sponsorship").selectAll().where("account_id", "=", accountId).where("status", "not in", ["failed", "closed"]).executeTakeFirst();
+  const claimed = await db.transaction().execute(async (tx): Promise<{ newId: string } | { existing: Sponsorship | undefined }> => {
+    await sql`SELECT pg_advisory_xact_lock(hashtext('sponsorship'))`.execute(tx);
+    // The account's own sponsorship first: asking again from a capped address still returns it.
+    const existing = await live(tx);
+    if (existing) return { existing };
+    if (limits.fromEarnings) {
+      const earned = await depositableShannons(tx, accountId);
+      if (earned < pool.amount) {
+        throw conflict("deposit_after_earnings", `Your wallet's deposit is paid from your own earnings. It goes out once your approved, unpaid steps reach ${pool.amount / 100_000_000n} CKB (${earned / 100_000_000n} so far).`);
+      }
+    }
+    const lastHour = await tx
+      .selectFrom("sponsorship")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("created_at", ">", new Date(Date.now() - 3_600_000))
+      .where("status", "<>", "failed")
+      .executeTakeFirstOrThrow();
+    if (Number(lastHour.n) >= limits.perHour) {
+      throw conflict("limit_reached", "Proba has handed out all its testnet top-ups for this hour. Try again later, or use the custodial wallet below.");
+    }
+    if (ip) {
+      const recent = await tx
+        .selectFrom("sponsorship")
+        .select((eb) => eb.fn.countAll<string>().as("n"))
+        .where("ip", "=", ip)
+        .where("created_at", ">", new Date(Date.now() - 86_400_000))
+        .where("status", "<>", "failed")
+        .executeTakeFirstOrThrow();
+      if (Number(recent.n) >= limits.perIpPerDay) throw conflict("limit_reached", "Sponsorship limit reached for this network today.");
+    }
+    const inserted = await tx
+      .insertInto("sponsorship")
+      .values({ node_id: node.id, account_id: accountId, amount_shannons: pool.amount, status: "pending", ip })
+      .onConflict((oc) => oc.column("account_id").where(sql<boolean>`status NOT IN ('failed', 'closed')`).doNothing())
+      .returning("id")
+      .executeTakeFirst();
+    if (inserted) return { newId: inserted.id };
+    // A request for the same account from another address inserted first; return that sponsorship.
+    return { existing: await live(tx) };
+  });
+  if ("existing" in claimed) {
+    const existing = claimed.existing;
+    // The winner's send failed between its insert and our read: nothing live to return, so ask the client to retry.
+    if (!existing) throw conflict("sponsorship_busy", "Your top-up is being set up. Try again in a moment.");
+    return { txHash: existing.tx_hash, status: existing.status, amountShannons: existing.amount_shannons };
+  }
+  const id = claimed.newId;
+  try {
+    const { txHash } = await pool.sponsor(node.ckb_address);
+    const coveredPaid = await db.transaction().execute(async (tx) => {
+      await tx.updateTable("sponsorship").set({ status: "sent", tx_hash: txHash }).where("id", "=", id).execute();
+      await appendLedger(tx, { campaignId: null, type: "sponsorship.sent", refId: id, data: { node: node.pubkey, txHash, amountShannons: pool.amount.toString(), fromEarnings: Boolean(limits.fromEarnings) } });
+      return limits.fromEarnings ? applyDeposit(tx, accountId, id, pool.amount, txHash) : [];
+    });
+    if (limits.onDepositPaid) for (const p of coveredPaid) await limits.onDepositPaid(p);
+    return { txHash, status: "sent", amountShannons: pool.amount };
+  } catch (err) {
+    await db.updateTable("sponsorship").set({ status: "failed", error: (err as Error).message }).where("id", "=", id).execute();
+    if (err instanceof SponsorPoolEmptyError) {
+      // Tell the operator once per hour, and the user what to do now.
+      const recent = await db.selectFrom("ops_alert").select("id").where("kind", "=", "sponsor").where("resolved_at", "is", null).where("created_at", ">", new Date(Date.now() - 3_600_000)).executeTakeFirst();
+      if (!recent) {
+        await db.insertInto("ops_alert").values({ kind: "sponsor", message: `The ${pool.amount === BUILDER_SPONSOR_SHANNONS ? "builder" : "tester"} top-up pool is empty; refill it with src/cli/sponsor-pool.ts.`, data: JSON.stringify({}) }).execute();
+      }
+      throw conflict("sponsor_pool_empty", "Proba's free testnet top-ups are used up for now. Try again later, or use the custodial wallet below.");
+    }
+    throw err;
+  }
+}
+
+/** Refresh a sent sponsorship's status from the chain. */
+export async function refreshSponsorship(db: Db, client: ccc.Client, accountId: string) {
+  const s = await db.selectFrom("sponsorship").selectAll().where("account_id", "=", accountId).orderBy("created_at", "desc").executeTakeFirst();
+  if (!s) return null;
+  if (s.status === "sent" && s.tx_hash) {
+    const res = await client.getTransaction(s.tx_hash);
+    if (res?.status === "committed") {
+      await db.updateTable("sponsorship").set({ status: "committed" }).where("id", "=", s.id).execute();
+      return { ...s, status: "committed" as const };
+    }
+    if (res?.status === "rejected") {
+      await db.updateTable("sponsorship").set({ status: "failed", error: res.reason ?? "rejected" }).where("id", "=", s.id).execute();
+      return { ...s, status: "failed" as const };
+    }
+  }
+  return s;
+}
+
+/** A device that has not reported for this long no longer holds the wallet. */
+export const DEVICE_QUIET_MS = 90_000;
+
+/**
+ * Mainnet rules: a wallet's keys come from the passkey alone, so the same wallet could start on two devices and
+ * diverge, which loses money. The device that reported last holds it; another device takes over only after
+ * the holder has been quiet for DEVICE_QUIET_MS. Atomic: one conditional update.
+ */
+export async function claimDevice(db: Db, nodeId: string, deviceId: string, now: Date): Promise<boolean> {
+  const r = await db
+    .updateTable("fiber_node")
+    .set({ active_device: deviceId, active_device_seen: now })
+    .where("id", "=", nodeId)
+    .where((eb) => eb.or([eb("active_device", "is", null), eb("active_device", "=", deviceId), eb("active_device_seen", "<", new Date(now.getTime() - DEVICE_QUIET_MS))]))
+    .executeTakeFirst();
+  return r.numUpdatedRows === 1n;
+}
+
+/**
+ * Apply a sent deposit to the payee's oldest unpaid payouts. A payout it covers in full is paid (on chain, by the
+ * deposit transaction); a partly covered one asks the wallet for a new invoice for the rest. Returns the payouts
+ * paid in full. Runs in the transaction that records the deposit as sent.
+ */
+export async function applyDeposit(tx: Tx, accountId: string, sponsorshipId: string, amount: bigint, txHash: string): Promise<Payout[]> {
+  let left = amount;
+  const paid: Payout[] = [];
+  for (const p of await depositablePayouts(tx, accountId).forUpdate().execute()) {
+    if (left === 0n) break;
+    const take = left < p.amount_shannons - p.deposit_shannons ? left : p.amount_shannons - p.deposit_shannons;
+    left -= take;
+    const covered = p.deposit_shannons + take;
+    const full = covered === p.amount_shannons;
+    const row = await tx
+      .updateTable("payout")
+      .set(
+        full
+          ? { deposit_shannons: covered, deposit_sponsorship_id: sponsorshipId, status: "paid", paid_at: new Date(), invoice: null, payment_hash: null, last_error: null, updated_at: new Date() }
+          : { deposit_shannons: covered, deposit_sponsorship_id: sponsorshipId, status: "needs_invoice", invoice: null, payment_hash: null, invoice_expires_at: null, last_error: null, updated_at: new Date() },
+      )
+      .where("id", "=", p.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await appendLedger(tx, {
+      campaignId: p.campaign_id,
+      type: full ? "payout.paid_by_deposit" : "payout.deposit_applied",
+      refId: p.id,
+      data: { kind: p.kind, submissionId: p.submission_id, amountShannons: p.amount_shannons.toString(), depositShannons: covered.toString(), sponsorshipId, txHash, payee: p.payee_pubkey },
+    });
+    if (full) paid.push(row);
+  }
+  if (left > 0n) {
+    // Earnings were checked under the sponsorship lock; a payout paid or failed since then leaves this much uncovered.
+    await tx.insertInto("ops_alert").values({ kind: "deposit_uncovered", message: `Deposit ${sponsorshipId} exceeded the payee's unpaid earnings by ${left} shannons`, data: JSON.stringify({ sponsorshipId, accountId, shannons: left.toString() }) }).execute();
+  }
+  return paid;
+}
+
+/**
+ * The account's wallet channel was closed (cash-out, or a new channel after this browser lost the old one's data):
+ * its deposit went with it, so the next channel may get a new one (on mainnet rules, again from earnings).
+ */
+export async function closeSponsorships(db: Db | Tx, accountId: string): Promise<void> {
+  await db.updateTable("sponsorship").set({ status: "closed" }).where("account_id", "=", accountId).where("status", "in", ["sent", "committed"]).execute();
+}
