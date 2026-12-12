@@ -1,0 +1,96 @@
+/**
+ * Reconciliation: compare Proba's database with what the hub reports, at boot and every few minutes.
+ *
+ * Dangerous mismatches freeze all payouts (system_flag payouts_frozen) and raise an ops alert:
+ * - a payout marked paid whose hub payment is not Success;
+ * - a hub payment that succeeded for a hash the database does not record as paid (outside the in-flight window).
+ * Benign drift is repaired, not frozen:
+ * - a `sending` payout whose hub payment already succeeded or failed is resolved by the outbox (kicked);
+ * - a settled tranche may still read Received while the builder is offline (the TLC completes on reconnect).
+ */
+import type { Db } from "../db/index.js";
+import type { HubFiber } from "../fiber/hub.js";
+import type { PayoutService } from "./payouts.js";
+
+export interface ReconcileReport {
+  checkedPayouts: number;
+  checkedTranches: number;
+  mismatches: Array<{ kind: string; ref: string; detail: string }>;
+  frozen: boolean;
+}
+
+export const FROZEN_FLAG = "payouts_frozen";
+
+export async function payoutsFrozen(db: Db): Promise<boolean> {
+  const f = await db.selectFrom("system_flag").select("value").where("key", "=", FROZEN_FLAG).executeTakeFirst();
+  return f?.value === true;
+}
+
+export async function reconcile(db: Db, hub: HubFiber, payouts: PayoutService, opts: { sampleSize?: number } = {}): Promise<ReconcileReport> {
+  const mismatches: ReconcileReport["mismatches"] = [];
+  const recentPaid = await db
+    .selectFrom("payout")
+    .select(["id", "payment_hash", "status"])
+    .where("status", "=", "paid")
+    // Paid in full by a wallet deposit (on chain): there is no Fiber payment to check.
+    .where((eb) => eb("deposit_shannons", "<", eb.ref("amount_shannons")))
+    .orderBy("paid_at", "desc")
+    .limit(opts.sampleSize ?? 200)
+    .execute();
+  for (const p of recentPaid) {
+    const state = p.payment_hash ? await hub.getPayment(p.payment_hash) : null;
+    if (state?.status !== "Success") mismatches.push({ kind: "paid_not_success", ref: p.id, detail: `hub reports ${state?.status ?? "no payment"}` });
+  }
+  const sending = await db.selectFrom("payout").select(["id", "payment_hash"]).where("status", "=", "sending").execute();
+  let repair = false;
+  for (const p of sending) {
+    const state = p.payment_hash ? await hub.getPayment(p.payment_hash) : null;
+    if (state && (state.status === "Success" || state.status === "Failed")) repair = true;
+  }
+  if (repair) {
+    await db.updateTable("payout").set({ next_attempt_at: new Date() }).where("status", "=", "sending").execute();
+    payouts.kick();
+  }
+  // A send whose outcome was never recorded: if it succeeded on a hash the payout no longer carries, the hub paid
+  // something the database does not account for.
+  const unresolved = await db
+    .selectFrom("payout_attempt")
+    .innerJoin("payout", "payout.id", "payout_attempt.payout_id")
+    .select(["payout_attempt.id as attemptId", "payout_attempt.payment_hash as hash", "payout.id as payoutId", "payout.payment_hash as current", "payout.status as status"])
+    .where((eb) => eb.or([eb("payout_attempt.outcome", "is", null), eb("payout_attempt.outcome", "=", "unknown")]))
+    .where("payout_attempt.started_at", "<", new Date(Date.now() - 60_000))
+    .execute();
+  for (const u of unresolved) {
+    const state = await hub.getPayment(u.hash);
+    if (state?.status === "Success" && u.current !== u.hash) {
+      mismatches.push({ kind: "unrecorded_success", ref: u.payoutId, detail: `hub paid ${u.hash} which the payout no longer carries` });
+    } else if (state?.status === "Success" || state?.status === "Failed" || state === null) {
+      repair = true;
+    }
+  }
+  if (repair) payouts.kick();
+  const tranches = await db.selectFrom("tranche").select(["id", "payment_hash", "status", "settle_requested_at"]).where("status", "in", ["received", "settling", "settled"]).execute();
+  for (const t of tranches) {
+    const status = await hub.getInvoiceStatus(t.payment_hash);
+    if (t.status === "received" && status !== "Received") mismatches.push({ kind: "tranche_not_received", ref: t.id, detail: `hub invoice ${status ?? "missing"}` });
+    if (t.status === "settled" && status !== "Paid") mismatches.push({ kind: "tranche_settle_lost", ref: t.id, detail: `hub invoice ${status ?? "missing"}` });
+    if (t.status === "settling" && t.settle_requested_at && Date.now() - t.settle_requested_at.getTime() > 30 * 60_000) {
+      mismatches.push({ kind: "tranche_settling_long", ref: t.id, detail: "the builder's wallet has not completed a settlement for 30 minutes" });
+    }
+  }
+  const dangerous = mismatches.filter((m) => ["paid_not_success", "tranche_settle_lost", "unrecorded_success"].includes(m.kind));
+  if (mismatches.length) {
+    await db
+      .insertInto("ops_alert")
+      .values({ kind: "reconciliation", message: `${mismatches.length} mismatch(es) between the database and the hub`, data: JSON.stringify({ mismatches }) })
+      .execute();
+  }
+  if (dangerous.length) {
+    await db
+      .insertInto("system_flag")
+      .values({ key: FROZEN_FLAG, value: JSON.stringify(true) })
+      .onConflict((oc) => oc.column("key").doUpdateSet({ value: JSON.stringify(true), updated_at: new Date() }))
+      .execute();
+  }
+  return { checkedPayouts: recentPaid.length + sending.length, checkedTranches: tranches.length, mismatches, frozen: dangerous.length > 0 };
+}
