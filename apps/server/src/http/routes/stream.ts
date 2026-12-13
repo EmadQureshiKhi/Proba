@@ -1,0 +1,53 @@
+/**
+ * Server-sent events. Each account receives only the events that concern it (see `relevant`): its own payouts
+ * and submissions, every event of the campaigns it builds, and changes to the campaigns it tests. Campaign
+ * membership is read when the stream opens. An open stream also counts as presence, which wakes payouts
+ * waiting for this payee.
+ */
+import type { FastifyInstance } from "fastify";
+import type { Ctx } from "../../context.js";
+import type { Db } from "../../db/index.js";
+import type { Account } from "../../db/types.js";
+import { relevant, type ProbaEvent, type StreamViewer } from "../../services/events.js";
+import { activeNode } from "../../services/nodes.js";
+import { requireAccount } from "../session.js";
+
+export async function streamViewer(db: Db, account: Account): Promise<StreamViewer> {
+  const [built, enrolled] = await Promise.all([
+    db.selectFrom("campaign").select("id").where("builder_id", "=", account.id).execute(),
+    db.selectFrom("enrollment").select("campaign_id").where("tester_id", "=", account.id).where("status", "=", "active").execute(),
+  ]);
+  return { accountId: account.id, role: account.role, builds: new Set(built.map((r) => r.id)), tests: new Set(enrolled.map((r) => r.campaign_id)) };
+}
+
+export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
+  app.get("/api/stream", async (req, reply) => {
+    const account = await requireAccount(ctx, req);
+    const viewer = await streamViewer(ctx.db, account);
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "cross-origin-resource-policy": "same-origin",
+    });
+    const send = (e: ProbaEvent | { type: "hello" | "ping" }) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const unsubscribe = ctx.bus.subscribe((e) => {
+      if (relevant(e, viewer)) send(e);
+    });
+    const ping = setInterval(() => send({ type: "ping" }), 15_000);
+    // The response closes when the client goes away (and when it ends); stop forwarding then.
+    res.on("close", () => {
+      clearInterval(ping);
+      unsubscribe();
+    });
+    send({ type: "hello" });
+    try {
+      const node = await activeNode(ctx.db, account.id);
+      if (node) await ctx.payouts.wakePayee(node.pubkey);
+    } catch (err) {
+      req.log.warn({ err }, "stream presence wake failed");
+    }
+  });
+}
