@@ -1,0 +1,215 @@
+/**
+ * Passkey sign-up and sign-in. One WebAuthn ceremony does both jobs: the server verifies it and opens a
+ * session, and the authenticator's PRF output derives this user's Fiber node keys in the browser, so the
+ * server never sees them.
+ *
+ * Testnet rules: the PRF salt is random per browser profile and kept in localStorage, so two devices never run
+ * the same node identity; clearing storage yields a fresh node, and Proba re-requests queued payouts from it.
+ * Mainnet rules: real money, so the salt is fixed and the passkey alone derives the wallet. Clearing site data,
+ * or a synced passkey on another device, brings the same wallet back; the server holds it to one device at a
+ * time. When the authenticator has no PRF, keys fall back to a random device key kept in this profile, and the
+ * UI says so.
+ */
+import type { MeDto, RegisterOptionsBody } from "@proba/shared";
+import { api } from "../api/client";
+import type { NodeKeys } from "../wallet/node";
+import { RULES } from "../lib/network";
+
+export interface PasskeyResult {
+  me: MeDto;
+  /** Node keys derived from the passkey PRF; null when the authenticator does not support PRF. */
+  keys: NodeKeys | null;
+}
+
+export interface PasskeySupport {
+  webauthn: boolean;
+  platformAuthenticator: boolean | null;
+}
+
+const SALT_STORAGE = "proba.wallet.prf-salt";
+const DEVICE_KEY_STORAGE = "proba.wallet.device-key.";
+
+const b64urlToBytes = (s: string): Uint8Array => {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+};
+const bytesToB64url = (b: ArrayBuffer | Uint8Array): string => {
+  const bytes = b instanceof Uint8Array ? b : new Uint8Array(b);
+  let s = "";
+  for (const x of bytes) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+
+/** Mainnet rules: SHA-256("proba/mainnet/wallet/v1"), the same for every device. */
+const MAINNET_SALT = Uint8Array.from("3d019f6a919e88c5caca301d8e16db0f3be07335398dedcba77d3804399d6c23".match(/../g)!.map((h) => parseInt(h, 16)));
+
+/** This profile's PRF salt: random and created once on testnet rules, fixed on mainnet rules. */
+export function deviceSalt(): Uint8Array {
+  if (RULES === "mainnet") return MAINNET_SALT;
+  const stored = localStorage.getItem(SALT_STORAGE);
+  if (stored) return b64urlToBytes(stored);
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  localStorage.setItem(SALT_STORAGE, bytesToB64url(salt));
+  return salt;
+}
+
+/** Forget this profile's PRF salt, so the next unlock derives a fresh node identity. */
+export function resetDeviceSalt(): void {
+  localStorage.removeItem(SALT_STORAGE);
+}
+
+/** HKDF-SHA-256 expands the 32-byte PRF output into the Fiber key and the CKB key. */
+export async function deriveNodeKeys(prfOutput: ArrayBuffer): Promise<NodeKeys> {
+  const ikm = await crypto.subtle.importKey("raw", prfOutput, "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode("proba/wallet/v1"), info: new TextEncoder().encode("fiber-node-keys") },
+    ikm,
+    512,
+  );
+  const bytes = new Uint8Array(bits);
+  return { fiberKey: bytes.slice(0, 32), ckbKey: bytes.slice(32, 64) };
+}
+
+/** Fallback when PRF is unavailable: a random key pair kept in this profile only. */
+export function deviceKeys(accountId: string): NodeKeys {
+  const k = DEVICE_KEY_STORAGE + accountId;
+  let stored = localStorage.getItem(k);
+  if (!stored) {
+    stored = bytesToB64url(crypto.getRandomValues(new Uint8Array(64)));
+    localStorage.setItem(k, stored);
+  }
+  const bytes = b64urlToBytes(stored);
+  return { fiberKey: bytes.slice(0, 32), ckbKey: bytes.slice(32, 64) };
+}
+
+export async function passkeySupport(): Promise<PasskeySupport> {
+  const webauthn = typeof window !== "undefined" && "PublicKeyCredential" in window && window.isSecureContext;
+  let platformAuthenticator: boolean | null = null;
+  if (webauthn) {
+    try {
+      platformAuthenticator = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    } catch {
+      platformAuthenticator = null;
+    }
+  }
+  return { webauthn, platformAuthenticator };
+}
+
+interface CreationOptionsJSON {
+  rp: PublicKeyCredentialRpEntity;
+  user: { id: string; name: string; displayName: string };
+  challenge: string;
+  pubKeyCredParams: PublicKeyCredentialParameters[];
+  timeout?: number;
+  excludeCredentials?: Array<{ id: string; type: "public-key"; transports?: AuthenticatorTransport[] }>;
+  authenticatorSelection?: AuthenticatorSelectionCriteria;
+  attestation?: AttestationConveyancePreference;
+}
+
+interface RequestOptionsJSON {
+  challenge: string;
+  timeout?: number;
+  rpId?: string;
+  allowCredentials?: Array<{ id: string; type: "public-key"; transports?: AuthenticatorTransport[] }>;
+  userVerification?: UserVerificationRequirement;
+}
+
+type PrfResults = { prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } } };
+
+function prfInput(salt: Uint8Array) {
+  return { prf: { eval: { first: buf(salt) } } } as AuthenticationExtensionsClientInputs;
+}
+
+function serializeCredential(cred: PublicKeyCredential): Record<string, unknown> {
+  const r = cred.response as AuthenticatorAttestationResponse & AuthenticatorAssertionResponse;
+  const response: Record<string, unknown> = { clientDataJSON: bytesToB64url(r.clientDataJSON) };
+  if ("attestationObject" in r && r.attestationObject) {
+    response.attestationObject = bytesToB64url(r.attestationObject);
+    response.transports = typeof r.getTransports === "function" ? r.getTransports() : [];
+  } else {
+    response.authenticatorData = bytesToB64url(r.authenticatorData);
+    response.signature = bytesToB64url(r.signature);
+    if (r.userHandle) response.userHandle = bytesToB64url(r.userHandle);
+  }
+  // The PRF output is a key: it is deliberately not sent to the server.
+  return { id: cred.id, rawId: bytesToB64url(cred.rawId), type: cred.type, response, clientExtensionResults: {}, authenticatorAttachment: cred.authenticatorAttachment ?? undefined };
+}
+
+async function prfAssertion(credentialId: ArrayBuffer, salt: Uint8Array): Promise<ArrayBuffer | null> {
+  const cred = (await navigator.credentials.get({
+    publicKey: {
+      challenge: buf(crypto.getRandomValues(new Uint8Array(32))),
+      allowCredentials: [{ id: credentialId, type: "public-key" }],
+      userVerification: "required",
+      extensions: prfInput(salt),
+    },
+  })) as PublicKeyCredential | null;
+  return ((cred?.getClientExtensionResults() as PrfResults | undefined)?.prf?.results?.first) ?? null;
+}
+
+export async function registerPasskey(input: RegisterOptionsBody): Promise<PasskeyResult> {
+  const { options } = await api<{ options: CreationOptionsJSON }>("/api/auth/register/options", { body: input });
+  const salt = deviceSalt();
+  const cred = (await navigator.credentials.create({
+    publicKey: {
+      rp: options.rp,
+      user: { id: buf(b64urlToBytes(options.user.id)), name: options.user.name, displayName: options.user.displayName },
+      challenge: buf(b64urlToBytes(options.challenge)),
+      pubKeyCredParams: options.pubKeyCredParams,
+      timeout: options.timeout,
+      excludeCredentials: (options.excludeCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
+      authenticatorSelection: options.authenticatorSelection,
+      attestation: options.attestation,
+      extensions: prfInput(salt),
+    },
+  })) as PublicKeyCredential | null;
+  if (!cred) throw new Error("Passkey creation was cancelled.");
+  await api("/api/auth/register/verify", { body: { response: serializeCredential(cred) } });
+  const ext = cred.getClientExtensionResults() as PrfResults;
+  let prf = ext.prf?.results?.first ?? null;
+  // Some authenticators only report PRF support at creation; a second touch evaluates it.
+  if (!prf && ext.prf?.enabled) prf = await prfAssertion(cred.rawId, salt).catch(() => null);
+  const me = await api<MeDto>("/api/me");
+  return { me, keys: prf ? await deriveNodeKeys(prf) : null };
+}
+
+export async function signInPasskey(): Promise<PasskeyResult> {
+  const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { method: "POST" });
+  const salt = deviceSalt();
+  const cred = (await navigator.credentials.get({
+    publicKey: {
+      challenge: buf(b64urlToBytes(options.challenge)),
+      timeout: options.timeout,
+      rpId: options.rpId,
+      allowCredentials: (options.allowCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
+      userVerification: options.userVerification ?? "required",
+      extensions: prfInput(salt),
+    },
+  })) as PublicKeyCredential | null;
+  if (!cred) throw new Error("Sign-in was cancelled.");
+  await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
+  const prf = (cred.getClientExtensionResults() as PrfResults).prf?.results?.first ?? null;
+  const me = await api<MeDto>("/api/me");
+  return { me, keys: prf ? await deriveNodeKeys(prf) : null };
+}
+
+/** Unlock the wallet of an already signed-in account (new tab, page reload): one passkey touch. */
+export async function unlockWallet(): Promise<NodeKeys | null> {
+  const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { method: "POST" });
+  const salt = deviceSalt();
+  const cred = (await navigator.credentials.get({
+    publicKey: {
+      challenge: buf(b64urlToBytes(options.challenge)),
+      rpId: options.rpId,
+      userVerification: "required",
+      extensions: prfInput(salt),
+    },
+  })) as PublicKeyCredential | null;
+  if (!cred) return null;
+  // Verifying also refreshes the session, so a stale cookie cannot unlock another account's keys.
+  await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
+  const prf = (cred.getClientExtensionResults() as PrfResults).prf?.results?.first ?? null;
+  return prf ? deriveNodeKeys(prf) : null;
+}
