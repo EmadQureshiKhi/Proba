@@ -1,0 +1,19 @@
+# One unit per local fnn role: proba-node@hub, proba-node@merchant, proba-node@builder.
+# Never restart the hub while it holds live tranche holds (hold-TLC crash recovery is not in fnn v0.10.1).
+[Unit]
+Description=Proba fnn %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=proba
+WorkingDirectory=/opt/proba
+EnvironmentFile=/opt/proba/.env
+ExecStart=/opt/proba/.data/bin/fnn-v0.10.1/fnn -c /opt/proba/.data/%i/config.yml -d /opt/proba/.data/%i
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

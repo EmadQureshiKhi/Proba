@@ -1,0 +1,18 @@
+[Unit]
+Description=Proba API, workers and web app
+After=network-online.target postgresql.service proba-node@hub.service
+Requires=proba-node@hub.service
+
+[Service]
+User=proba
+WorkingDirectory=/opt/proba/apps/server
+EnvironmentFile=/opt/proba/.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--no-deprecation
+Environment=PROBA_STATIC_DIR=/opt/proba/apps/web/dist
+ExecStart=/usr/bin/npx tsx src/main.ts
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

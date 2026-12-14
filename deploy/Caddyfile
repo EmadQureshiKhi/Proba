@@ -1,0 +1,29 @@
+# Proba hosted demo: one VPS, two hostnames, TLS from Let's Encrypt.
+#   APP_HOST  serves the web app and API (one origin, cross-origin isolated by the API itself)
+#   HUB_HOST  is the hub's WebSocket P2P endpoint for browser Fiber nodes (fnn accepts WS on its TCP port)
+# Without a domain, use sslip.io names for the VPS IP, e.g. app.203.0.113.7.sslip.io and hub.203.0.113.7.sslip.io.
+#
+# The frontend host (Vercel) proxies /api here, so Caddy keeps the X-Forwarded-For chain it receives and appends the
+# proxy's address; the API trusts exactly PROBA_TRUST_PROXY=2 hops (Caddy, then the frontend proxy) to recover the
+# client address for per-address limits. A caller who skips the proxy can forge that header, so those limits are
+# advisory; every account still gets at most one sponsorship.
+
+{
+	servers {
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+{$APP_HOST} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:42001 {
+		flush_interval -1
+	}
+}
+
+{$HUB_HOST} {
+	reverse_proxy 127.0.0.1:42021 {
+		stream_timeout 24h
+		stream_close_delay 5m
+	}
+}
