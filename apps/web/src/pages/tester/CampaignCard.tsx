@@ -1,0 +1,252 @@
+import { STEP_RULES, type PublicCampaignDto } from "@proba/shared";
+import { stepFacts } from "../../lib/step-facts";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { tester } from "../../api/endpoints";
+import { errorCode, errorMessage } from "../../api/errors";
+import { useResource } from "../../api/useResource";
+import { useAuth } from "../../auth/AuthProvider";
+import { useTitle } from "../../app/guards";
+import { STEP_ICON } from "../../lib/campaignDraft";
+import { toBig } from "../../lib/format";
+import { Icon } from "../../ui/Icon";
+import { Money } from "../../ui/Money";
+import { Badge } from "../../ui/Status";
+import { Banner, ErrorState, Skeleton } from "../../ui/States";
+import { CampaignTags } from "../builder/parts";
+import { UNIT_CAP } from "../../lib/network";
+import { PageHead } from "../../ui/PageHead";
+
+export function CampaignCard() {
+  const { slug = "" } = useParams();
+  const res = useResource(`c:${slug}`, () => tester.campaign(slug));
+  const { state } = res;
+  useTitle(state.data?.title ?? "Campaign");
+  if (state.status === "loading") return <CardSkeleton />;
+  if (state.status === "error") {
+    return (
+      <div className="page page-narrow tp-page">
+        <ErrorState error={state.error} onRetry={() => void res.reload()} title={errorCode(state.error) === "not_found" ? "This campaign is not available" : "This did not load"} />
+      </div>
+    );
+  }
+  return <CardView c={state.data} onEnrolled={() => void res.reload()} />;
+}
+
+function CardSkeleton() {
+  return (
+    <div className="page tp-page" aria-busy="true">
+      <div className="stack stack-4">
+        <Skeleton w={160} h={12} />
+        <Skeleton w="60%" h={36} />
+        <Skeleton w="100%" h={140} r={14} />
+        <Skeleton w="100%" h={260} r={14} />
+      </div>
+    </div>
+  );
+}
+
+function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => void }) {
+  const { status, me } = useAuth();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [full, setFull] = useState(c.slotsLeft <= 0);
+  const autoJoin = useRef(false);
+  const total = c.steps.reduce((a, s) => a + toBig(s.payoutShannons) * BigInt(s.maxPerTester), 0n);
+  const isTester = me?.account.role === "tester";
+  const live = c.status === "live";
+  const slotsPct = Math.round(((c.testerCap - Math.max(0, c.slotsLeft)) / Math.max(1, c.testerCap)) * 100);
+
+  async function join() {
+    setBusy(true);
+    setError(null);
+    try {
+      await tester.enroll(c.id);
+      onEnrolled();
+      navigate(`/c/${c.slug}/welcome`);
+    } catch (err) {
+      if (errorCode(err) === "campaign_full") setFull(true);
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+
+  // Coming back from sign-up with ?join=1: enrol without a second click.
+  useEffect(() => {
+    if (params.get("join") !== "1" || autoJoin.current || status !== "signed_in" || !isTester) return;
+    autoJoin.current = true;
+    const next = new URLSearchParams(params);
+    next.delete("join");
+    setParams(next, { replace: true });
+    if (c.enrolled) navigate(`/c/${c.slug}/welcome`, { replace: true });
+    else if (live && !full) void join();
+  }, [params, status, isTester]);
+
+  let cta: React.ReactNode;
+  if (c.enrolled && isTester) {
+    cta = (
+      <Link to="/tasks" className="btn btn-primary btn-lg btn-block">
+        Go to your tasks
+        <Icon name="arrowRight" size={18} />
+      </Link>
+    );
+  } else if (!live) {
+    cta = (
+      <button type="button" className="btn btn-lg btn-block" disabled>
+        {c.status === "closed" || c.status === "closing" ? "This campaign has closed" : "Not open yet"}
+      </button>
+    );
+  } else if (full) {
+    cta = (
+      <div className="stack stack-2">
+        <button type="button" className="btn btn-lg btn-block" disabled>
+          Campaign full
+        </button>
+        <p className="small ink-2 center-text">Every place is taken. Places open again if the builder adds budget or a tester drops out.</p>
+      </div>
+    );
+  } else if (status === "signed_in" && !isTester) {
+    cta = (
+      <Banner tone="info" title={`You are signed in as a ${me?.account.role}`}>
+        Testers join with their own account. Use a second browser profile to try the tester side.
+      </Banner>
+    );
+  } else if (status === "signed_in") {
+    cta = (
+      <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void join()} disabled={busy}>
+        {busy ? <span className="spinner" aria-hidden="true" /> : null}
+        Join and start step 1
+      </button>
+    );
+  } else {
+    const next = encodeURIComponent(`/c/${c.slug}?join=1`);
+    cta = (
+      <Link to={`/signup?role=tester&next=${next}`} className="btn btn-primary btn-lg btn-block">
+        Join with a passkey
+        <Icon name="arrowRight" size={18} />
+      </Link>
+    );
+  }
+
+  const joined = c.testerCap - Math.max(0, c.slotsLeft);
+  return (
+    <div className="page tp-page campaign-page">
+      <PageHead eyebrow={`${c.builderName} is paying testers`} title={c.title}>
+        <span className="row campaign-tags">
+          {live && full ? (
+            <Badge tone="locked" dot>
+              Full
+            </Badge>
+          ) : live ? (
+            <span className="badge badge-paid badge-dot">Open</span>
+          ) : (
+            <Badge tone="neutral">{c.status === "closed" ? "Closed" : "Not open"}</Badge>
+          )}
+          <CampaignTags c={c} />
+        </span>
+      </PageHead>
+
+      <div className="campaign-layout">
+        <section className="card earn-card campaign-summary" aria-label="What you can earn">
+          <div className="stack stack-1">
+            <span className="section-title">Earn up to</span>
+            <Money shannons={total} rate={c.ckbUsdRate} size="xl" className="tp-figure" />
+          </div>
+          <p className="tp-state paid earn-speed">
+            <Icon name="zap" size={15} />
+            Paid per approved step, in about a second
+          </p>
+          <div className="stack stack-2">
+            <div className="row row-between small">
+              <span className="strong">{full ? "Campaign full" : `${c.slotsLeft} of ${c.testerCap} places left`}</span>
+              <span className="ink-2 num">{joined} joined</span>
+            </div>
+            <div className="progress" aria-hidden="true">
+              <span style={{ width: `${slotsPct}%` }} />
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="what-h" className="stack stack-3 campaign-steps">
+          <h2 id="what-h" className="section-title">
+            What you do
+          </h2>
+          <ol className="card tp-list cstep-list">
+            {c.steps.map((s, i) => {
+              const rule = STEP_RULES[s.kind];
+              return (
+                <li key={s.id} className="cstep">
+                  <div className="cstep-head">
+                    <span className="task-icon" aria-hidden="true">
+                      <Icon name={STEP_ICON[s.kind]} size={18} />
+                    </span>
+                    <div className="grow stack stack-1" style={{ minWidth: 0 }}>
+                      <h3 className="cstep-name">
+                        <span className="cstep-num num">{i + 1}.</span> {s.title}
+                      </h3>
+                      {s.maxPerTester > 1 ? (
+                        <span className="xsmall ink-2">
+                          Up to {s.maxPerTester} times{s.kind === "daily_open" ? ", once a day" : ""}
+                        </span>
+                      ) : null}
+                    </div>
+                    <Money shannons={s.payoutShannons} rate={c.ckbUsdRate} className="tp-amount" />
+                  </div>
+                  <div className="cstep-body stack stack-3">
+                    <p className="small-body ink-2">{s.instructions}</p>
+                    {s.kind === "daily_open" ? (
+                      <div>
+                        <span className="mock-tag">
+                          <Icon name="flask" size={13} />
+                          Play check in demo mode
+                        </span>
+                      </div>
+                    ) : null}
+                    <dl className="tp-facts cstep-facts">
+                      {stepFacts(s, c.clockSpeed).map((f) => (
+                        <div key={f.label}>
+                          <dt>{f.label}</dt>
+                          <dd>{f.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <details className="rule-details">
+                      <summary>How it is checked</summary>
+                      <p className="small ink-2">{rule.summary}</p>
+                    </details>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+
+        <section className="card card-pad stack stack-3 campaign-needs" aria-labelledby="needs-h">
+          <h2 id="needs-h" className="section-title">
+            You need
+          </h2>
+          <ul className="needs-list small">
+            <li>
+              <Icon name="monitor" size={16} /> Desktop Chrome to record your screen, or a phone that can record its own screen.
+            </li>
+            <li>
+              <Icon name="fingerprint" size={16} /> A passkey on this device. It also unlocks the wallet Proba sets up for you.
+            </li>
+            <li>
+              <Icon name="shield" size={16} /> Nothing here asks for a rating, a review or a public install.
+            </li>
+          </ul>
+        </section>
+
+        {/* Pin the call to action on phones only when there is something to do. */}
+        <div className={`campaign-cta${live && !full && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
+          {error ? <div className="form-error">{error}</div> : null}
+          {cta}
+        </div>
+        <p className="xsmall ink-2 campaign-note">{UNIT_CAP}, shown in dollars at a frozen rate. Payouts go to a wallet in your browser that only you control.</p>
+      </div>
+    </div>
+  );
+}
