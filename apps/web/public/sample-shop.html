@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sample shop (a demo app run by Proba)</title>
+    <style>
+      :root { --ink: #1d2433; --muted: #5b6478; --line: #e3e6ee; --bg: #fbfaf7; --accent: #b4532a; --accent-ink: #fff; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+      .label { background: #1d2433; color: #fff; font-size: 13px; padding: 8px 16px; text-align: center; }
+      header { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px; border-bottom: 1px solid var(--line); background: #fff; }
+      h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+      .cart-chip { border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; font-weight: 600; background: #fff; }
+      main { max-width: 960px; margin: 0 auto; padding: 24px; display: grid; grid-template-columns: 1fr 300px; gap: 24px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+      .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+      .swatch { height: 96px; border-radius: 8px; }
+      .price { color: var(--muted); }
+      button { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; min-height: 44px; }
+      .add { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+      .add:focus-visible, .remove:focus-visible, .checkout:focus-visible { outline: 3px solid #2f6fdb; outline-offset: 2px; }
+      aside { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; align-self: start; }
+      aside h2 { font-size: 16px; margin: 0 0 12px; }
+      .line { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+      .remove { background: transparent; color: var(--accent); padding: 4px 8px; min-height: 32px; }
+      .total { display: flex; justify-content: space-between; font-weight: 700; margin-top: 12px; }
+      .checkout { width: 100%; margin-top: 12px; background: var(--ink); color: #fff; font-weight: 600; }
+      .note { color: var(--muted); font-size: 14px; }
+      @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <div class="label" role="note">Sample shop: a labelled demo app run by Proba so testers have something real to test. Prices are in testnet CKB.</div>
+    <header>
+      <h1>Fiber Sticker Co.</h1>
+      <span class="cart-chip" aria-live="polite"><span id="count">0</span> in cart</span>
+    </header>
+    <main>
+      <section aria-label="Products"><div class="grid" id="products"></div></section>
+      <aside aria-label="Cart">
+        <h2>Your cart</h2>
+        <div id="lines"><p class="note">Your cart is empty.</p></div>
+        <div class="total"><span>Total</span><span id="total">0 CKB</span></div>
+        <button class="checkout" id="checkout" type="button">Checkout with Fiber</button>
+        <p class="note" id="checkout-note" hidden>To pay, go back to your Proba task: it pays this shop's 10 CKB test invoice from your own wallet, and the payment proof verifies the step.</p>
+      </aside>
+    </main>
+    <script>
+      const products = [
+        { id: "channel", name: "Open Channel sticker", price: 4, color: "#e7b75f" },
+        { id: "tlc", name: "Hold TLC sticker", price: 3, color: "#7fb4a8" },
+        { id: "preimage", name: "Preimage sticker", price: 5, color: "#c98da1" },
+        { id: "hub", name: "Hub and spoke pack", price: 9, color: "#8fa3d8" },
+      ];
+      const cart = new Map();
+      let total = 0;
+      const $ = (id) => document.getElementById(id);
+      function render() {
+        const lines = $("lines");
+        lines.innerHTML = "";
+        if (cart.size === 0) lines.innerHTML = '<p class="note">Your cart is empty.</p>';
+        for (const [id, qty] of cart) {
+          const p = products.find((x) => x.id === id);
+          const row = document.createElement("div");
+          row.className = "line";
+          row.innerHTML = `<span>${p.name} x ${qty}</span>`;
+          const rm = document.createElement("button");
+          rm.className = "remove";
+          rm.type = "button";
+          rm.textContent = "Remove";
+          rm.onclick = () => {
+            // Seeded bug for testers to find: removing an item updates the count but not the total.
+            const q = cart.get(id) - 1;
+            if (q <= 0) cart.delete(id); else cart.set(id, q);
+            render();
+          };
+          row.appendChild(rm);
+          lines.appendChild(row);
+        }
+        $("count").textContent = [...cart.values()].reduce((a, b) => a + b, 0);
+        $("total").textContent = `${total} CKB`;
+      }
+      for (const p of products) {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `<div class="swatch" style="background:${p.color}"></div><strong>${p.name}</strong><span class="price">${p.price} CKB</span>`;
+        const add = document.createElement("button");
+        add.className = "add";
+        add.type = "button";
+        add.textContent = "Add to cart";
+        add.onclick = () => {
+          cart.set(p.id, (cart.get(p.id) || 0) + 1);
+          total += p.price;
+          render();
+        };
+        card.appendChild(add);
+        $("products").appendChild(card);
+      }
+      $("checkout").onclick = () => { $("checkout-note").hidden = false; };
+      render();
+    </script>
+  </body>
+</html>
