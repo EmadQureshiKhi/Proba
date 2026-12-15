@@ -1,0 +1,137 @@
+import { STEP_RULES, type TaskFeedDetailDto } from "@proba/shared";
+import { Link } from "react-router";
+import { me as meApi } from "../../api/endpoints";
+import { useStreamEvents } from "../../api/stream";
+import { useResource } from "../../api/useResource";
+import { useTitle } from "../../app/guards";
+import { STEP_ICON } from "../../lib/campaignDraft";
+import { WalletSetup } from "../../wallet/WalletSetup";
+import { Icon } from "../../ui/Icon";
+import { Money } from "../../ui/Money";
+import { PageHead } from "../../ui/PageHead";
+import { EmptyState, ErrorState, Skeleton } from "../../ui/States";
+import { CampaignTags } from "../builder/parts";
+
+type Entry = TaskFeedDetailDto["campaigns"][number];
+type StepEntry = Entry["steps"][number];
+
+const BLOCKED: Record<NonNullable<StepEntry["blocked"]>, string> = {
+  campaign_full: "Campaign full",
+  budget: "Campaign full",
+  not_live: "Paused",
+  done: "Submitted",
+  wait_next_day: "Back tomorrow",
+  ended: "Days over",
+  no_target: "No bug to reproduce yet",
+};
+
+export function Tasks() {
+  useTitle("Tasks");
+  const res = useResource("tasks", () => meApi.tasks());
+  useStreamEvents(["submission.decided", "submission.created", "campaign.updated", "campaign.closed", "payout.paid"], () => void res.reload());
+  const { state } = res;
+  // The step to do next: one already started, else the first open step in the feed.
+  const all = state.data?.campaigns.flatMap((e) => e.steps) ?? [];
+  const next = all.find((s) => s.activeClaim && !s.blocked) ?? all.find((s) => !s.blocked) ?? null;
+  return (
+    <div className="page page-medium tp-page">
+      <PageHead title="Tasks">Steps you can do now. Each one pays when it is approved.</PageHead>
+      <div className="stack stack-6">
+        <WalletSetup compact />
+        {state.status === "loading" ? (
+          <div className="stack stack-3" aria-busy="true">
+            <Skeleton w={180} h={12} />
+            <Skeleton w="100%" h={76} r={14} />
+            <Skeleton w="100%" h={76} r={14} />
+          </div>
+        ) : state.status === "error" ? (
+          <div className="card">
+            <ErrorState error={state.error} onRetry={() => void res.reload()} />
+          </div>
+        ) : state.data.campaigns.length === 0 ? (
+          <div className="card">
+            <EmptyState icon="list" title="No tasks yet">
+              Open a campaign link from a builder to join. Its steps appear here.
+            </EmptyState>
+          </div>
+        ) : (
+          state.data.campaigns.map((e) => <CampaignTasks key={e.campaign.id} e={e} nextId={next?.step.id ?? null} />)
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CampaignTasks({ e, nextId }: { e: Entry; nextId: string | null }) {
+  const c = e.campaign;
+  const open = e.steps.filter((s) => !s.blocked).length;
+  return (
+    <section className="task-group" aria-labelledby={`t-${c.id}`}>
+      <div className="task-group-head">
+        <div className="stack stack-1" style={{ minWidth: 0 }}>
+          <p className="section-title">{c.builderName}</p>
+          <h2 id={`t-${c.id}`} className="task-group-title">
+            <Link to={`/c/${c.slug}`}>{c.title}</Link>
+          </h2>
+        </div>
+        <span className="task-group-count">{open === 0 ? "Nothing to do right now" : open === 1 ? "1 step open" : `${open} steps open`}</span>
+      </div>
+      <div className="row task-group-tags">
+        <CampaignTags c={c} />
+      </div>
+      <ul className="card tp-list">
+        {e.steps.map((s) => (
+          <TaskRow key={s.step.id} s={s} campaignId={c.id} rate={c.ckbUsdRate} isNext={s.step.id === nextId} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function TaskRow({ s, campaignId, rate, isNext }: { s: StepEntry; campaignId: string; rate: number; isNext: boolean }) {
+  const href = `/tasks/${campaignId}/${s.step.id}`;
+  const total = s.completed + s.remaining;
+  const blocked = s.blocked;
+  const label = s.activeClaim ? "Continue" : "Start";
+  const kind = STEP_RULES[s.step.kind].label;
+  return (
+    <li className={`task-row${blocked ? " is-blocked" : ""}${isNext ? " is-next" : ""}`}>
+      <span className="task-icon" aria-hidden="true">
+        <Icon name={STEP_ICON[s.step.kind]} size={18} />
+      </span>
+      <div className="task-main">
+        <div className="task-title">
+          <span className="truncate">{s.step.title}</span>
+          {isNext ? <span className="task-next">Next</span> : null}
+        </div>
+        <div className="task-meta">
+          {kind !== s.step.title ? <span>{kind}</span> : null}
+          {total > 1 ? (
+            <span className="num">
+              {s.completed} of {total} done
+            </span>
+          ) : null}
+        </div>
+        {total > 1 ? (
+          <div className="progress task-progress" aria-hidden="true">
+            <span style={{ width: `${(s.completed / total) * 100}%` }} />
+          </div>
+        ) : null}
+      </div>
+      <Money shannons={s.step.payoutShannons} rate={rate} className="task-pay" />
+      <div className="task-action">
+        {blocked ? (
+          <span className={`tp-state${blocked === "done" ? " done" : " wait"}`}>
+            {blocked === "done" ? <Icon name="checkCircle" size={16} /> : <span className="tp-dot" aria-hidden="true" />}
+            {BLOCKED[blocked]}
+          </span>
+        ) : (
+          <Link to={href} className={`btn btn-sm${s.activeClaim || isNext ? " btn-primary" : ""} task-go`} aria-label={`${label}: ${s.step.title}`}>
+            {label}
+            <Icon name="arrowRight" size={15} />
+          </Link>
+        )}
+      </div>
+    </li>
+  );
+}
