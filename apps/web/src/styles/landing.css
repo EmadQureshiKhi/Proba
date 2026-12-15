@@ -1,0 +1,148 @@
+/*
+ * The landing page. It is the one screen built with Tailwind utilities: the sources are limited to pages/landing,
+ * there is no Tailwind preflight (the app keeps its own base styles), and a small reset below, scoped to the
+ * landing root, stands in for it.
+ */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "../pages/landing";
+
+/* Paper ground, ink text, one coral accent. The landing's own names, read by its utilities (bg-bg, text-ink, ...). */
+@theme {
+  --color-ink: #121110;
+  --color-ink-2: #34312d;
+  --color-muted: #6d6962;
+  --color-faint: #a29e96;
+  --color-bg: #f4f1ea;
+  --color-card: #fbfaf6;
+  --color-sunk: #ebe7de;
+  --color-line: #ddd8cd;
+  --color-line-2: #cbc5b8;
+  --color-accent: #ff5a1f;
+  --color-accent-2: #ff7a45;
+  --color-accent-ink: #b33a08;
+  --color-pos: #1c7a45;
+  --color-neg: #b4321f;
+  --font-pixel: "Geist Pixel", "Geist Mono", ui-monospace, monospace;
+  --animate-rise: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+@keyframes hero-zoom {
+  from {
+    transform: scale(1.08);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@keyframes type-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* The reset the utilities expect, for the landing only. In a layer below the utilities, so any utility wins. */
+@layer base {
+  .lp-root,
+  .lp-root *,
+  .lp-root *::before,
+  .lp-root *::after {
+    border: 0 solid;
+    box-sizing: border-box;
+  }
+  .lp-root {
+    font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .lp-root :is(h1, h2, h3, p, dl, dd, ul, ol, figure, pre) {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    line-height: inherit;
+  }
+  .lp-root :is(ul, ol) {
+    list-style: none;
+    padding: 0;
+  }
+  .lp-root :is(img, svg) {
+    display: block;
+    max-width: 100%;
+  }
+  .lp-root a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+  .lp-root button {
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+  }
+  .lp-root :is(a, button, summary):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  .lp-root ::selection {
+    background: var(--color-accent);
+    color: #fff;
+  }
+}
+
+.lp-root .thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-2) transparent;
+}
+
+/* The two dark sections redefine the palette, so the same utilities read light on black. */
+.lp-root .theme-dark {
+  --color-ink: #ebe8e2;
+  --color-ink-2: #bdb8ae;
+  --color-muted: #8a857c;
+  --color-faint: #5d5a54;
+  --color-bg: #070707;
+  --color-card: #0e0e0e;
+  --color-sunk: #161616;
+  --color-line: #232323;
+  --color-line-2: #333232;
+  --color-accent-ink: #ff7a45;
+  --color-pos: #4fd08a;
+  color-scheme: dark;
+  color: var(--color-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-root *,
+  .lp-root *::before,
+  .lp-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
