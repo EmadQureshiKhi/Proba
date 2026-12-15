@@ -1,0 +1,845 @@
+/**
+ * Real end-to-end journeys against the running stack (testnet hub, API, web), through the real screens,
+ * with a CDP virtual passkey authenticator that supports PRF. Screenshots go to .data/journey/.
+ *
+ *   tester: npx tsx tests/e2e/journey-real.ts tester <campaign-slug>
+ *   builder: npx tsx tests/e2e/journey-real.ts builder <app-node-pubkey>
+ *   record: npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>   (a step recorded in the page)
+ *   mainnet-tester: npx tsx tests/e2e/journey-real.ts mainnet-tester <campaign-slug>   (real CKB; see the function)
+ *
+ * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
+ * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
+ */
+import { chromium, devices, expect, type BrowserContext, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
+const BASE = process.env.PROBA_WEB_URL ?? "http://localhost:42000";
+mkdirSync(OUT, { recursive: true });
+
+let shot = 0;
+async function snap(page: Page, name: string) {
+  shot++;
+  await page.screenshot({ path: path.join(OUT, `${String(shot).padStart(2, "0")}-${name}.png`), fullPage: true });
+  console.log(`  [${shot}] ${name} (${page.url().replace(BASE, "")})`);
+}
+
+async function profile(name: string): Promise<{ ctx: BrowserContext; page: Page }> {
+  const dir = path.join(OUT, `profile-${name}`);
+  rmSync(dir, { recursive: true, force: true });
+  const device = process.env.PROBA_DEVICE ? devices[process.env.PROBA_DEVICE] : undefined;
+  if (process.env.PROBA_DEVICE && !device) throw new Error(`unknown device ${process.env.PROBA_DEVICE}`);
+  // Chromium for every device: WebKit has no virtual authenticator. defaultBrowserType is not a context option.
+  const { defaultBrowserType: _engine, ...emulation } = device ?? { defaultBrowserType: "chromium", viewport: { width: 1280, height: 900 } };
+  // Screen capture without a picker: Chrome's own getDisplayMedia path, answered by its fake capture source.
+  const args = ["--auto-select-desktop-capture-source=Entire screen", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"];
+  const ctx = await chromium.launchPersistentContext(dir, { headless: process.env.HEADED !== "1", args, ...emulation });
+  const page = ctx.pages()[0] ?? (await ctx.newPage());
+  page.on("pageerror", (e) => console.log(`  PAGE ERROR ${e.message}`));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/Failed to load resource: the server responded with a status of 401/.test(m.text())) console.log(`  console.error ${m.text().slice(0, 200)}`);
+  });
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true },
+  });
+  return { ctx, page };
+}
+
+/** Follow a navigation link: the desktop header, the phone's bottom tab bar, or the phone menu. */
+async function nav(page: Page, name: string) {
+  const link = page.getByRole("navigation").getByRole("link", { name, exact: true });
+  for (const l of await link.all()) {
+    if (await l.isVisible()) return l.click();
+  }
+  await page.getByRole("button", { name: "Menu" }).click();
+  for (const l of await link.all()) {
+    if (await l.isVisible()) return l.click();
+  }
+  throw new Error(`no visible navigation link ${name}`);
+}
+
+async function waitWalletReady(page: Page, timeoutMs = 480_000) {
+  const t0 = Date.now();
+  const ready = page.locator("a.wallet-chip.ready");
+  const locked = page.locator("button.wallet-chip.locked");
+  while (Date.now() - t0 < timeoutMs) {
+    if (await ready.isVisible().catch(() => false)) {
+      console.log(`  wallet ready after ${Math.round((Date.now() - t0) / 1000)} s`);
+      return;
+    }
+    // Right after sign-up the chip shows "locked" for a moment before the wallet starts; only a wallet that stays
+    // locked (after a reload) needs the one passkey touch, which the virtual authenticator answers.
+    if (await locked.isVisible().catch(() => false)) {
+      await page.waitForTimeout(4000);
+      if (await locked.isVisible().catch(() => false)) await locked.click({ timeout: 5000 }).catch(() => undefined);
+    }
+    await page.waitForTimeout(1000);
+  }
+  throw new Error("wallet did not become ready in time");
+}
+
+async function tester(slug: string) {
+  const { ctx, page } = await profile("tester");
+  const t0 = Date.now();
+  await page.goto(`${BASE}/c/${slug}`);
+  await expect(page.getByRole("link", { name: "Join with a passkey" })).toBeVisible({ timeout: 30_000 });
+  await snap(page, "campaign-card");
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("Journey Tester");
+  await snap(page, "signup");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "joined");
+  await waitWalletReady(page);
+  await snap(page, "wallet-ready");
+  await nav(page, "Tasks");
+  await snap(page, "tasks");
+  await page.getByRole("link", { name: "Start: Make a payment" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("button", { name: "Get the app's invoice" }).click();
+  await snap(page, "payment-step");
+  await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
+  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await snap(page, "app-paid");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+  console.log(`  tester paid ${Math.round((Date.now() - t0) / 1000)} s after opening the link`);
+  await snap(page, "step-paid");
+  await page.getByRole("link", { name: "See the receipt" }).click();
+  await expect(page.getByText("Receipts")).toBeVisible();
+  await snap(page, "receipt");
+  // The channel's keys were backed up, encrypted, as soon as the channel was ready.
+  await nav(page, "Wallet");
+  await expect(page.getByText("Channel keys backed up.").first()).toBeVisible({ timeout: 60_000 });
+  console.log("  channel keys backed up");
+  await snap(page, "wallet-backed-up");
+  await ctx.close();
+}
+
+const MEDIA = path.join(ROOT, ".data", "journey", "media");
+
+/**
+ * A byte-unique copy of a test recording (a fresh title tag, stream copied), because the server refuses evidence
+ * whose hash it has seen before, in any campaign. Needs ffmpeg on the PATH.
+ */
+function freshRecording(name: string): string {
+  const out = path.join(OUT, `${randomUUID()}-${name}`);
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", path.join(MEDIA, name), "-c", "copy", "-metadata", `title=journey ${randomUUID()}`, out]);
+  return out;
+}
+
+/** Builder: sign up, create a 1-tester validation pack on the demo clock, fund it from the browser wallet, publish. */
+interface CampaignSpec {
+  /** Template card name; the Validation pack by default. */
+  template?: string;
+  testers?: number;
+  /** Pay per approved step and times per tester, per step in template order; unset keeps the template's. */
+  prices?: string[];
+  times?: string[];
+  /** Mainnet rules: CKB the builder sends to their own wallet when it asks (from the local builder role wallet). */
+  deposit?: number;
+}
+
+/** The CKB amount a deposit card asks for ("Send at least N CKB"). */
+async function askedCkb(page: Page): Promise<number> {
+  const m = (await page.locator(".banner").filter({ hasText: "Send" }).first().innerText()).match(/Send at least\s+([\d,]+(?:\.\d+)?)/);
+  if (!m) throw new Error("no deposit amount on the page");
+  return Math.ceil(Number(m[1]!.replace(/,/g, "")));
+}
+
+/** The wallet's own CKB address, as the page shows it. */
+async function walletAddress(page: Page): Promise<string> {
+  for (let i = 0; i < 30; i++) {
+    const m = (await page.content()).match(/ck[bt]1[0-9a-z]{40,120}/);
+    if (m) return m[0];
+    await page.waitForTimeout(1000);
+  }
+  throw new Error("no wallet address on the page");
+}
+
+/** Testnet CKB from a local role wallet (stands in for the user's exchange). */
+function sendCkb(from: string, address: string, ckb: number): string {
+  return execFileSync("npx", ["tsx", "apps/server/src/cli/send.ts", from, address, String(ckb)], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: "--no-deprecation" } }).toString().trim().split("\n").pop()!;
+}
+
+function roleAddress(role: string): string {
+  const out = execFileSync("npx", ["tsx", "apps/server/src/cli/wallets.ts"], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: "--no-deprecation" } }).toString();
+  const line = out.split("\n").find((l) => l.startsWith(`${role} `));
+  return line!.split(/\s+/)[1]!;
+}
+
+/** On-chain CKB at an address (CKB RPC get_cells_capacity). */
+async function onChainCkb(address: string): Promise<number> {
+  const network = address.startsWith("ckb1") ? "mainnet" : "testnet";
+  const out = execFileSync("npx", ["tsx", "apps/server/src/cli/balance.ts", address], { cwd: ROOT, env: { ...process.env, PROBA_NETWORK: network, NODE_OPTIONS: "--no-deprecation" } }).toString().trim();
+  return Number(BigInt(out.split("\n").pop()!) / 1000000n) / 100;
+}
+
+/**
+ * The user clears this site's data (the passkey survives, as it lives in the authenticator), signs in again and gets
+ * the same wallet back. Its channel's keys were in the cleared storage, so the wallet says so; a tester starts a new
+ * channel (the old one's balance stays locked), and a builder with live campaigns is refused.
+ */
+async function recoverAfterClearedData(page: Page, who: "tester" | "builder") {
+  await nav(page, "Wallet");
+  // The channel's keys are backed up (encrypted) as soon as it is ready.
+  if (who === "tester") {
+    await expect(page.getByText("Channel keys backed up.").first()).toBeVisible({ timeout: 120_000 });
+    console.log("  channel keys backed up, encrypted with the wallet's passkey-derived key");
+  }
+  const address = await walletAddress(page);
+  const before = await onChainCkb(address);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Storage.clearDataForOrigin", { origin: new URL(BASE).origin, storageTypes: "all" });
+  await page.goto(`${BASE}/signin`);
+  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  // With a key backup the wallet offers recovery; without one (or for a builder with budget locked) it explains.
+  await expect(page.getByText(/Recover your wallet's channel|This browser has no data for your wallet's channel/).first()).toBeVisible({ timeout: 240_000 });
+  await nav(page, "Wallet");
+  const again = await walletAddress(page);
+  if (again !== address) throw new Error(`a different wallet came back: ${again} vs ${address}`);
+  console.log("  cleared site data: the same wallet came back from the passkey alone");
+  await snap(page, `${who[0]}-lost-channel`);
+  if (who === "builder") {
+    // Campaign budget is locked in the channel: only the browser that funded it may settle or return it.
+    await page.getByRole("button", { name: /Recover my channel|Start a new channel/ }).first().click();
+    await page.getByRole("button", { name: /Close and recover|Close the old channel/ }).click();
+    await expect(page.getByText(/budget is locked in this channel|from the browser that funded them/).first()).toBeVisible({ timeout: 30_000 });
+    await snap(page, "b-recover-refused");
+    console.log("  builder with live campaigns: recovery refused, nothing closed");
+    return;
+  }
+  await page.getByRole("button", { name: "Recover my channel" }).first().click();
+  await page.getByRole("button", { name: "Close and recover" }).click();
+  await expect(page.getByText("Your channel's balance is on its way back").first()).toBeVisible({ timeout: 60_000 });
+  await snap(page, "t-restoring");
+  const closedAt = Date.now();
+  console.log(`  recovery started: ${before} CKB at ${address}; waiting for Fiber's delay (one epoch) and the claim`);
+  // One CKB epoch (about four hours) before the hub settles its side; the wallet claims within a minute after.
+  const deadline = closedAt + 6 * 3600_000;
+  let claimed = false;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(60_000);
+    const text = await page.locator("main").innerText().catch(() => "");
+    if (/Claimed .* view the claim/.test(text) || (await page.locator("a.wallet-chip.ready").isVisible().catch(() => false))) {
+      claimed = true;
+      break;
+    }
+  }
+  if (!claimed) throw new Error("the restored channel was not claimed within 6 hours");
+  console.log(`  claim sent ${Math.round((Date.now() - closedAt) / 60_000)} min after the close`);
+  let after = before;
+  for (let i = 0; i < 30 && after <= before; i++) {
+    after = await onChainCkb(address);
+    if (after <= before) await page.waitForTimeout(10_000);
+  }
+  console.log(`  wallet address: ${before} CKB before, ${after} CKB after the claim (less a new channel if one already opened)`);
+  await snap(page, "t-restored");
+  // The new channel opens from what came back.
+  await expect(page.locator("a.wallet-chip.ready")).toBeVisible({ timeout: 600_000 });
+  console.log("  new channel ready from the restored balance");
+  await snap(page, "t-new-channel-after-restore");
+}
+
+/**
+ * Mainnet rules on the local testnet stack (API PROBA_POLICY=mainnet, web VITE_PROBA_RULES=mainnet, hub auto-accept
+ * 1,000 CKB): the builder deposits their own CKB; a new tester earns before any deposit, their first approval
+ * brings the 262 CKB deposit and a 200 CKB channel, the payout lands, and the tester cashes out to an outside address.
+ */
+async function mainnetRules(appPubkey: string) {
+  // $0.40 is about 326 CKB at the reference rate: one approved step covers the tester's 262 CKB deposit.
+  const b = await builderSetup(appPubkey, { prices: ["0.40"], deposit: 1100, testers: 1 });
+  const tStart = Date.now();
+  const t = await testerFirstRun(b.slug);
+  console.log(`  tester submitted ${Math.round((Date.now() - tStart) / 1000)} s after opening the link, with no deposit and no channel`);
+  await nav(t.page, "Wallet");
+  await expect(t.page.getByText(/Ready to earn|first approved step/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(t.page, "t-wallet-before-approval");
+  await nav(b.page, "Campaigns");
+  await b.page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  const approvedAt = Date.now();
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(b.page.getByText(/Approved/).first()).toBeVisible({ timeout: 30_000 });
+  await nav(t.page, "My payouts");
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 480_000 });
+  console.log(`  approval to paid, including the deposit and the new channel: ${Math.round((Date.now() - approvedAt) / 1000)} s`);
+  // The deposit was paid from this step's earnings, on chain; only the rest went over Fiber.
+  await expect(t.page.getByText(/paid on chain as your wallet's deposit/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(t.page, "t-paid-after-deposit");
+  if (process.env.PROBA_FINISH === "builder-recover") {
+    await recoverAfterClearedData(b.page, "builder");
+    await t.ctx.close();
+    await b.ctx.close();
+    return;
+  }
+  if (process.env.PROBA_FINISH === "recover") {
+    await recoverAfterClearedData(t.page, "tester");
+    await t.ctx.close();
+    await b.ctx.close();
+    return;
+  }
+  // Cash out to an outside address (the local merchant's) and watch the CKB arrive on chain.
+  const outside = roleAddress("merchant");
+  const before = await onChainCkb(outside);
+  await nav(t.page, "Wallet");
+  await expect(t.page.getByRole("heading", { name: "Cash out" })).toBeVisible({ timeout: 60_000 });
+  await t.page.getByLabel("Your CKB address").fill(outside);
+  await snap(t.page, "t-cashout");
+  await t.page.getByRole("button", { name: "Cash out", exact: true }).click();
+  await t.page.getByRole("button", { name: "Close channel and send" }).click();
+  await expect(t.page.getByText(/Cashing out/).first()).toBeVisible({ timeout: 60_000 });
+  const cashedAt = Date.now();
+  let after = before;
+  while (Date.now() - cashedAt < 300_000 && after <= before) {
+    await t.page.waitForTimeout(5000);
+    after = await onChainCkb(outside);
+  }
+  if (after <= before) throw new Error("cash-out did not arrive on chain");
+  console.log(`  cash-out: ${(after - before).toFixed(2)} CKB arrived at the outside address ${Math.round((Date.now() - cashedAt) / 1000)} s after confirming`);
+  await snap(t.page, "t-after-cashout");
+  await t.ctx.close();
+  await b.ctx.close();
+}
+
+/**
+ * A tester on the real mainnet site (PROBA_WEB_URL=https://proba-mainnet.vercel.app, PROBA_NETWORK=mainnet for the
+ * on-chain checks): join the demo campaign with no CKB, submit the first run, and wait for the demo clock's automatic
+ * approval to pay it: the deposit on chain from those earnings, the rest over Fiber. Then cash out to
+ * PROBA_CASHOUT_TO (the mainnet treasury), so a headless profile never holds real CKB after the run.
+ */
+async function mainnetTester(slug: string) {
+  const to = process.env.PROBA_CASHOUT_TO;
+  if (!to?.startsWith("ckb1")) throw new Error("set PROBA_CASHOUT_TO to a mainnet address");
+  const tStart = Date.now();
+  const t = await testerFirstRun(slug);
+  const submittedAt = Date.now();
+  console.log(`  tester submitted ${Math.round((submittedAt - tStart) / 1000)} s after opening the link, with no CKB and no channel`);
+  await nav(t.page, "My payouts");
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 900_000 });
+  console.log(`  submit to paid (automatic approval on the demo clock, deposit, new channel, payout): ${Math.round((Date.now() - submittedAt) / 1000)} s`);
+  await expect(t.page.getByText(/paid on chain as your wallet's deposit/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(t.page, "m-paid");
+  writeFileSync(path.join(OUT, "mainnet-receipt.txt"), await t.page.locator("article.receipt-card").first().innerText());
+  const before = await onChainCkb(to);
+  await nav(t.page, "Wallet");
+  await expect(t.page.getByRole("heading", { name: "Cash out" })).toBeVisible({ timeout: 120_000 });
+  await t.page.getByLabel("Your CKB address").fill(to);
+  await t.page.getByRole("button", { name: "Cash out", exact: true }).click();
+  await t.page.getByRole("button", { name: "Close channel and send" }).click();
+  await expect(t.page.getByText(/Cashing out/).first()).toBeVisible({ timeout: 60_000 });
+  const cashedAt = Date.now();
+  let after = before;
+  while (Date.now() - cashedAt < 600_000 && after <= before) {
+    await t.page.waitForTimeout(10_000);
+    after = await onChainCkb(to);
+  }
+  if (after <= before) throw new Error("cash-out did not arrive on chain");
+  console.log(`  cash-out: ${(after - before).toFixed(2)} CKB arrived at ${to} ${Math.round((Date.now() - cashedAt) / 1000)} s after confirming`);
+  await snap(t.page, "m-after-cashout");
+  await t.ctx.close();
+}
+
+async function builderSetup(appPubkey: string, spec: CampaignSpec = {}) {
+  const { ctx, page } = await profile("builder");
+  const t0 = Date.now();
+  await page.goto(`${BASE}/`);
+  await page.getByRole("link", { name: /I build apps/ }).first().click();
+  await page.getByLabel("Display name").fill("Journey Builder");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: "Pick a template" })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "b-templates");
+  await page.locator("article.template-card").filter({ hasText: spec.template ?? "Validation pack" }).getByRole("link", { name: "Use template" }).click();
+  await page.getByLabel("Campaign title").fill("Journey: sample shop first run");
+  await page.getByLabel("App address").fill(`${BASE}/sample-shop.html`);
+  const appNode = page.getByLabel("App's Fiber node public key");
+  if (await appNode.isVisible().catch(() => false)) await appNode.fill(appPubkey);
+  await page.getByLabel("How many testers").fill(String(spec.testers ?? 1));
+  // Default: a cheaper first step than the tranche size leaves part of tranche 1 unused, so the close must refund it.
+  const prices = spec.prices ?? ["0.50"];
+  for (const [i, v] of prices.entries()) await page.getByLabel("Pay per approved step").nth(i).fill(v);
+  for (const [i, v] of (spec.times ?? []).entries()) await page.getByLabel("Times per tester").nth(i).fill(v);
+  const demo = page.getByRole("switch");
+  if (!(await demo.isChecked())) await demo.check();
+  await snap(page, "b-editor");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: /Create \d+ hold invoices/ }).click();
+  await expect(page.getByText("Waiting for payment").first()).toBeVisible({ timeout: 30_000 });
+  await snap(page, "b-tranches");
+  const fund = page.getByRole("button", { name: "Fund with my wallet" });
+  if (spec.deposit) {
+    // Mainnet rules: the builder's wallet waits for their own CKB before it opens a channel. The card asks for the
+    // whole campaign; this sends only part of it, so the top-up path (a second channel) runs too.
+    const card = page.getByText("Send CKB to your wallet to open its channel");
+    await expect(card).toBeVisible({ timeout: 300_000 });
+    await snap(page, "b-deposit");
+    const asked = await askedCkb(page);
+    const address = await walletAddress(page);
+    console.log(`  builder deposit asked (${asked} CKB) ${Math.round((Date.now() - t0) / 1000)} s after opening the site; sending ${spec.deposit} CKB first`);
+    sendCkb("builder", address, spec.deposit);
+    await expect(fund).toBeEnabled({ timeout: 480_000 });
+    console.log(`  builder wallet ready ${Math.round((Date.now() - t0) / 1000)} s after opening the site`);
+    await fund.click();
+    await expect(page.getByText("Locked, not sent").first()).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByText("Send more CKB to lock every tranche")).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(12_000); // one channel refresh, so the amount reflects the locked tranche
+    await snap(page, "b-top-up");
+    const more = await askedCkb(page);
+    console.log(`  top-up asked: ${more} CKB; sending it`);
+    sendCkb("builder", address, more);
+    await expect(page.getByText("Opening a channel with your new deposit")).toBeVisible({ timeout: 120_000 });
+    const topUpAt = Date.now();
+    await expect(fund).toBeEnabled({ timeout: 480_000 });
+    console.log(`  second channel ready ${Math.round((Date.now() - topUpAt) / 1000)} s after the top-up showed`);
+  }
+  await expect(fund).toBeEnabled({ timeout: 480_000 });
+  console.log(`  builder wallet ready ${Math.round((Date.now() - t0) / 1000)} s after opening the site`);
+  await page.getByRole("button", { name: "Fund with my wallet" }).click();
+  await expect(page.getByText("Locked, not sent").nth(2)).toBeVisible({ timeout: 120_000 });
+  await snap(page, "b-funded");
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  const attest = page.getByRole("checkbox");
+  if (await attest.isVisible().catch(() => false)) {
+    await attest.check();
+    await page.getByRole("button", { name: "Publish campaign" }).click();
+  }
+  await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible({ timeout: 30_000 });
+  await snap(page, "b-live");
+  const link = await page.locator(".share-url").innerText();
+  const campaignPath = new URL(page.url()).pathname;
+  console.log(`  builder: live at ${link} in ${Math.round((Date.now() - t0) / 1000)} s`);
+  return { ctx, page, slug: link.replace(/^.*\/c\//, "").trim(), campaignPath };
+}
+
+/** A new tester joins a campaign with a passkey and waits until their wallet can be paid. */
+async function joinCampaign(slug: string, profileName: string, displayName: string) {
+  const { ctx, page } = await profile(profileName);
+  await page.goto(`${BASE}/c/${slug}`);
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill(displayName);
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await waitWalletReady(page);
+  return { ctx, page };
+}
+
+/** Desktop offers in-page recording first with an upload link; phones open straight on the upload. */
+async function chooseUpload(page: Page) {
+  const instead = page.getByRole("button", { name: "Upload a recording instead" });
+  if (await instead.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false)) await instead.click();
+}
+
+/** Upload a short recording in the step runner and wait until the step can be submitted. */
+async function uploadClip(page: Page, name: string) {
+  await chooseUpload(page);
+  await page.locator("input[type=file]").setInputFiles(freshRecording(name));
+  await page.getByRole("button", { name: "Upload recording" }).click({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Submit step" })).toBeEnabled({ timeout: 120_000 });
+}
+
+/** Tester: join and submit the first-run step with an uploaded recording. */
+async function testerFirstRun(slug: string, opts: { record?: boolean } = {}) {
+  const { ctx, page } = await joinCampaign(slug, "tester-rec", "Recording Tester");
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: First run" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  if (opts.record) {
+    // Record in the page, as a desktop tester does: Start, 62 s of capture, Stop, then upload.
+    await page.getByRole("button", { name: "Start recording" }).click();
+    // The recording opens on the session code for 3 s, then offers the app or a way back to Proba.
+    await expect(page.getByRole("dialog", { name: "Session code" })).toBeVisible({ timeout: 30_000 });
+    await snap(page, "t-recording-code");
+    await page.getByRole("button", { name: "Back to Proba" }).click({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Stop recording" })).toBeVisible();
+    await snap(page, "t-recording");
+    await page.waitForTimeout(62_000);
+    await expect(page.getByRole("button", { name: "Stop recording" })).toBeEnabled();
+    await page.getByRole("button", { name: "Stop recording" }).click();
+    await page.getByRole("button", { name: "Upload recording" }).click({ timeout: 60_000 });
+  } else {
+    await chooseUpload(page);
+    await page.locator("input[type=file]").setInputFiles(freshRecording("first-run-66s.webm"));
+    await page.getByRole("button", { name: "Upload recording" }).click({ timeout: 30_000 });
+  }
+  await expect(page.getByRole("button", { name: "Submit step" })).toBeEnabled({ timeout: 120_000 });
+  await snap(page, "t-uploaded");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await snap(page, "t-submitted");
+  return { ctx, page };
+}
+
+async function builderReviewAndClose(b: { page: Page; campaignPath: string }, tPage: Page) {
+  const page = b.page;
+  await page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await page.locator("button.review-item").first().click();
+  await snap(page, "b-review");
+  const approvedAt = Date.now();
+  await page.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(page.getByText(/Approved/).first()).toBeVisible({ timeout: 30_000 });
+  // The tester's own page shows the payout landing.
+  await nav(tPage, "My payouts");
+  await expect(tPage.getByText(/Paid\s+[\d.]+\s*s/).first()).toBeVisible({ timeout: 60_000 });
+  console.log(`  approval to the tester's receipt on screen: ${((Date.now() - approvedAt) / 1000).toFixed(1)} s`);
+  await snap(tPage, "t-earnings");
+  await page.goto(`${BASE}${b.campaignPath}`);
+  await waitWalletReady(page);
+  await page.getByRole("button", { name: "Close campaign" }).click();
+  await page.getByRole("button", { name: "Close and return unused budget" }).click();
+  await expect(page.getByText(/Closing|Closed/).first()).toBeVisible({ timeout: 30_000 });
+  // The closer settles what testers earned and cancels the rest; the page follows it to Closed on its own.
+  await expect(page.getByText("Every submission is decided. Unused tranches were cancelled")).toBeVisible({ timeout: 300_000 });
+  await snap(page, "b-closed");
+}
+
+/**
+ * Failure handling on screen against the real stack: a payout approved while the tester's tab is closed lands when
+ * they reopen Proba; a rejected think-aloud shows its reason, takes one appeal, and the undecided appeal pays out.
+ */
+async function failures(appPubkey: string) {
+  const b = await builderSetup(appPubkey);
+  const t = await testerFirstRun(b.slug);
+  const tp = t.page;
+  const page = b.page;
+
+  // 1. The tester closes Proba before the builder decides: their browser node stops with the page.
+  await tp.goto("about:blank");
+  await page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await page.locator("button.review-item").first().click();
+  const approvedAt = Date.now();
+  await page.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(page.getByText(/Approved/).first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(5000);
+  await page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+  await snap(page, "f-b-tester-away");
+  // Reopened, but still locked: the payout waits for the tester's node and says so.
+  await tp.goto(`${BASE}/submissions`);
+  await expect(tp.getByText(/Payment queued, it lands when Proba is open|signs a fresh invoice next time Proba is open/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(tp, "f-t-queued");
+  const reopenedAt = Date.now();
+  await waitWalletReady(tp);
+  await nav(tp, "My payouts");
+  await expect(tp.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 120_000 });
+  console.log(`  queued payout landed ${((Date.now() - reopenedAt) / 1000).toFixed(1)} s after reopening (approved ${Math.round((reopenedAt - approvedAt) / 1000)} s before)`);
+  await snap(tp, "f-t-paid-after-reopen");
+
+  // 2. A think-aloud is rejected with a reason; the tester sees it and appeals.
+  await nav(tp, "Tasks");
+  await tp.getByRole("link", { name: "Start: Think-aloud" }).click();
+  await tp.getByRole("button", { name: "Start this step" }).click();
+  await chooseUpload(tp);
+  await tp.locator("input[type=file]").setInputFiles(freshRecording("think-aloud-305s.webm"));
+  await tp.getByRole("button", { name: "Upload recording" }).click({ timeout: 30_000 });
+  await expect(tp.getByRole("button", { name: "Submit step" })).toBeEnabled({ timeout: 180_000 });
+  await tp.getByRole("button", { name: "Submit step" }).click();
+  await expect(tp.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await page.locator("button.review-item").first().click();
+  await page.getByLabel("Reject with a reason").selectOption("step_not_completed");
+  await page.getByLabel("Note to the tester").fill("The recording stops before the checkout screen.");
+  await snap(page, "f-b-rejecting");
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(page.getByText(/Rejected/).first()).toBeVisible({ timeout: 30_000 });
+  // The operator is signed in and on the appeals screen before the tester appeals: on the demo clock an
+  // undecided appeal pays out after 48 s.
+  const byOperator = process.env.PROBA_APPEAL !== "timeout";
+  const op = byOperator ? await profile("operator") : null;
+  if (op) {
+    await op.page.goto(`${BASE}/`);
+    const session = await op.page.request.post(`${BASE}/api/lab/session`, { data: { role: "operator", name: "Journey Operator" } });
+    expect(session.ok()).toBe(true);
+    await op.page.goto(`${BASE}/ops/appeals`);
+    await expect(op.page.getByRole("heading", { name: "Appeals", exact: true })).toBeVisible({ timeout: 30_000 });
+  }
+  await nav(tp, "Submissions");
+  await expect(tp.getByText("Step not completed").first()).toBeVisible({ timeout: 60_000 });
+  await snap(tp, "f-t-rejected");
+  await tp.getByRole("button", { name: "Appeal this decision" }).click();
+  await tp.getByLabel("Why should this be approved?").fill("At 4:40 the checkout screen is on screen, and the recording runs on to the confirmation.");
+  await tp.getByRole("button", { name: "Send appeal" }).click();
+  await expect(tp.getByText(/Appeal open\./).first()).toBeVisible({ timeout: 30_000 });
+  await snap(tp, "f-t-appealed");
+  if (op) {
+    // 3a. The operator watches the recording, explains, and upholds the rejection; the tester sees why.
+    const note = "The recording ends before checkout, so the step was not completed.";
+    await op.page.locator("button.review-item").filter({ hasText: "Recording Tester" }).first().click({ timeout: 20_000 });
+    await expect(op.page.getByText("At 4:40 the checkout screen")).toBeVisible();
+    await op.page.getByLabel("Note to the tester").fill(note);
+    await snap(op.page, "f-o-appeal");
+    await op.page.getByRole("button", { name: "Uphold the rejection" }).click();
+    await expect(op.page.getByText("Rejection upheld").first()).toBeVisible({ timeout: 20_000 });
+    await snap(op.page, "f-o-decided");
+    await nav(tp, "My payouts");
+    await nav(tp, "Submissions");
+    await expect(tp.getByText("Appeal decided: the rejection stands.")).toBeVisible({ timeout: 30_000 });
+    await expect(tp.getByText(`Operator's note: "${note}"`)).toBeVisible();
+    await snap(tp, "f-t-appeal-upheld");
+    await page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+    await page.getByRole("main").getByRole("link", { name: "Public report" }).first().click();
+    await expect(page.getByRole("table").getByText("Appeal upheld the rejection")).toBeVisible({ timeout: 30_000 });
+    await snap(page, "f-public-report");
+    await op.ctx.close();
+  } else {
+    // 3b. Nobody decides the appeal in time (48 h on the demo clock), so it is paid from the campaign budget.
+    await nav(tp, "My payouts");
+    await expect(tp.locator("article.receipt-card").filter({ hasText: "Think-aloud" })).toBeVisible({ timeout: 300_000 });
+    await snap(tp, "f-t-appeal-timeout-paid");
+    await page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+    await page.getByRole("main").getByRole("link", { name: "Public report" }).first().click();
+    // The overturned rejection stays on the public record.
+    await expect(page.getByRole("table").getByText("Rejected (Step not completed), appeal not decided in time, so paid")).toBeVisible({ timeout: 30_000 });
+    await snap(page, "f-public-report");
+  }
+  await t.ctx.close();
+  await b.ctx.close();
+}
+
+/**
+ * Bug bash: a tester files a bug with a recording, the builder rejects it as not reproducible, the tester appeals,
+ * and a second tester's reproduction decides the appeal: the bug is approved and paid, then the reproduction too.
+ */
+async function bugBash(appPubkey: string) {
+  const b = await builderSetup(appPubkey, { template: "Bug bash", testers: 2, prices: ["1", "0.25"], times: ["1", "1"] });
+  const [a, r] = await Promise.all([joinCampaign(b.slug, "tester-bug", "Bug Reporter"), joinCampaign(b.slug, "tester-repro", "Bug Reproducer")]);
+  const title = "Removing an item does not update the total";
+
+  await nav(a.page, "Tasks");
+  await a.page.getByRole("link", { name: "Start: Reproducible bug" }).click();
+  await a.page.getByRole("button", { name: "Start this step" }).click();
+  await a.page.getByLabel("Title").fill(title);
+  await a.page.getByLabel("Steps to reproduce").fill("Open the sample shop\nAdd two items\nRemove one item");
+  await a.page.getByLabel("Expected result").fill("The total drops by the removed item's price.");
+  await a.page.getByLabel("Actual result").fill("The total stays the same.");
+  await a.page.getByLabel("Device and browser").fill("MacBook, Chrome 160");
+  await a.page.getByLabel("Severity").selectOption("medium");
+  await uploadClip(a.page, "bug-12s.webm");
+  await snap(a.page, "bb-a-bug");
+  await a.page.getByRole("button", { name: "Submit step" }).click();
+  await expect(a.page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+
+  // The builder rejects it; the tester appeals, which a reproduction decides.
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  await expect(b.page.getByText(title).first()).toBeVisible();
+  await b.page.getByLabel("Reject with a reason").selectOption("not_reproducible");
+  await snap(b.page, "bb-b-review");
+  await b.page.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(b.page.getByText(/Rejected/).first()).toBeVisible({ timeout: 30_000 });
+  await nav(a.page, "Submissions");
+  await expect(a.page.getByText("Not reproducible").first()).toBeVisible({ timeout: 60_000 });
+  await a.page.getByRole("button", { name: "Appeal this decision" }).click();
+  await a.page.getByLabel("Why should this be approved?").fill("It happens every time: add two items, remove one, the total does not change.");
+  await a.page.getByRole("button", { name: "Send appeal" }).click();
+  await expect(a.page.getByText(/a second tester reproducing the bug/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(a.page, "bb-a-appealed");
+
+  // The second tester reproduces it.
+  await nav(r.page, "Tasks");
+  await r.page.getByRole("link", { name: "Start: Reproduce a bug" }).click();
+  await r.page.getByRole("button", { name: "Start this step" }).click({ timeout: 30_000 });
+  await expect(r.page.getByText(title).first()).toBeVisible({ timeout: 30_000 });
+  await r.page.getByText("Yes, it reproduces").click();
+  await uploadClip(r.page, "bug-12s.webm");
+  await snap(r.page, "bb-r-repro");
+  await r.page.getByRole("button", { name: "Submit step" }).click();
+  await expect(r.page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+
+  // The reproduction overturns the rejection: the reporter is paid.
+  await nav(a.page, "My payouts");
+  await expect(a.page.locator("article.receipt-card").filter({ hasText: "Reproducible bug" })).toBeVisible({ timeout: 120_000 });
+  await snap(a.page, "bb-a-paid");
+  // The builder approves the reproduction: the reproducer is paid.
+  await b.page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(r.page, "My payouts");
+  await expect(r.page.locator("article.receipt-card").filter({ hasText: "Reproduce a bug" })).toBeVisible({ timeout: 120_000 });
+  await snap(r.page, "bb-r-paid");
+  await b.page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+  await b.page.getByRole("main").getByRole("link", { name: "Public report" }).first().click();
+  await expect(b.page.getByRole("table").getByText("Rejected (Not reproducible), then approved on appeal")).toBeVisible({ timeout: 30_000 });
+  await snap(b.page, "bb-report");
+  await Promise.all([a.ctx.close(), r.ctx.close(), b.ctx.close()]);
+}
+
+/**
+ * Play pass: a tester opens the app on three demo days (a day passes in 24 s on the demo clock), each open is
+ * attested and paid automatically, and the completion bonus follows the last day.
+ */
+async function playPass(appPubkey: string) {
+  const b = await builderSetup(appPubkey, { template: "Play 12-tester pass", testers: 1, prices: ["0.12"], times: ["3"] });
+  const t = await joinCampaign(b.slug, "tester-play", "Play Tester");
+  const start = t.page.getByRole("link", { name: "Start: Daily open" });
+  for (let day = 1; day <= 3; day++) {
+    // The next day unlocks on the demo clock; the task list says "come back tomorrow" until then.
+    const t0 = Date.now();
+    for (;;) {
+      await nav(t.page, "Tasks");
+      if (await start.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false)) break;
+      if (Date.now() - t0 > 90_000) throw new Error(`day ${day} never unlocked`);
+      if (day > 1 && Date.now() - t0 < 4000) await snap(t.page, "pp-wait-next-day");
+      await t.page.waitForTimeout(4000);
+      await nav(t.page, "My payouts");
+    }
+    await start.click();
+    await t.page.getByRole("button", { name: "Start this step" }).click();
+    await t.page.getByRole("button", { name: "Run today's check" }).click();
+    await expect(t.page.getByRole("button", { name: "Submit step" })).toBeEnabled({ timeout: 30_000 });
+    await t.page.getByRole("button", { name: "Submit step" }).click();
+    await expect(t.page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+    console.log(`  day ${day} paid`);
+    if (day === 1) await snap(t.page, "pp-day1-paid");
+  }
+  await nav(t.page, "My payouts");
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "Daily open" })).toHaveCount(3, { timeout: 60_000 });
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "Completion bonus" })).toBeVisible({ timeout: 60_000 });
+  await snap(t.page, "pp-earnings");
+  await Promise.all([t.ctx.close(), b.ctx.close()]);
+}
+
+/**
+ * Custodial wallet: this tester's wallet setup stops (the top-up is answered as if the hub could not open
+ * channels), they switch to the custodial wallet, earn a first-run payout into it, then pay the app from it.
+ */
+async function custodial(appPubkey: string) {
+  const b = await builderSetup(appPubkey);
+  const { ctx, page } = await profile("tester-custodial");
+  await page.route("**/api/me/sponsor", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "hub_out_of_funds", message: "Proba's hub cannot open new payment channels right now. Use the custodial wallet below, or try again later." } }) })
+      : route.continue(),
+  );
+  await page.goto(`${BASE}/c/${b.slug}`);
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("Custodial Tester");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await nav(page, "Wallet");
+  await expect(page.getByText("Setup stopped")).toBeVisible({ timeout: 120_000 });
+  await page.getByRole("button", { name: "Use a custodial wallet" }).click();
+  await expect(page.locator("a.wallet-chip.ready")).toBeVisible({ timeout: 30_000 });
+  await page.unroute("**/api/me/sponsor");
+  await snap(page, "cu-wallet");
+
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: First run" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await uploadClip(page, "first-run-66s.webm");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(page, "My payouts");
+  await expect(page.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 90_000 });
+  await nav(page, "Wallet");
+  await expect(page.getByText("407 testnet CKB").first()).toBeVisible({ timeout: 30_000 });
+  await snap(page, "cu-balance");
+
+  // The payment step pays the app from the custodial balance.
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: Make a payment" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("button", { name: "Get the app's invoice" }).click();
+  await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
+  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 90_000 });
+  await snap(page, "cu-payment-paid");
+  await Promise.all([ctx.close(), b.ctx.close()]);
+}
+
+/** Sign out and back in with the same passkey: the same wallet (node public key) comes back and unlocks. */
+async function signInAgain() {
+  const { ctx, page } = await profile("tester-signin");
+  await page.goto(`${BASE}/signup?role=tester`);
+  await page.getByLabel("Display name").fill("Returning Tester");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await waitWalletReady(page);
+  await nav(page, "Wallet");
+  const key = page.locator("dd").filter({ hasText: /^0[23][0-9a-f]{20}/ }).first();
+  const before = (await key.innerText()).replace(/\s+/g, "");
+  await page.getByRole("button", { name: "Returning Tester" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page.getByRole("link", { name: "Sign in" }).first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("link", { name: "Sign in" }).first().click();
+  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  await waitWalletReady(page);
+  await nav(page, "Wallet");
+  const after = (await key.innerText()).replace(/\s+/g, "");
+  if (after !== before) throw new Error(`wallet changed after sign-in: ${before} -> ${after}`);
+  console.log("  same wallet after signing back in");
+  await snap(page, "si-wallet");
+  await ctx.close();
+}
+
+/** An operator invite link: it makes an operator account once, then refuses a second use. */
+async function operatorInvite(url: string) {
+  const first = await profile("operator-invite");
+  await first.page.goto(url);
+  await expect(first.page.getByRole("heading", { name: "Set up your operator account" })).toBeVisible({ timeout: 30_000 });
+  await snap(first.page, "op-invite");
+  await first.page.getByLabel("Display name").fill("Proba Operator");
+  await first.page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(first.page.getByRole("heading", { name: "Operations" })).toBeVisible({ timeout: 30_000 });
+  await nav(first.page, "Appeals");
+  await expect(first.page.getByRole("heading", { name: "Appeals", exact: true })).toBeVisible();
+  await snap(first.page, "op-appeals");
+  const second = await profile("operator-invite-2");
+  await second.page.goto(url);
+  await second.page.getByLabel("Display name").fill("Someone Else");
+  await second.page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(second.page.getByText("This operator invite was used or has expired")).toBeVisible({ timeout: 30_000 });
+  await snap(second.page, "op-invite-used");
+  await Promise.all([first.ctx.close(), second.ctx.close()]);
+}
+
+const [mode, arg] = process.argv.slice(2);
+if (mode === "tester") await tester(arg!);
+else if (mode === "failures") await failures(arg!);
+else if (mode === "bugbash") await bugBash(arg!);
+else if (mode === "playpass") await playPass(arg!);
+else if (mode === "custodial") await custodial(arg!);
+else if (mode === "signin") await signInAgain();
+else if (mode === "operator-invite") await operatorInvite(arg!);
+else if (mode === "mainnet-rules") await mainnetRules(arg!);
+else if (mode === "mainnet-tester") await mainnetTester(arg!);
+else if (mode === "record") {
+  // A step recorded in the page (Chrome's screen capture), uploaded, submitted, approved and paid.
+  const b = await builderSetup(arg!);
+  const t = await testerFirstRun(b.slug, { record: true });
+  await nav(b.page, "Campaigns");
+  await b.page.getByRole("link", { name: "Journey: sample shop first run" }).first().click();
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  await snap(b.page, "b-review-recorded");
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(t.page, "My payouts");
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 60_000 });
+  await snap(t.page, "t-paid-recorded");
+  await t.ctx.close();
+  await b.ctx.close();
+}
+else if (mode === "builder") {
+  const b = await builderSetup(arg!);
+  const t = await testerFirstRun(b.slug);
+  await builderReviewAndClose(b, t.page);
+  // Keep the builder's wallet open long enough to issue its refund invoice and receive the refund.
+  await nav(b.page, "Wallet");
+  // Only a paid refund renders as a receipt card (with payment hash and preimage).
+  await expect(b.page.locator("article.receipt-card").filter({ hasText: "Refund of unused budget" })).toBeVisible({ timeout: 300_000 });
+  await snap(b.page, "b-wallet-refund");
+  await t.ctx.close();
+  await b.ctx.close();
+} else throw new Error("usage: journey-real.ts tester <slug> | builder <app-node-pubkey> | failures <app-node-pubkey>");
+console.log("journey passed");
+process.exit(0);
