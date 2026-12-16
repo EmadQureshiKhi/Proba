@@ -1,0 +1,70 @@
+# Security and safety of funds
+
+How Proba keeps users' keys, money and evidence safe.
+The mechanics behind each point are in [how the money moves](architecture.md).
+
+## Keys stay with the user
+
+- Each user's Fiber node runs in their own browser tab (fiber-js 0.10.1).
+- One passkey ceremony signs the user in and unlocks the wallet: the passkey's PRF output derives the node's Fiber key and CKB key in the browser with HKDF-SHA-256.
+  Proba's server verifies the passkey but never sees the PRF output or the keys.
+- On mainnet the derivation is fixed per passkey, so clearing site data or signing in on another device with a synced passkey brings back the same wallet.
+  A mainnet wallet runs on one device at a time, so its channel never splits into two diverging copies.
+- A passkey without PRF cannot hold a mainnet wallet; on testnet such a device keeps a random key in that browser only and says so.
+
+## Channel keys are backed up, encrypted
+
+- A Fiber channel signs with its own keys, which fnn derives from a random seed and keeps only in the node's store, here the browser's IndexedDB.
+  The passkey restores the node, but not those channel keys.
+- As soon as a channel is ready, the wallet reads the channel's four keys from its store and encrypts them with AES-256-GCM.
+  The encryption key is derived (HKDF-SHA-256) from the wallet's own node key, so only the user's passkey can open the backup; the channel id is bound in as associated data, so a backup cannot be swapped onto another channel.
+- Proba stores only the ciphertext, once per channel.
+  The keys never change during a channel's life, so a backup never goes stale, and restoring one can never replay an old channel state.
+- If the browser's data is cleared, the user signs in, confirms, and Proba's hub force-closes the channel.
+  Fiber holds a force-closed channel's balance on chain for one CKB epoch (about four hours), so neither side can publish an old state.
+  Then the wallet decrypts its backup, checks the keys against their own derivation chain, and spends its side of the channel back to its own address; a new channel opens from it.
+- The claim is verified before signing: the wallet only spends a cell whose settlement script names its own channel key and hashes to the cell's lock, and it pays only its own address.
+- Recovery closes a channel, so it always needs the owner's confirmation: the same wallet may still be running on another device.
+  It waits while a payment is in flight, and a builder's channel holding campaign budget is never closed this way.
+- Tested end to end on testnet: cleared site data, the same passkey, the force-close, and the claim of the tester's 264 CKB side to their own address [0xf8a48f8c…61df](https://testnet.explorer.nervos.org/transaction/0xf8a48f8c2b01f8ee884815018bafeacc455bfa2d94ad0e6c15d6f1e22cee61df) one epoch later.
+
+## Money moves exactly once, and only when earned
+
+- A builder's budget is locked as Fiber hold invoices: pending payments that stay in the builder's own channel and are settled only as testers are paid.
+  Unused budget is cancelled and never leaves the builder.
+- Every hold is settled or cancelled hours before its hold window ends, so a builder's money is never stuck.
+- A payout is never sent twice: one payment hash per payout, a `get_payment` check before every send, and a timeout treated as "outcome unknown", never as a failure to retry blindly. fnn refuses a repeat send as a second guard.
+- The hub fronts at most one tranche of a builder's budget before it settles, and reconciliation freezes all payouts if Fiber and the database ever disagree.
+- On mainnet, Proba hands out no free money: a tester's wallet deposit is paid from their own approved earnings.
+- The hub's RPC listens on 127.0.0.1 only; browsers reach it over a WebSocket peer connection, never over RPC.
+
+## Who controls each payment
+
+In Fiber, the node that issues an invoice holds its secret (the preimage) and decides whether to complete or cancel it.
+So the question for each payment is whose node issued it.
+
+| Payment | Paid by | Invoice issued by, so secret held by | Why it is safe |
+| --- | --- | --- | --- |
+| Budget hold (a tranche) | The builder's browser node | Proba's hub | Proba cannot spend it: it stays a pending payment in the builder's own channel, and if Proba neither settles nor cancels it, the hold expires back to the builder. |
+| Step payout | Proba's hub | The tester's own browser node | The builder is not on this payment: once a step is approved, only the tester's node can complete it. |
+| Payment step inside the app | The tester's browser node | The app's own node | The preimage the app returns is the tester's proof, so the step verifies itself. |
+| Refund of a part-used tranche | Proba's hub | The builder's own browser node | It can only reach the builder: only their node can complete it. |
+| Mainnet wallet deposit | Proba, on chain, from the tester's approved earnings | No invoice: it goes to the tester's own address | Only the tester's passkey-derived key can spend it. |
+
+What each side trusts Proba to do, and how it is checked:
+- Builders trust Proba to settle a tranche only once paid receipts cover it; every settlement and payout is in a hash-chained ledger and on the campaign's public report.
+- Testers trust Proba to send an approved payout; the outbox sends it exactly once, and a step nobody reviews is approved automatically when its timeout passes.
+- Unused tranches are cancelled by Proba's hub, which returns them to the builder's channel.
+
+## Evidence and privacy
+
+- Each payout invoice is issued by the tester's own node and carries the evidence hash in its description, so the paid preimage proves which evidence was paid for.
+- The server re-checks evidence hashes and lengths, refuses evidence it has seen before, and keeps a hash-chained ledger anyone can verify from its export.
+- Recordings are personal data: testers can delete their own once the step is decided, operators can delete one on request, and every recording is deleted 30 days after its campaign closes. The evidence hash stays on the public report.
+- No step may reward a rating, a review or a public install; the policy checker refuses such step text on both client and server.
+
+## Abuse limits
+
+- Free testnet top-ups: one per account, a daily limit per address (5 for testers, 2 for builders) and a network-wide hourly cap.
+- The API trusts forwarded addresses only through a configured number of proxy hops whose nearest hop is local, so per-address limits see the real client.
+- Lab mode, which relaxes limits for local tests, refuses to start unless the site's origin is a loopback address.
