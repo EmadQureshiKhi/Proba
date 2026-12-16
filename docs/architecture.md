@@ -1,0 +1,114 @@
+# How Proba moves money over Fiber
+
+This document explains the payment design: who holds what, which Fiber calls happen when, and why nothing is ever paid twice.
+Every number below was measured on CKB testnet with fnn v0.10.1 and fiber-js 0.10.1 unless marked otherwise.
+
+## Parts
+
+```
+ Builder: desktop Chrome                       Tester: desktop or Android Chrome
+ Proba web app + fiber-js node (passkey)        Proba web app + fiber-js node (passkey)
+ pays tranche hold invoices                     issues payout invoices, pays app invoices
+            \  private channel, WebSocket          /  private channel, WebSocket
+             +--------- Proba hub (fnn) ----------+-------- sample merchant (fnn, labelled)
+                        RPC on 127.0.0.1 only              custody node (fnn, custodial fallback)
+                                 |
+              Proba API + workers (Node, TypeScript, Fastify)
+              PostgreSQL: campaigns, outbox, hash-chained ledger
+```
+
+- Every user runs their own Fiber node inside the page (fiber-js, WebAssembly, IndexedDB), unlocked by a passkey.
+- The hub is an ordinary fnn node; its RPC never leaves the server.
+- The backend keeps business state and the outbox; user funds sit in the users' own channels.
+
+## Wallet setup (testnet)
+
+1. Sign up with a passkey.
+   The same WebAuthn ceremony logs in (verified on the server) and returns the authenticator's PRF output, which derives the node keys in the browser.
+   The PRF output never reaches the server.
+2. The browser node starts and connects to the hub over WebSocket.
+3. Proba sends a one-time testnet top-up (600 CKB for testers, 5,000 CKB for builders) from pre-split treasury cells.
+4. The node opens a private channel to the hub (500 CKB for testers); the hub auto-accepts and adds 6,000 CKB on its side, which is the tester's inbound liquidity.
+
+Measured: link to a ready receiving channel took 122 s for one fresh profile and about 186 s with three in parallel; most of it is waiting for the funding transaction to confirm.
+The tester starts step 1 while this runs in the background.
+
+## Builder budget: hold-invoice tranches
+
+- The builder's budget is split into up to 10 tranches.
+- For each tranche the API generates a 32-byte preimage, seals it at rest (AES-256-GCM, key outside the database), commits it, and only then asks the hub for a hold invoice on its SHA-256 hash.
+- The builder's own node pays each tranche invoice.
+  The money becomes a pending TLC in the builder's own channel: locked, not sent.
+- The hold window is pinned so it is predictable: invoice `final_expiry_delta = H + 220 min`, and the builder's `send_payment` uses `tlc_expiry_limit = final_expiry_delta + 4 h`.
+  Measured: the TLC expiry landed exactly at send time + final_expiry_delta + 4 h (0 s deviation).
+- The hub fails a held TLC back about 161 minutes before its expiry, so Proba settles or cancels every tranche at least 3 hours before that point.
+
+## Paying a tester
+
+1. At submission the tester's node issues an invoice for the step's payout.
+   Its description is `proba:v1:base:<campaign>:<claim>:<sha256 of the evidence>`, so the signed invoice binds the evidence it pays for.
+2. The API checks the invoice: network, exact amount, exact description, payee equals the tester's registered node, SHA-256 hash algorithm, enough time left, and a payment hash never used before.
+3. On approval (by the builder, automatically, or by timeout) a payout row is created in the outbox.
+4. The outbox sends it from the hub over the direct channel and records the preimage as the receipt.
+
+Measured: a single approval reaches the tester's node in about 0.5 s; a burst of 30 simultaneous approvals had a median of 1.4 s and p95 of 2.7 s.
+
+## Never paid twice
+
+- One payout per (submission, kind); the payment hash is unique platform-wide.
+- `get_payment` is called before every send.
+  A hash is sent again only if fnn has no record of it or reports the last attempt Failed.
+- A timeout or HTTP 429 on `send_payment` means "outcome unknown": the outbox asks `get_payment` later and never resends blindly.
+- Every send is recorded before the RPC call, so a crash between the two is visible.
+- Workers lease rows with `FOR UPDATE SKIP LOCKED`; a lease lasts longer than the RPC timeout plus the polling window.
+- fnn itself refuses a second send for a hash it already paid ("Payment session already exists").
+- Reconciliation at boot and every 5 minutes freezes all payouts if the database and the hub disagree about money.
+
+Measured in the kill test: 3 browsers x 20 payouts, with one tab closed while payouts were queued or in flight.
+Every payout was paid exactly once, the hub's channel balance to each tester fell by exactly the sum paid, and queued payouts landed within 4 to 6 s of the tab reopening.
+In a separate drill the tab closed while a payment was in flight and stayed closed for 25 s: one send, Inflight while away, Success on reopen, channel still ready (3 of 3 rounds).
+
+## Exposure: the hub fronts at most one tranche
+
+With S settled, P committed (sent or paid) and the next Received tranche T, a payout p is sent only if `P + p <= S + T`.
+Otherwise T is settled first.
+After each payout, a tranche is settled once paid receipts cover it, so every settlement is justified by published receipts.
+The check and the move to "sending" run under one per-campaign lock, so concurrent workers cannot overshoot.
+With no Received tranche left, nothing is fronted.
+
+## Closing a campaign
+
+- New claims stop; timeouts still apply, so closing cannot dodge paying approved or auto-approved steps.
+- When nothing is undecided: tranches that committed payouts need are settled, the unused remainder of a partly used tranche is refunded to an invoice the builder's own node issues, and every other hold is cancelled.
+  Measured: cancelling a Received hold returned the builder's funds exactly; settling while the builder was offline completed when the builder reconnected.
+
+## make_payment steps
+
+The tester's node pays the app's own invoice through the hub as a trampoline (a browser node has no network graph).
+The preimage it learns proves the payment; Proba checks it under the invoice's own hash algorithm (SHA-256 or CKB's blake2b), checks the payee is the campaign's app node, and accepts each payment hash once.
+Measured: browser node to sample merchant through the hub in 0.69 s.
+
+## Mainnet rules
+
+- Each network is its own deployment with its own hub, keys and database; `PROBA_POLICY=mainnet` runs the same rules on testnet for rehearsal.
+- A tester's wallet deposit (262 CKB: a 200 CKB channel plus a 62 CKB leftover cell) is paid on chain from their own approved, unpaid earnings, and marks those payouts paid (`payout.deposit_shannons`); Fiber pays only the rest.
+- Builders fund their own channels; a budget bigger than one channel opens further channels, and each tranche hold fits inside one channel.
+- Cash-out closes the channel with a `close_script` of the user's choosing.
+
+## Channel-key backup and restore
+
+- A channel signs with its own keys (fnn's `InMemorySigner`: funding key, tlc base key, musig2 base nonce, commitment seed), derived from a random per-node seed and kept only in the node's store. The passkey restores the node key, not these.
+- When a channel is ready, the browser reads its state from fiber-js's IndexedDB store, finds the four keys by fnn's derivation chain (`tlc_base_key = blake2b_ckb("HTLC base key" || funding_key)`, then the musig2 nonce from it), and encrypts them with AES-256-GCM under a key derived (HKDF-SHA-256) from the wallet's own node key, with the channel id as associated data. Proba stores only the ciphertext (`channel_backup`), once per channel; the keys never change, so a backup never goes stale.
+- A browser that finds the hub holding a channel it has no data for offers recovery. On confirmation the hub force-closes the channel; after the commitment lock's one-epoch delay its watchtower settles the hub's side, leaving the wallet's side in a commitment-lock cell whose settlement script names the wallet's tlc base key.
+- The browser finds that cell by the commitment lock's args prefix, checks that its settlement script hashes to the cell's args with the hub's slot zeroed, and spends it to the wallet's own address: witness `empty WitnessArgs || 0x01 || settlement script || 0xFF or 0xFE || 0x00 || 65-byte signature` over `blake2b_ckb` of the raw transaction with its cell deps emptied. A new channel then opens from the claimed balance.
+- A channel from before backups, or a builder's channel with campaign holds in it, is not closed this way: the first may only be abandoned after the owner confirms the amount left behind, the second is sent back to the browser that funded it.
+
+## Custodial fallback
+
+Wherever the browser node cannot start, a tester switches in one tap to a clearly labelled custodial wallet held on Proba's custody node.
+Payouts still travel over Fiber (hub to custody node); the custody node issues invoices on the tester's behalf and keeps a per-account ledger.
+
+## Ledger
+
+Every money event (tranche requested, received, settled, cancelled; payout approved and paid with its preimage; refunds) is appended to a per-campaign, hash-chained ledger.
+Anyone with the export can recompute the chain and detect an edited or deleted row.
