@@ -126,6 +126,7 @@ export class BrowserWalletController implements WalletController {
 
   /** Mainnet rules: the wallet runs on another device; stop here so two copies never diverge. */
   private async yieldToOtherDevice(): Promise<void> {
+    this.watchPage(false);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     this.events?.close();
@@ -443,7 +444,50 @@ export class BrowserWalletController implements WalletController {
     this.set({ detail: "Cashing out: your channel is closing", cashOut: { at: new Date(), to: address, shannons: sent } });
   }
 
+  /**
+   * The page is going (closed, reloaded, navigated off): tell Proba before the node stops, so no payout starts to a
+   * wallet about to vanish. fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s.
+   */
+  private readonly onPageHide = (): void => {
+    if (this.node) this.goodbye();
+  };
+
+  /** Back from the back-forward cache: report presence again, which also wakes payouts that waited meanwhile. */
+  private readonly onPageShow = (e: PageTransitionEvent): void => {
+    if (e.persisted && this.node) void this.presence().catch(() => undefined);
+  };
+
+  private goodbye(): void {
+    // keepalive lets the request outlive the page; the next presence (after unlock) clears it.
+    void fetch("/api/me/presence", {
+      method: "POST",
+      keepalive: true,
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceId: deviceId(), away: true }),
+    }).catch(() => undefined);
+  }
+
+  /** Chrome froze this page (a background tab or the back-forward cache): its node cannot answer while frozen. */
+  private readonly onFreeze = (): void => {
+    if (this.node) this.goodbye();
+  };
+
+  private readonly onResume = (): void => {
+    if (this.node) void this.presence().catch(() => undefined);
+  };
+
+  private watchPage(on: boolean): void {
+    if (typeof window === "undefined") return;
+    const method = on ? "addEventListener" : "removeEventListener";
+    window[method]("pagehide", this.onPageHide);
+    window[method]("pageshow", this.onPageShow as EventListener);
+    document[method]("freeze", this.onFreeze);
+    document[method]("resume", this.onResume);
+  }
+
   private startLoops(): void {
+    this.watchPage(true);
     this.timers.push(setInterval(() => void this.presence().catch(() => undefined), 30_000));
     this.timers.push(setInterval(() => void this.fulfilInvoiceRequests().catch(() => undefined), 15_000));
     this.timers.push(setInterval(() => void this.refreshChannel().catch(() => undefined), 10_000));
@@ -546,6 +590,9 @@ export class BrowserWalletController implements WalletController {
   }
 
   async stop(): Promise<void> {
+    // Signing out or locking stops the node: say goodbye first, as a closing page does.
+    if (this.node) this.goodbye();
+    this.watchPage(false);
     this.stopTakeover();
     this.keys = null;
     for (const t of this.timers) clearInterval(t);

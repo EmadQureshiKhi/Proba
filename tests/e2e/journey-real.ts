@@ -6,6 +6,7 @@
  *   builder: npx tsx tests/e2e/journey-real.ts builder <app-node-pubkey>
  *   record: npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>   (a step recorded in the page)
  *   mainnet-tester: npx tsx tests/e2e/journey-real.ts mainnet-tester <campaign-slug>   (real CKB; see the function)
+ *   reload-payout: npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>   (a page reload races an approval)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -37,7 +38,8 @@ async function profile(name: string): Promise<{ ctx: BrowserContext; page: Page 
   const { defaultBrowserType: _engine, ...emulation } = device ?? { defaultBrowserType: "chromium", viewport: { width: 1280, height: 900 } };
   // Screen capture without a picker: Chrome's own getDisplayMedia path, answered by its fake capture source.
   const args = ["--auto-select-desktop-capture-source=Entire screen", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"];
-  const ctx = await chromium.launchPersistentContext(dir, { headless: process.env.HEADED !== "1", args, ...emulation });
+  // PROBA_BROWSER_CHANNEL=chrome runs Google Chrome itself (with its back-forward cache) instead of Playwright's Chromium.
+  const ctx = await chromium.launchPersistentContext(dir, { headless: process.env.HEADED !== "1", args, ...emulation, ...(process.env.PROBA_BROWSER_CHANNEL ? { channel: process.env.PROBA_BROWSER_CHANNEL } : {}) });
   const page = ctx.pages()[0] ?? (await ctx.newPage());
   page.on("pageerror", (e) => console.log(`  PAGE ERROR ${e.message}`));
   page.on("console", (m) => {
@@ -81,7 +83,11 @@ async function waitWalletReady(page: Page, timeoutMs = 480_000) {
     }
     await page.waitForTimeout(1000);
   }
-  throw new Error("wallet did not become ready in time");
+  // Say why: the wallet chip and the setup steps the page shows.
+  const chip = await page.locator(".wallet-chip").first().innerText().catch(() => "(no wallet chip)");
+  const main = await page.locator("main").innerText().catch(() => "");
+  await snap(page, "wallet-not-ready");
+  throw new Error(`wallet did not become ready in time: ${chip.replace(/\s+/g, " ")} | ${main.replace(/\s+/g, " ").slice(0, 600)}`);
 }
 
 async function tester(slug: string) {
@@ -803,6 +809,53 @@ async function operatorInvite(url: string) {
   await Promise.all([first.ctx.close(), second.ctx.close()]);
 }
 
+/** A channel's state on the local hub (JSON-RPC on 127.0.0.1), for checks no screen shows. */
+async function hubChannelStates(peerPubkey: string): Promise<string[]> {
+  const url = process.env.PROBA_HUB_RPC ?? "http://127.0.0.1:42020";
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "list_channels", params: [{ pubkey: peerPubkey, include_closed: true }] }) });
+  const { result } = (await res.json()) as { result: { channels: Array<{ state: { state_name: string } }> } };
+  return result.channels.map((c) => c.state.state_name);
+}
+
+/**
+ * The tester's page reloads (their wallet locks until a passkey touch) at the moment the builder approves, and they
+ * stay away longer than fnn's 30 s peer-response window. The hub must not start a payment to a wallet that is going
+ * away (fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s); the payout waits and lands
+ * once the tester is back, over the same channel.
+ */
+async function reloadDuringPayout(appPubkey: string) {
+  const b = await builderSetup(appPubkey);
+  const t = await testerFirstRun(b.slug);
+  await nav(t.page, "Wallet");
+  const key = t.page.locator("dd").filter({ hasText: /^0[23][0-9a-f]{20}/ }).first();
+  const pubkey = (await key.innerText()).replace(/\s+/g, "");
+  console.log(`  tester node ${pubkey.slice(0, 16)}..., channels ${JSON.stringify(await hubChannelStates(pubkey))}`);
+  await b.page.getByRole("main").getByRole("link", { name: /Review queue/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  // The race: the tester's page stops answering as the approval lands. By default Chrome freezes it, as it does a
+  // background tab or a page in its back-forward cache: the node's socket stays open, so the hub still lists the peer.
+  const race = process.env.PROBA_RACE ?? "freeze";
+  const cdp = await t.ctx.newCDPSession(t.page);
+  if (race === "freeze") await cdp.send("Page.setWebLifecycleState", { state: "frozen" });
+  else void (race === "reload" ? t.page.reload() : t.page.goto(`${BASE}/earnings`)).catch(() => undefined);
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(b.page.getByText(/Approved/).first()).toBeVisible({ timeout: 30_000 });
+  console.log(`  approved while the tester's page ${race === "freeze" ? "was frozen" : "went away"}; it stays so for 75 s`);
+  await b.page.waitForTimeout(75_000);
+  const after = await hubChannelStates(pubkey);
+  console.log(`  hub channels to the tester after 75 s away: ${JSON.stringify(after)}`);
+  if (!after.includes("ChannelReady")) throw new Error(`the hub closed the tester's channel: ${JSON.stringify(after)}`);
+  // Back: the page resumes (or, after a reload, one passkey touch unlocks the wallet), and the payout lands.
+  if (race === "freeze") await cdp.send("Page.setWebLifecycleState", { state: "active" });
+  else await t.page.waitForLoadState().catch(() => undefined);
+  await waitWalletReady(t.page);
+  await nav(t.page, "My payouts");
+  await expect(t.page.locator("article.receipt-card").filter({ hasText: "First run" })).toBeVisible({ timeout: 120_000 });
+  console.log(`  paid after the tester came back; hub channels ${JSON.stringify(await hubChannelStates(pubkey))}`);
+  await snap(t.page, "rp-paid");
+  await Promise.all([t.ctx.close(), b.ctx.close()]);
+}
+
 const [mode, arg] = process.argv.slice(2);
 if (mode === "tester") await tester(arg!);
 else if (mode === "failures") await failures(arg!);
@@ -813,6 +866,7 @@ else if (mode === "signin") await signInAgain();
 else if (mode === "operator-invite") await operatorInvite(arg!);
 else if (mode === "mainnet-rules") await mainnetRules(arg!);
 else if (mode === "mainnet-tester") await mainnetTester(arg!);
+else if (mode === "reload-payout") await reloadDuringPayout(arg!);
 else if (mode === "record") {
   // A step recorded in the page (Chrome's screen capture), uploaded, submitted, approved and paid.
   const b = await builderSetup(arg!);

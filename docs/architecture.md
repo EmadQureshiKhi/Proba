@@ -50,6 +50,10 @@ The tester starts step 1 while this runs in the background.
 2. The API checks the invoice: network, exact amount, exact description, payee equals the tester's registered node, SHA-256 hash algorithm, enough time left, and a payment hash never used before.
 3. On approval (by the builder, automatically, or by timeout) a payout row is created in the outbox.
 4. The outbox sends it from the hub over the direct channel and records the preimage as the receipt.
+5. It only starts a payment to a browser wallet that is there.
+   fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s, and the hub can still list a peer for a moment after its page has gone.
+   So the wallet says goodbye when its page closes or reloads, and reports presence every 30 s while it runs; a payout to a wallet that said goodbye, or has been quiet for 90 s, waits (`waiting_payee`) until its next presence.
+   The check runs again inside the transaction that claims the send.
 
 Measured: a single approval reaches the tester's node in about 0.5 s; a burst of 30 simultaneous approvals had a median of 1.4 s and p95 of 2.7 s.
 

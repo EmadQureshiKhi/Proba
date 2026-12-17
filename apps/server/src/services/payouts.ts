@@ -60,6 +60,8 @@ export interface PayoutServiceOptions {
   pollWindowMs?: number;
   /** fnn max_fee_amount: 0 keeps payouts on the direct hub-to-payee channel. */
   maxFeeShannons?: bigint;
+  /** A browser wallet whose last presence is older than this (real time) gets no new payment started. */
+  presenceFreshMs?: number;
   now?: () => Date;
 }
 
@@ -94,6 +96,8 @@ export class PayoutService {
       waitingPayeeRetryMs: opts.waitingPayeeRetryMs ?? 5 * 60_000,
       pollWindowMs: opts.pollWindowMs ?? 15_000,
       maxFeeShannons: opts.maxFeeShannons ?? 0n,
+      // The wallet reports presence every 30 s while it runs (Chrome may slow a hidden tab to once a minute).
+      presenceFreshMs: opts.presenceFreshMs ?? 90_000,
       now: opts.now ?? (() => new Date()),
     };
   }
@@ -361,6 +365,15 @@ export class PayoutService {
         this.publish(p, "payout.waiting", "waiting_payee");
         return;
       }
+      // fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s (PEER_CHANNEL_RESPONSE_TIMEOUT,
+      // counting while the peer is away), and the hub can list a peer for a moment after its page has gone. So never
+      // start a payment to a browser wallet that said goodbye since its last presence, or that has gone quiet.
+      const away = await this.payeeAway(this.db, p.payee_pubkey);
+      if (away) {
+        await this.update(p, { status: "waiting_payee", last_error: away, next_attempt_at: this.later(this.opts.waitingPayeeRetryMs) });
+        this.publish(p, "payout.waiting", "waiting_payee");
+        return;
+      }
       const canSend = (list: Awaited<ReturnType<HubFiber["listChannels"]>>) =>
         list.some((c) => normPubkey(c.peerPubkey) === p.payee_pubkey && c.stateName === "ChannelReady" && c.enabled && c.localBalance - c.offeredTlcBalance >= p.amount_shannons - p.deposit_shannons);
       // As with peers, re-check a "no capacity" answer against a fresh channel list (a channel may have just opened).
@@ -381,6 +394,9 @@ export class PayoutService {
         if (!current || current.payment_hash !== p.payment_hash || current.invoice !== p.invoice || current.status !== p.status) {
           return { abort: true as const };
         }
+        // Again at the last moment, so a goodbye that lands during the checks above still stops the send.
+        const away = await this.payeeAway(tx, p.payee_pubkey);
+        if (away) return { wait: { status: "waiting_payee" as PayoutStatus, reason: away, retryInMs: this.opts.waitingPayeeRetryMs } };
         if (this.guard && p.campaign_id) {
           const wait = await this.guard.beforeSend(p, tx);
           if (wait) return { wait };
@@ -435,6 +451,24 @@ export class PayoutService {
     } finally {
       this.inProgress.delete(p.id);
     }
+  }
+
+  /**
+   * Why a payment must not start to this payee now, or null. Only browser wallets report presence: custodial and
+   * server-run nodes (custody, the demo builder) never do and are always reachable. Presence is a real-time signal,
+   * stamped by the request that reports it, so it is compared with the wall clock, not the campaign clock.
+   */
+  private async payeeAway(db: Db | Tx, pubkey: string): Promise<string | null> {
+    const node = await db
+      .selectFrom("fiber_node")
+      .select(["custodial", "last_seen_online", "away_at"])
+      .where("pubkey", "=", pubkey)
+      .where("retired_at", "is", null)
+      .executeTakeFirst();
+    if (!node || node.custodial || node.last_seen_online === null) return null;
+    if (node.away_at !== null && node.away_at.getTime() >= node.last_seen_online.getTime()) return "payee's page went away";
+    if (Date.now() - node.last_seen_online.getTime() > this.opts.presenceFreshMs) return "payee's wallet is not open";
+    return null;
   }
 
   private async pollUntilTerminal(hash: string, state: PaymentState): Promise<PaymentState> {

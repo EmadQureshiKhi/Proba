@@ -61,6 +61,8 @@ export interface FiberNodeTable {
   network: Generated<string>;
   custodial: Generated<boolean>;
   last_seen_online: NullableTimestamp;
+  /** The wallet's page said goodbye (closed or reloaded); no payment starts to it until its next presence. */
+  away_at: NullableTimestamp;
   created_at: Generated<Date>;
   retired_at: NullableTimestamp;
   active_device: string | null;

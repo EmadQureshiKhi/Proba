@@ -267,12 +267,20 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     return { script };
   });
 
-  /** Presence heartbeat from the leader tab; wakes payouts that were waiting for this payee. */
+  /**
+   * Presence heartbeat from the leader tab; wakes payouts that were waiting for this payee. With `away`, the page is
+   * going (closed, reloaded): no payment starts to this wallet until its next heartbeat, because fnn force-closes a
+   * channel whose peer leaves a payment unacknowledged for 30 s.
+   */
   app.post("/api/me/presence", async (req) => {
     const account = await requireAccount(ctx, req);
     const node = await activeNode(ctx.db, account.id);
     if (!node) return { woke: 0 };
-    const body = z.object({ deviceId: DeviceId.optional() }).parse(req.body ?? {});
+    const body = z.object({ deviceId: DeviceId.optional(), away: z.boolean().optional() }).parse(req.body ?? {});
+    if (body.away) {
+      await ctx.db.updateTable("fiber_node").set({ away_at: new Date() }).where("id", "=", node.id).execute();
+      return { woke: 0 };
+    }
     if (!node.custodial) await holdDevice(node.id, body.deviceId);
     await ctx.db.updateTable("fiber_node").set({ last_seen_online: new Date() }).where("id", "=", node.id).execute();
     return { woke: await ctx.payouts.wakePayee(node.pubkey) };
