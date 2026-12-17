@@ -6,7 +6,7 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 257 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Server: 261 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 41 unit tests (including the channel-key backup, and a claim matched against a real testnet settlement), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -19,6 +19,14 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 - A tab closed with payouts queued: all five waited, then paid within 4 to 6 s of reopening.
 - A tab closed 40, 120 and 250 ms after the hub started a payout, offline for 25 s: one send each time, paid on reopen, no force-close.
 - A burst of 30 approvals at once: 1.4 s median and 2.7 s p95 from approval to paid, no HTTP 429.
+
+## A page that leaves as a payout starts (17 Dec)
+
+- Found while recording the demo video: a tester's page navigated away 2 s before the hub started a payout, the hub still listed the tester's node, and exactly 30 s later fnn force-closed the channel ("inactive for a time, shutting down it forcefully").
+- fnn v0.10.1 force-closes a channel whose peer leaves a payment unacknowledged for 30 s (`PEER_CHANNEL_RESPONSE_TIMEOUT`), counting while the peer is away.
+- Fix: the wallet says goodbye when its page hides or freezes and reports presence every 30 s; the outbox starts no payment to a browser wallet that said goodbye or has been quiet for 90 s, and checks again inside the transaction that claims the send.
+- Server tests cover a goodbye, a quiet wallet, a goodbye that lands during the pre-send checks, and server-run nodes that never report presence.
+- `journey-real.ts reload-payout` on production testnet after the fix: the builder approved as the tester's page navigated away, the goodbye reached the server 47 ms after approval, the payout waited while the tester was away for 75 s, the channel stayed ready, and the payout landed 0.8 s after the tester's presence returned.
 
 ## Journeys through the real screens
 

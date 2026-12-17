@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 257 server, 45 web" src="https://img.shields.io/badge/tests-257%20server%20%C2%B7%2045%20web-b33a08">
+  <img alt="Tests: 261 server, 45 web" src="https://img.shields.io/badge/tests-261%20server%20%C2%B7%2045%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -233,6 +233,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts custodial <app-node-pubkey>`: a tester on the custodial wallet earns a payout, then pays the app from that balance.
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
+- `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.
 - `npx tsx tests/e2e/journey-real.ts operator-invite <invite-url>`: an operator invite creates an operator account once and refuses a second use.
 - `npx tsx tests/e2e/journey-real.ts mainnet-rules <app-node-pubkey>`: mainnet rules on testnet (API with `PROBA_POLICY=mainnet`, web with `VITE_PROBA_RULES=mainnet`): the builder deposits and tops up into a second channel; a tester earns with no deposit, the first approval brings the deposit and the channel, the payout lands, and the tester cashes out.
   With `PROBA_FINISH=recover` the tester instead clears site data, signs in, recovers the channel from the encrypted key backup and waits for the claim and a new channel (about four hours, Fiber's delay); run it against a built app (`vite build` and `vite preview`) so edits never reload it.
