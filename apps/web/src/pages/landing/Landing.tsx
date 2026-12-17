@@ -656,13 +656,13 @@ function Money({ d }: { d: Landing }) {
 
 /* ---------- proof ---------- */
 
-/** Lines from a real run of `pnpm verify` on 16 December 2026; the full run prints every check. */
+/** Lines from a real run of `pnpm verify` on 17 December 2026; the full run prints every check. */
 const VERIFY_LINES: [string, string][] = [
   ["$", "pnpm verify"],
   ["h", "Typecheck"],
   ["ok", "shared, server and web"],
   ["h", "Tests"],
-  ["ok", "server tests (Postgres on 42010): 250 passed"],
+  ["ok", "server tests (Postgres on 42010): 257 passed"],
   ["ok", "web tests: 45 passed"],
   ["h", "Build"],
   ["ok", "web production build"],
@@ -759,7 +759,7 @@ function Proof({ d }: { d: Landing }) {
                 <span className="size-2.5 rounded-full bg-line-2" />
                 <span className="size-2.5 rounded-full bg-line-2" />
                 <span className="size-2.5 rounded-full bg-line-2" />
-                <span className="ml-3 font-mono text-[11px] tracking-[0.12em] text-faint uppercase">pnpm verify · excerpt, 16 Dec 2026</span>
+                <span className="ml-3 font-mono text-[11px] tracking-[0.12em] text-faint uppercase">pnpm verify · excerpt, 17 Dec 2026</span>
               </div>
               <Terminal />
             </div>

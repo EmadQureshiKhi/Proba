@@ -26,6 +26,7 @@ import { testerRoutes } from "./http/routes/tester.js";
 import { evidenceRoutes } from "./http/routes/evidence.js";
 import { reportRoutes } from "./http/routes/reports.js";
 import { statsRoutes } from "./http/routes/stats.js";
+import { mcpRoutes } from "./http/routes/mcp.js";
 import { opsRoutes } from "./http/routes/ops.js";
 import { reviewTimeoutsJob } from "./workers/review-timeouts.js";
 import { claimExpiryJob } from "./workers/claim-expiry.js";
@@ -94,7 +95,7 @@ const ctx: Ctx = {
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
-const app = await buildApp(ctx, [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
+const app = await buildApp(ctx, [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
 await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
 

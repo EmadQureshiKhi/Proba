@@ -51,7 +51,7 @@ const schema = z.object({
   PROBA_ATTEST_SECRET: z.string().min(16).optional(),
   /** CKB/USD rate source frozen into new campaigns. */
   PROBA_RATE_SOURCE: z.enum(["reference", "coingecko"]).optional(),
-  /** Origin allowed to upload evidence directly to this API host (cross-origin, token-authorised). */
+  /** Origins allowed to upload evidence directly to this API host (cross-origin, token-authorised), comma-separated. */
   PROBA_UPLOAD_ORIGIN: z.string().optional(),
   /** Public base URL of this API host for direct uploads (e.g. https://api.example.com); empty means same origin. */
   PROBA_UPLOAD_BASE_URL: z.string().optional(),

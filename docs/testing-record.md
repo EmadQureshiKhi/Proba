@@ -6,7 +6,7 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 250 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch and mainnet rules.
+- Server: 257 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 41 unit tests (including the channel-key backup, and a claim matched against a real testnet settlement), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -36,13 +36,13 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 - Recording deletion (server suite and screens): an operator deletes a tester's recording on request, and a tester deletes their own once the step is decided; the evidence hash stays on the public report.
 - Fresh clone: `pnpm install` then `pnpm dev` went from nothing to a running stack (faucet claim, four nodes, three channels, API and web) in 261 s.
 
-- 15 Dec, the release of that day on production testnet (`journey-real.ts builder` against https://proba-fiber.vercel.app, a campaign of its own): a new builder signed up, funded three holds from the browser wallet and published in 117 s; a new tester's wallet was ready in 119 s; the approval reached the tester's screen as a receipt 2.7 s later (407 CKB); the close paid the builder's 408 CKB refund to their browser wallet.
+- 15 Dec, the release of that day on production testnet (`journey-real.ts builder` against the live testnet site (then at https://proba-fiber.vercel.app, now https://testnet.proba.fyi), a campaign of its own): a new builder signed up, funded three holds from the browser wallet and published in 117 s; a new tester's wallet was ready in 119 s; the approval reached the tester's screen as a receipt 2.7 s later (407 CKB); the close paid the builder's 408 CKB refund to their browser wallet.
   Both browser wallets stored their encrypted channel-key backups on the production server.
 - 16 Dec, the redesigned front end:
   - local testnet (`journey-real.ts builder`): a new builder funded from the browser wallet, published, approved a recorded step, and the tester saw the receipt 1.4 s after approval; the close settled tranche 1, cancelled the rest and paid the refund.
   - local testnet (`journey-real.ts failures`): a payout approved while the tester's tab was closed landed 8.9 s after reopening; a rejection was appealed, the operator upheld it on the appeals screen, and the public report kept both.
-  - production testnet (`journey-real.ts signin` against https://proba-fiber.vercel.app): a new tester's wallet was ready 111 s after sign-up, and signing out and back in brought back the same wallet.
-  - production testnet (`journey-real.ts builder` against https://proba-fiber.vercel.app, a campaign of its own, 17 Dec 01:05 UTC): a new builder was live 119 s after opening the site, the tester saw the receipt 2.2 s after approval, and the close returned the unused budget as a paid refund.
+  - production testnet (`journey-real.ts signin` against the live testnet site (then at https://proba-fiber.vercel.app, now https://testnet.proba.fyi)): a new tester's wallet was ready 111 s after sign-up, and signing out and back in brought back the same wallet.
+  - production testnet (`journey-real.ts builder` against the live testnet site (then at https://proba-fiber.vercel.app, now https://testnet.proba.fyi), a campaign of its own, 17 Dec 01:05 UTC): a new builder was live 119 s after opening the site, the tester saw the receipt 2.2 s after approval, and the close returned the unused budget as a paid refund.
 - After the mainnet work (15 Dec), on testnet rules: the builder journey passed locally (wallet ready 122 s, recorded step paid, close with a paid refund), and the production tester journey passed, link to paid in 152 s.
 
 ## Fiber behaviour measured for the design
@@ -82,7 +82,7 @@ The mainnet rules (deposits paid from the tester's first earnings, builders brin
 
 ## Mainnet runs
 
-Real-money runs on Fiber mainnet, against https://proba-mainnet.vercel.app and the mainnet hub on the VM.
+Real-money runs on Fiber mainnet, against the live mainnet site (then at https://proba-mainnet.vercel.app, now https://proba.fyi) and the mainnet hub on the VM.
 
 - 15 Dec, setup: the treasury received 8,028.96 CKB; bootstrap funded the hub (2,550 CKB), the sample shop (310), Proba's demo builder (1,970) and three 262 CKB deposit cells, and opened the shop's 200 CKB and the demo builder's 1,900 CKB channels to the hub.
 - The demo campaign locked three 563 CKB holds from the demo builder's channel: three tester places, a $0.40 first run (322 CKB at the frozen $0.00124153 rate), a $0.10 payment step and one $0.20 bug report each.

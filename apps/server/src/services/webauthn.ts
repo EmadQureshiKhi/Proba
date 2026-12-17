@@ -20,10 +20,19 @@ import { badRequest, unauthorized } from "../http/errors.js";
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const RP_NAME = "Proba";
 
-export function rpConfig(env: Env): { rpID: string; origins: string[] } {
+/**
+ * The sites this API serves (PUBLIC_ORIGIN first, then PUBLIC_ORIGINS_EXTRA) and the passkey RP ID for a request.
+ * A passkey is bound to the site it was made on, so a new ceremony uses the RP ID of the site asking (its Origin,
+ * when it is one of ours), and verification accepts any of our sites: passkeys made on an earlier address keep
+ * working there after a new domain is added.
+ */
+export function rpConfig(env: Env, requestOrigin?: string): { rpID: string; origins: string[]; rpIDs: string[] } {
   const primary = new URL(env.PUBLIC_ORIGIN);
   const extra = env.PUBLIC_ORIGINS_EXTRA.split(",").map((s) => s.trim()).filter(Boolean);
-  return { rpID: primary.hostname, origins: [primary.origin, ...extra.map((o) => new URL(o).origin)] };
+  const origins = [...new Set([primary.origin, ...extra.map((o) => new URL(o).origin)])];
+  const rpIDs = [...new Set(origins.map((o) => new URL(o).hostname))];
+  const asking = requestOrigin && origins.includes(requestOrigin) ? new URL(requestOrigin).hostname : primary.hostname;
+  return { rpID: asking, origins, rpIDs };
 }
 
 function challengeFromClientData(clientDataJSON: string): string {
@@ -52,12 +61,17 @@ export function inviteHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export async function registrationOptions(db: Db, env: Env, input: { displayName: string; role: "builder" | "tester"; country?: string | undefined; invite?: string | undefined }) {
+export async function registrationOptions(
+  db: Db,
+  env: Env,
+  input: { displayName: string; role: "builder" | "tester"; country?: string | undefined; invite?: string | undefined },
+  requestOrigin?: string,
+) {
   if (input.invite) {
     const invite = await db.selectFrom("operator_invite").select(["used_at", "expires_at"]).where("token_sha256", "=", inviteHash(input.invite)).executeTakeFirst();
     if (!invite || invite.used_at || invite.expires_at.getTime() < Date.now()) throw badRequest("invite_invalid", "This operator invite was used or has expired. Ask for a new one.");
   }
-  const { rpID } = rpConfig(env);
+  const { rpID } = rpConfig(env, requestOrigin);
   const userID = randomBytes(16);
   const options = await generateRegistrationOptions({
     rpName: RP_NAME,
@@ -79,10 +93,10 @@ export async function registrationOptions(db: Db, env: Env, input: { displayName
 export async function verifyRegistration(db: Db, env: Env, response: RegistrationResponseJSON): Promise<Account> {
   const challenge = challengeFromClientData(response.response?.clientDataJSON ?? "");
   const pending = await takeChallenge(db, challenge, "register");
-  const { rpID, origins } = rpConfig(env);
+  const { rpIDs, origins } = rpConfig(env);
   let verified;
   try {
-    verified = await verifyRegistrationResponse({ response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpID, requireUserVerification: true });
+    verified = await verifyRegistrationResponse({ response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpIDs, requireUserVerification: true });
   } catch (err) {
     throw badRequest("passkey_rejected", `The passkey could not be verified: ${(err as Error).message}`);
   }
@@ -121,8 +135,8 @@ export async function verifyRegistration(db: Db, env: Env, response: Registratio
   });
 }
 
-export async function authenticationOptions(db: Db, env: Env) {
-  const { rpID } = rpConfig(env);
+export async function authenticationOptions(db: Db, env: Env, requestOrigin?: string) {
+  const { rpID } = rpConfig(env, requestOrigin);
   const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
   await db.deleteFrom("webauthn_challenge").where("expires_at", "<", new Date()).execute();
   await db.insertInto("webauthn_challenge").values({ challenge: options.challenge, purpose: "login", expires_at: new Date(Date.now() + CHALLENGE_TTL_MS) }).execute();
@@ -134,14 +148,14 @@ export async function verifyAuthentication(db: Db, env: Env, response: Authentic
   await takeChallenge(db, challenge, "login");
   const passkey = await db.selectFrom("passkey").selectAll().where("credential_id", "=", response.id).executeTakeFirst();
   if (!passkey) throw unauthorized();
-  const { rpID, origins } = rpConfig(env);
+  const { rpIDs, origins } = rpConfig(env);
   let verified;
   try {
     verified = await verifyAuthenticationResponse({
       response,
       expectedChallenge: challenge,
       expectedOrigin: origins,
-      expectedRPID: rpID,
+      expectedRPID: rpIDs,
       requireUserVerification: true,
       credential: { id: passkey.credential_id, publicKey: new Uint8Array(passkey.public_key), counter: Number(passkey.sign_count), transports: passkey.transports as never },
     });

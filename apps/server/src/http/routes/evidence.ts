@@ -47,10 +47,11 @@ function sizeLabel(bytes: number): string {
 export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModule {
   const maxBytes = opts.maxBytes ?? MAX_UPLOAD_BYTES;
   return (app: FastifyInstance, ctx: Ctx) => {
-    const uploadOrigin = ctx.env.PROBA_UPLOAD_ORIGIN;
-    const cors = (reply: { header: (k: string, v: string) => unknown }) => {
-      if (!uploadOrigin) return;
-      reply.header("access-control-allow-origin", uploadOrigin);
+    // The sites allowed to upload straight to this host: a comma-separated list, so a new domain and the old one both work.
+    const uploadOrigins = (ctx.env.PROBA_UPLOAD_ORIGIN ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const cors = (reply: { header: (k: string, v: string) => unknown }, origin: string | undefined) => {
+      if (!uploadOrigins.length) return;
+      reply.header("access-control-allow-origin", origin && uploadOrigins.includes(origin) ? origin : uploadOrigins[0]!);
       reply.header("access-control-allow-methods", "POST, OPTIONS");
       reply.header("access-control-allow-headers", "content-type, x-proba-duration-s, authorization");
       reply.header("access-control-max-age", "600");
@@ -66,8 +67,8 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
       return { url: `${base}/api/claims/${claim.id}/evidence`, token, expiresAt: expiresAt.toISOString() };
     });
 
-    app.options("/api/claims/:id/evidence", async (_req, reply) => {
-      cors(reply);
+    app.options("/api/claims/:id/evidence", async (req, reply) => {
+      cors(reply, req.headers.origin);
       return reply.status(204).send();
     });
 
@@ -92,7 +93,7 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
         "/api/claims/:id/evidence",
         {
           onRequest: async (req, reply) => {
-            cors(reply);
+            cors(reply, req.headers.origin);
             const mime = mimeOf(req);
             if (!ALLOWED.has(mime)) throw new ApiError(415, "unsupported_type", "Upload a WebM, MP4, MOV or MKV video.");
             // MediaRecorder sends types like `video/webm;codecs=vp9,opus`, which is not valid header syntax

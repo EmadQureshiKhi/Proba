@@ -14,9 +14,29 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="Proba for language models (llms.txt)" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Proba",
+        "description": "Pays real testers per verified step over Fiber Network (Nervos CKB), in seconds. Builders lock a test budget as Fiber hold invoices and pay only for steps that pass.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Web browser (desktop Chrome or Android Chrome)",
+        "isAccessibleForFree": true,
+        "codeRepository": "https://github.com/EmadQureshiKhi/Proba",
+        "sameAs": ["https://github.com/EmadQureshiKhi/Proba"]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>Proba: pay testers per verified step</h1>
+      <p>Proba pays real testers per verified step over Fiber Network (Nervos CKB), in seconds, and builders pay only for steps that pass.
+      Every wallet is a Fiber node running in the browser, so this app needs JavaScript.</p>
+      <p>For a plain-text summary read <a href="/llms.txt">/llms.txt</a>; the source is at <a href="https://github.com/EmadQureshiKhi/Proba">github.com/EmadQureshiKhi/Proba</a>.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

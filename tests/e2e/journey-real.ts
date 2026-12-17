@@ -310,7 +310,7 @@ async function mainnetRules(appPubkey: string) {
 }
 
 /**
- * A tester on the real mainnet site (PROBA_WEB_URL=https://proba-mainnet.vercel.app, PROBA_NETWORK=mainnet for the
+ * A tester on the real mainnet site (PROBA_WEB_URL=https://proba.fyi, PROBA_NETWORK=mainnet for the
  * on-chain checks): join the demo campaign with no CKB, submit the first run, and wait for the demo clock's automatic
  * approval to pay it: the deposit on chain from those earnings, the rest over Fiber. Then cash out to
  * PROBA_CASHOUT_TO (the mainnet treasury), so a headless profile never holds real CKB after the run.

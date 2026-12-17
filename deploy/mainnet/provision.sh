@@ -2,7 +2,7 @@
 # Add the mainnet stack beside a provisioned testnet stack on the same VM. Run as root from /opt/proba-mainnet,
 # a checkout of the same commit as /opt/proba.
 # Usage: deploy/mainnet/provision.sh APP_ORIGIN API_HOST HUB_HOST
-#   APP_ORIGIN  the mainnet frontend (its own Vercel project), e.g. https://proba-mainnet.vercel.app
+#   APP_ORIGIN  the mainnet frontend (its own Vercel project), e.g. https://proba.fyi
 #   API_HOST    e.g. api-mainnet.203.0.113.7.sslip.io (the frontend rewrites /api here)
 #   HUB_HOST    e.g. hub-mainnet.203.0.113.7.sslip.io (browser Fiber nodes dial the mainnet hub here)
 #

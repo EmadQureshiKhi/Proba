@@ -5,7 +5,7 @@ The nine criteria, and where to see the evidence for each.
 ## 1. Functional completeness
 
 - Both journeys work end to end on testnet through the real screens: [README, Try it](../README.md#try-it-about-4-minutes-desktop-chrome-or-android-chrome).
-- Proba is live on Fiber mainnet with real CKB: a new tester with no CKB earned, was paid and cashed out, with every on-chain step linked in the [README](../README.md#live-on-fiber-mainnet). Mainnet demo campaign: https://proba-mainnet.vercel.app/c/proba-sample-shop-first-gfphs
+- Proba is live on Fiber mainnet with real CKB: a new tester with no CKB earned, was paid and cashed out, with every on-chain step linked in the [README](../README.md#live-on-fiber-mainnet). Mainnet demo campaign: https://proba.fyi/c/proba-sample-shop-first-gfphs
 - Builders:
   - sign up with a passkey;
   - pick a template (Validation pack, Bug bash, Play 12-tester pass) and edit steps and prices;
@@ -21,7 +21,7 @@ The nine criteria, and where to see the evidence for each.
   - appeal rejections;
   - see receipts.
 - Public report per campaign, with every rejection and its reason, payment hashes and preimages, and CSV and JSON export.
-- A quick look at every screen, as a builder, a tester or the operator: the [demo with sample data](https://proba-demo-pi.vercel.app) runs the same app in the browser on sample data (labelled on every page); the live sites above hold only real activity.
+- A quick look at every screen, as a builder, a tester or the operator: the [demo with sample data](https://demo.proba.fyi) runs the same app in the browser on sample data (labelled on every page); the live sites above hold only real activity.
 
 ## 2. User flow and experience
 
@@ -55,7 +55,7 @@ The nine criteria, and where to see the evidence for each.
 - The hub fronts at most one tranche, counting only settlements the hub has confirmed.
   A builder who goes offline pauses payouts at one tranche of exposure.
 - Kill test on testnet: 3 x 20 payouts, a tab closed mid-run, every payout exactly once, verified against channel balances.
-- About 290 automated tests (250 server tests against a real PostgreSQL, 45 web tests), plus browser journeys on testnet for every template and flow: tester, builder with refund, failures and appeals, Bug bash with reproduction, Play pass with bonus, custodial wallet, in-page recording, signing back in and operator invites, at desktop and phone sizes.
+- About 300 automated tests (257 server tests against a real PostgreSQL, 45 web tests), plus browser journeys on testnet for every template and flow: tester, builder with refund, failures and appeals, Bug bash with reproduction, Play pass with bonus, custodial wallet, in-page recording, signing back in and operator invites, at desktop and phone sizes.
   An independent adversarial review of the money and auth core found 14 issues; every one is fixed with a regression test.
 
 ## 5. User friendliness

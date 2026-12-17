@@ -7,26 +7,26 @@
 </p>
 
 <p align="center">
-  <a href="https://proba-mainnet.vercel.app"><img alt="Fiber mainnet: live" src="https://img.shields.io/badge/Fiber%20mainnet-live-b33a08"></a>
-  <a href="https://proba-fiber.vercel.app"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
+  <a href="https://proba.fyi"><img alt="Fiber mainnet: live" src="https://img.shields.io/badge/Fiber%20mainnet-live-b33a08"></a>
+  <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 250 server, 45 web" src="https://img.shields.io/badge/tests-250%20server%20%C2%B7%2045%20web-b33a08">
+  <img alt="Tests: 257 server, 45 web" src="https://img.shields.io/badge/tests-257%20server%20%C2%B7%2045%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
 <p align="center">
-  <a href="https://proba-mainnet.vercel.app">Mainnet app</a> ·
-  <a href="https://proba-fiber.vercel.app">Testnet app</a> ·
-  <a href="https://proba-mainnet.vercel.app/c/proba-sample-shop-first-gfphs">Mainnet demo campaign</a> ·
-  <a href="https://proba-fiber.vercel.app/c/proba-sample-shop-first-w2sk2">Testnet judge campaign</a> ·
-  <a href="https://proba-demo-pi.vercel.app">Demo with sample data</a> ·
+  <a href="https://proba.fyi">Mainnet app</a> ·
+  <a href="https://testnet.proba.fyi">Testnet app</a> ·
+  <a href="https://proba.fyi/c/proba-sample-shop-first-gfphs">Mainnet demo campaign</a> ·
+  <a href="https://testnet.proba.fyi/c/proba-sample-shop-first-w2sk2">Testnet judge campaign</a> ·
+  <a href="https://demo.proba.fyi">Demo with sample data</a> ·
   <a href="docs/testing-record.md">Testing record</a>
 </p>
 
 Proba pays real testers per verified step, in seconds, in any country, and builders pay only for steps that pass.
 
-To look around every screen without signing up, the [demo](https://proba-demo-pi.vercel.app) runs the same app on sample data in your browser, with a bar to view it as a builder, a tester or Proba's operator; nothing in it is real or touches a wallet.
+To look around every screen without signing up, the [demo](https://demo.proba.fyi) runs the same app on sample data in your browser, with a bar to view it as a builder, a tester or Proba's operator; nothing in it is real or touches a wallet.
 
 It is a testing marketplace on [Fiber Network](https://www.fiber.world), the payment channel network of Nervos CKB.
 A builder locks a test budget as Fiber hold invoices that stay in the builder's own channel.
@@ -164,6 +164,22 @@ Details: [docs/security.md](docs/security.md).
 <p align="center"><img src="assets/readme/tree.png" alt="Annotated file tree with the browser wallet subtree in apps/web/src/wallet highlighted" width="960"></p>
 
 More detail: [how the money moves](docs/architecture.md), [security and safety of funds](docs/security.md), [the judges' guide](docs/judges-guide.md), [what runs live and what runs in demo mode](docs/how-it-runs.md).
+
+## For AI agents
+
+Proba is built to be read and checked by an agent as well as a person.
+- [`llms.txt`](llms.txt) is the whole project on one page, also served at https://proba.fyi/llms.txt and https://testnet.proba.fyi/llms.txt.
+- A read-only MCP server (Streamable HTTP) gives live data: https://proba.fyi/api/mcp for mainnet and https://testnet.proba.fyi/api/mcp for testnet.
+  Its tools return the overview, live counters, the hub, the step rules, any public campaign and its report, and check that a receipt's preimage hashes to its payment hash.
+  Its resources are this README and every file in `docs/`.
+
+```bash
+claude mcp add --transport http proba https://testnet.proba.fyi/api/mcp
+```
+
+- The same live data is plain JSON: `/api/stats`, `/api/hub`, `/api/c/<slug>` and `/api/campaigns/<slug>/report` (add `?format=csv`).
+- Each site has `robots.txt` (everything allowed) and `sitemap.xml`.
+- To check the code itself, run `pnpm verify` (below), or run every screen on sample data with no backend: `cd apps/web && VITE_PROBA_MOCK=1 PROBA_WEB_PORT=42050 PROBA_API_PORT=42059 npx vite`, then open http://localhost:42050/?mock-as=builder (or `tester`, `operator`).
 
 ## Run it locally
 

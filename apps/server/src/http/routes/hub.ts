@@ -8,7 +8,12 @@ export function hubRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get("/api/health", async () => ({ ok: true }));
 
   /** Where a browser node connects, and which network and CKB RPC it uses. */
-  app.get("/api/hub", async () => ({
+  app.get("/api/hub", async () => hubInfo(ctx));
+}
+
+/** The hub's public description: shared by GET /api/hub and the MCP endpoint. */
+export async function hubInfo(ctx: Ctx) {
+  return {
     pubkey: ctx.hubIdentity.pubkey,
     peerId: ctx.hubIdentity.peerId,
     wsAddr: ctx.hubIdentity.wsAddr,
@@ -31,7 +36,7 @@ export function hubRoutes(app: FastifyInstance, ctx: Ctx): void {
     custodial: ctx.env.PROBA_POLICY !== "mainnet",
     /** Today's CKB/USD rate, for amounts no campaign froze a rate for (wallet balances). */
     ckbUsdRate: (await currentCkbUsdRate()).rate,
-  }));
+  };
 }
 
 function hubFundsNewChannels(ctx: Ctx): boolean | null {

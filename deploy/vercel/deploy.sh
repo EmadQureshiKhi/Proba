@@ -6,6 +6,8 @@
 #   PROBA_OTHER_URL=...    the other network's frontend, for the network switcher (omit to hide the switcher)
 #   PROBA_DEMO_URL=...     testnet only: the demo site, linked from the landing
 #   PROBA_LIVE_URL=...     demo only: the live site, linked from the demo's bar
+#   PROBA_SITE_URL=...     this site's own address: writes robots.txt and sitemap.xml for it and copies llms.txt
+#   PROBA_SITEMAP_PATHS=.. extra paths for the sitemap, space-separated (public campaign and report pages)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NET="${PROBA_DEPLOY:-testnet}"
@@ -31,6 +33,17 @@ else
   cp "$ROOT/deploy/vercel/vercel.json" "$OUT/vercel.json"
 fi
 [ "$NET" = demo ] || cp "$ROOT/deploy/vercel/middleware.js" "$OUT/middleware.js"
+# For crawlers and AI agents: what the site is (llms.txt), what may be read (robots.txt) and its public pages.
+if [ -n "${PROBA_SITE_URL:-}" ]; then
+  cp "$ROOT/llms.txt" "$OUT/llms.txt"
+  printf 'User-agent: *\nAllow: /\n\nSitemap: %s/sitemap.xml\n' "$PROBA_SITE_URL" > "$OUT/robots.txt"
+  {
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    for p in / /how-it-runs /signup /signin /llms.txt ${PROBA_SITEMAP_PATHS:-}; do echo "  <url><loc>${PROBA_SITE_URL}${p}</loc></url>"; done
+    echo '</urlset>'
+  } > "$OUT/sitemap.xml"
+fi
 mkdir -p "$OUT/.vercel"
 [ -f "$PROJECT" ] && cp "$PROJECT" "$OUT/.vercel/project.json"
 cd "$OUT"
