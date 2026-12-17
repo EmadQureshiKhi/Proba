@@ -1,0 +1,97 @@
+# Testing record
+
+Proba was built against the real Fiber network from day one.
+Every number below comes from a run on CKB testnet with fnn v0.10.1 nodes and fiber-js 0.10.1 browser nodes, through the real screens unless it says otherwise.
+Runs happened between 13 and 17 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
+
+## Automated suites
+
+- Server: 250 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch and mainnet rules.
+- Web: 41 unit tests (including the channel-key backup, and a claim matched against a real testnet settlement), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
+- A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
+
+## The kill test (payments under stress)
+
+- Three fresh browser profiles went from campaign link to a ready receiving channel: 122 s alone, about 186 s for three at once.
+- 60 payouts of 1 CKB each on evidence-hash invoices issued by the browser nodes: every one paid exactly once.
+- Each channel's balance fell by exactly the sum paid.
+- A tab closed with payouts queued: all five waited, then paid within 4 to 6 s of reopening.
+- A tab closed 40, 120 and 250 ms after the hub started a payout, offline for 25 s: one send each time, paid on reopen, no force-close.
+- A burst of 30 approvals at once: 1.4 s median and 2.7 s p95 from approval to paid, no HTTP 429.
+
+## Journeys through the real screens
+
+- Tester: link to paid in 86 to 163 s on production, including passkey sign-up, the browser wallet's channel, a real app payment and the payout.
+- Phones on production with a passkey: Pixel 7 profile link to paid in 163 s, iPhone 14 profile in 144 s.
+- Builder: sign-up to a live campaign in 132 s, three holds funded from the builder's browser wallet, a recorded step reviewed and paid 0.2 s after approval, close settling one tranche and cancelling two.
+- Refund: a partly used tranche at close paid the tester 407 CKB and refunded the other 408 CKB to the builder's browser wallet 0.35 s after it was queued.
+- Failures: a payout approved with the tester's tab closed showed as queued and paid 8.2 s after reopening; a rejected step was appealed and decided by an operator on the appeals screen.
+- Bug bash: a bug filed with a recording, rejected, appealed, reproduced by a second tester, then both testers paid.
+- Play pass: three daily opens on the demo clock, each paid, then the completion bonus.
+- Custodial wallet: a stopped setup switched to the custodial wallet, which was paid and then paid the app.
+- In-page recording: 1 minute 5 seconds captured with Chrome's screen capture, uploaded, reviewed and paid.
+- Sign out and back in with the same passkey: the same wallet returned.
+- Operator invite: created an operator account once and refused a second use.
+- Recording deletion (server suite and screens): an operator deletes a tester's recording on request, and a tester deletes their own once the step is decided; the evidence hash stays on the public report.
+- Fresh clone: `pnpm install` then `pnpm dev` went from nothing to a running stack (faucet claim, four nodes, three channels, API and web) in 261 s.
+
+- 15 Dec, the release of that day on production testnet (`journey-real.ts builder` against https://proba-fiber.vercel.app, a campaign of its own): a new builder signed up, funded three holds from the browser wallet and published in 117 s; a new tester's wallet was ready in 119 s; the approval reached the tester's screen as a receipt 2.7 s later (407 CKB); the close paid the builder's 408 CKB refund to their browser wallet.
+  Both browser wallets stored their encrypted channel-key backups on the production server.
+- 16 Dec, the redesigned front end:
+  - local testnet (`journey-real.ts builder`): a new builder funded from the browser wallet, published, approved a recorded step, and the tester saw the receipt 1.4 s after approval; the close settled tranche 1, cancelled the rest and paid the refund.
+  - local testnet (`journey-real.ts failures`): a payout approved while the tester's tab was closed landed 8.9 s after reopening; a rejection was appealed, the operator upheld it on the appeals screen, and the public report kept both.
+  - production testnet (`journey-real.ts signin` against https://proba-fiber.vercel.app): a new tester's wallet was ready 111 s after sign-up, and signing out and back in brought back the same wallet.
+  - production testnet (`journey-real.ts builder` against https://proba-fiber.vercel.app, a campaign of its own, 17 Dec 01:05 UTC): a new builder was live 119 s after opening the site, the tester saw the receipt 2.2 s after approval, and the close returned the unused budget as a paid refund.
+- After the mainnet work (15 Dec), on testnet rules: the builder journey passed locally (wallet ready 122 s, recorded step paid, close with a paid refund), and the production tester journey passed, link to paid in 152 s.
+
+## Fiber behaviour measured for the design
+
+- A browser node pays a merchant through the hub with trampoline routing: success in 686 ms.
+- Hold invoices: the pinned hold window matched the formula to the second; settle works with the payer offline and after the invoice expiry; cancel restores the payer's balance exactly.
+- Repeating a send on a paid payment hash is refused by fnn, a second guard behind Proba's outbox.
+- Channel reserves: each side keeps 100 CKB; a channel needs at least 100 CKB from each side.
+- A tester channel of 200 CKB against a 1,000 CKB hub side was ready in 25 s.
+- Cash-out by closing the channel to an outside address: the whole side arrived 26 s later.
+
+## Mainnet rules rehearsed on testnet
+
+The mainnet rules (deposits paid from the tester's first earnings, builders bringing their own CKB, cash-out, one device per wallet, recovery after cleared site data) run on the testnet stack with `PROBA_POLICY=mainnet`, so the code paths are the ones mainnet uses.
+
+- 15 Dec: the first rehearsal found that a builder's deposit was sized for one channel, not for the campaign; the funding page now asks for what the campaign locks, and more CKB opens a further channel.
+- 15 Dec: the next found that fnn's channel balance still counts a locked hold; balances on screen and the hub's payout check now subtract TLCs in flight.
+- 15 Dec, full pass (`journey-real.ts mainnet-rules`): the builder's funding page asked for 2,611 CKB for a 3 x 815 CKB budget; with 1,100 CKB sent, the first channel was ready 123 s after opening the site and locked one tranche; the page then asked for exactly 1,735 CKB more, the second channel was ready 99 s later, and the other two tranches locked.
+- The tester joined and submitted 8 s after opening the link, with no deposit and no channel; approval to paid took 150 s, including the 262 CKB deposit, the 200 CKB channel and the payout.
+- Cash-out: 281 CKB (the channel's 200 plus the payout) arrived at an outside address 26 s after the tester confirmed.
+- Cleared site data (`PROBA_FINISH=recover`): after the payout, the tester's site data was cleared; signing in with the same passkey brought back the same wallet address; the wallet found the hub's channel it had no data for and asked first; on confirmation the hub force-closed it.
+  Four hours later (one CKB epoch) the hub's watchtower settled: the hub's 919 CKB went back to the hub, and the tester's 281 CKB moved to a new cell under Fiber's commitment lock, claimable only with the channel's own key.
+  Fiber v0.10.1 derives a channel's keys from a random seed kept in the node's store, not from the node key, so a wallet restored from the passkey cannot sign for it: that 281 testnet CKB stays locked.
+  This led to the channel-key backup: at channel open the browser encrypts the channel's keys with a key derived from its passkey and Proba keeps the ciphertext; after a force-close the browser claims its side back with the restored key.
+  The claim code was checked against this very settlement: the successor settlement script it builds hashes exactly to the live cell's lock args.
+- 15 Dec, channel-key backup on a real channel (`journey-real.ts mainnet-rules`, `PROBA_FINISH=recover`): after an earned-deposit payout, the browser found the channel's four keys in fiber-js's IndexedDB store by their derivation chain, encrypted them, and Proba stored the ciphertext.
+- 15 Dec, full recovery from the backup (`journey-real.ts mainnet-rules`, `PROBA_FINISH=recover`, against a built app): after an earned payout the tester's site data was cleared and the same passkey brought back the same wallet, which offered to recover the channel.
+  On confirmation the hub force-closed the 1,200 CKB channel at 07:39 UTC ([0xb07bb7be…9bff](https://testnet.explorer.nervos.org/transaction/0xb07bb7be5050a18b44c138d5bfc67eb819d344863b19fccf62ac0fd349989bff)).
+  One epoch later, at 11:33 UTC, the hub's watchtower took back its own side ([0x283a37b3…3f18](https://testnet.explorer.nervos.org/transaction/0x283a37b38efcfa25eca23171ac5e5d9c4c89010bb10d92e1e337b1b6f93a3f18)) and left the tester's 264 CKB under Fiber's commitment lock.
+  52 s later the browser decrypted its backup and claimed 263.999 CKB to its own address ([0xf8a48f8c…61df](https://testnet.explorer.nervos.org/transaction/0xf8a48f8c2b01f8ee884815018bafeacc455bfa2d94ad0e6c15d6f1e22cee61df)), 239 min after the close.
+  The wallet then opened a new 200 CKB channel from that balance by itself; nothing was lost but the 0.001 CKB claim fee.
+- 15 Dec, deposits paid from earnings (after the redesign that stopped the deposit being a gift): the tester submitted with no money and no channel; the builder approved a 326 CKB step; the first 262 CKB went on chain as the wallet's deposit, the channel opened, and the other 64 CKB arrived over Fiber, 121 s after approval in all; the receipt says which part went which way.
+- 15 Dec, before the channel-key backup existed, a builder with three tranches locked cleared site data: the same passkey brought the wallet back, but the force-close of both channels left the builder's side without its channel keys.
+  A builder whose channel holds campaign budget is now refused a new channel and sent back to the browser that funded it; nothing is closed.
+- The same runs found that a cleared browser also loses its device id; the wallet now takes over by itself once the old session has been quiet for 90 s.
+- A deposit was one per account, so after a cash-out a mainnet tester would have had to bring their own CKB for the next channel; a closed channel's deposit now counts as spent, and the next one is again paid from new earnings (server test).
+
+## Mainnet runs
+
+Real-money runs on Fiber mainnet, against https://proba-mainnet.vercel.app and the mainnet hub on the VM.
+
+- 15 Dec, setup: the treasury received 8,028.96 CKB; bootstrap funded the hub (2,550 CKB), the sample shop (310), Proba's demo builder (1,970) and three 262 CKB deposit cells, and opened the shop's 200 CKB and the demo builder's 1,900 CKB channels to the hub.
+- The demo campaign locked three 563 CKB holds from the demo builder's channel: three tester places, a $0.40 first run (322 CKB at the frozen $0.00124153 rate), a $0.10 payment step and one $0.20 bug report each.
+- The first tester run found that a browser wallet issued its payout invoice in testnet currency, which mainnet refuses; invoices now use the build's network currency.
+- 15 Dec, tester run (`journey-real.ts mainnet-tester`): a new tester joined with no CKB and no channel and submitted the first run 20 s after opening the link; 296 s after submitting, the demo clock's automatic approval had paid it: 262 CKB on chain as the wallet's deposit, the channel opened, and the other 60 CKB arrived over Fiber.
+- The tester then cashed out: 260 CKB (the 200 CKB channel's balance and reserve, plus the 60 CKB payout) reached the mainnet treasury 69 s after confirming; the 62 CKB leftover cell stays at the wallet's address for its next channel.
+- On-chain record of that run: the earned deposit [0xc92b3cdc…3a8b](https://explorer.nervos.org/transaction/0xc92b3cdc14c3e86b4abd1e673634dda3f459a6a748c9ce9624e70ada53463a8b), the tester's channel [0x967df804…ddee](https://explorer.nervos.org/transaction/0x967df80465c6bf2a276a8a44cce88c017a4fba52dd6f2589c5aaa67a4e8eddee), the cash-out [0x7e545af1…477b](https://explorer.nervos.org/transaction/0x7e545af159358c6af2d7e6a536a8c97a090e6379994338763e32cf97c835477b); the demo builder's channel [0x10180998…d263](https://explorer.nervos.org/transaction/0x10180998d431ad8e5defb96df5f8131ba0f6630e5e4be76e42d91a837021d263) and the shop's [0xad12d69c…7c4f](https://explorer.nervos.org/transaction/0xad12d69c35fbb62f79403cc38ac0e309cee9232f14a0bc15d4b08972fdf67c4f).
+- 15 Dec, the release of that day on mainnet (`journey-real.ts mainnet-tester` on the fresh demo campaign): a new tester with no CKB and no channel submitted 21 s after opening the link; 177 s after submitting they were paid 307 CKB, 262 of it on chain as the wallet's deposit [0xf66b205a…8b0e](https://explorer.nervos.org/transaction/0xf66b205a0cf7e760313d0840feb76477a9f82ef7457f68fce78236a3a94e8b0e) and the rest over Fiber, and the wallet stored its encrypted channel-key backup on the mainnet server.
+- 15 Dec, fresh demo campaign (`seed-demo --fresh`): the first demo campaign closed with tranche 1 settled for the paid step and tranches 2 and 3 cancelled; its 241 CKB of unused budget was refunded to the demo builder over Fiber.
+  That close found that nothing issued refund invoices for Proba's server-side demo builder; the demo funder now does, from that node.
+  The new campaign locked three 383 CKB holds for three places: a $0.40 first run that covers the deposit by itself, and the payment step.
+- The run also found two display issues, both fixed: the receipt showed dollars at the reference rate instead of the campaign's frozen rate ($0.39 for a $0.40 step), and the wallet said "No channel yet" after a cash-out instead of what was sent and where.
