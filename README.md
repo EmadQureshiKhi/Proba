@@ -235,13 +235,17 @@ README figures: `tools/.venv/bin/python -m tools.make_readme_art` redraws them f
 - A hosted LSP once Fiber v0.11 is stable, so payouts reach testers while their browser is closed.
 - Stronger sybil checks for free testnet top-ups, on top of one per account, a per-network daily limit and an hourly cap.
 
-## Licences
+## Licence
 
 Proba's own code is new for this hackathon.
-It depends on open-source packages under their own licences, among them:
+Proba's own code, text and images are under the [Proba Source-Available License](LICENSE).
+The code is public to read, and you may run it to review or evaluate Proba, including judging it in a hackathon; any other use, copying or redistribution needs the copyright holder's written permission.
+
+It depends on open-source packages, fonts and tools under their own licences, among them:
 - `@nervosnetwork/fiber-js` (MIT), `@fiber-pay/sdk` (MIT, types and helpers only), `@ckb-ccc/core` (MIT);
-- `@simplewebauthn/server` and `@simplewebauthn/browser` (MIT);
-- Fastify, Kysely, React, Vite and zod (MIT);
-- `pg` (MIT) and `@noble/hashes` (MIT).
+- `@simplewebauthn/server` (MIT);
+- Fastify, Kysely, React, Vite, Tailwind CSS and zod (MIT);
+- `pg` (MIT) and `@noble/hashes` (MIT);
+- the Geist, Geist Mono and Geist Pixel fonts (SIL Open Font License 1.1).
 
 The fnn binary is downloaded from the official Fiber releases (MIT).

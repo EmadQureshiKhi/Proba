@@ -1,0 +1,38 @@
+Proba Source-Available License
+
+Copyright (c) 2026 Emad Qureshi. All rights reserved.
+
+This repository ("the Software") is published so that people can read it and check how Proba works. Publishing it
+does not make it open source, and it does not grant any licence beyond the limited permission below.
+
+1. Permitted without asking
+
+   You may view and read the source code, and run it on your own machine only to review or evaluate Proba, including
+   judging it in a hackathon or competition it was submitted to. Forking it on GitHub to read it there is fine, as
+   GitHub's terms of service allow.
+
+2. Not permitted without the copyright holder's prior written permission
+
+   You may not use the Software, or any part of it, for any other purpose. In particular, you may not:
+   - copy, modify, adapt, translate or create derivative works of it;
+   - use it, or any part of it, in another product, service, project or codebase, commercial or not;
+   - deploy it or offer it as a service to others;
+   - distribute, publish, sublicense, sell or rent it, in source or compiled form;
+   - remove or change this notice or any copyright notice.
+
+3. Asking for permission
+
+   To ask for permission, contact the copyright holder through https://github.com/EmadQureshiKhi. Permission is only
+   valid if it is given in writing and names what it covers.
+
+4. Third-party components
+
+   The Software depends on third-party packages, fonts and tools that keep their own licences, listed in the README.
+   This licence covers only Proba's own code, text and images.
+
+5. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+   HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+   ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
