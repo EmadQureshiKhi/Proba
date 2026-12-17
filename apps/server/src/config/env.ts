@@ -45,6 +45,8 @@ const schema = z.object({
   PROBA_DEMO_CLOCK_SPEED: z.coerce.number().int().min(1).default(3600),
   /** Testnet top-ups handed out per hour across all addresses (the per-address count trusts forwarded-for). */
   PROBA_SPONSOR_PER_HOUR: z.coerce.number().int().min(1).default(20),
+  /** Testnet top-ups per address per day, for both roles; unset keeps 2 for builders and 5 for testers. */
+  PROBA_SPONSOR_PER_IP_DAY: z.coerce.number().int().min(1).optional(),
   /** The hub's side of each auto-accepted channel; must match the hub's fnn config. Default 6,000 testnet, 500 mainnet. */
   PROBA_HUB_AUTO_ACCEPT_CKB: z.coerce.number().int().min(0).optional(),
   /** HMAC secret for simulated Play Integrity attestations; generated per process when absent. */

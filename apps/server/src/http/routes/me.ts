@@ -57,7 +57,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
       throw conflict("hub_out_of_funds", "Proba's hub cannot open new payment channels right now. Use the custodial wallet below, or try again later.");
     }
     const res = await sponsorNode(ctx.db, pool, account.id, req.ip, {
-      perIpPerDay: ctx.env.PROBA_LAB ? 1000 : account.role === "builder" ? 2 : 5,
+      perIpPerDay: ctx.env.PROBA_LAB ? 1000 : (ctx.env.PROBA_SPONSOR_PER_IP_DAY ?? (account.role === "builder" ? 2 : 5)),
       perHour: ctx.env.PROBA_LAB ? 1000 : ctx.env.PROBA_SPONSOR_PER_HOUR,
       fromEarnings: mainnetRules,
       onDepositPaid: (p) => ctx.payouts.paidByDeposit(p),
