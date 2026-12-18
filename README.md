@@ -19,8 +19,8 @@
   <a href="https://youtu.be/u2zxTSj4gsg">Demo video</a> ·
   <a href="https://proba.fyi">Mainnet app</a> ·
   <a href="https://testnet.proba.fyi">Testnet app</a> ·
-  <a href="https://proba.fyi/c/proba-sample-shop-first-gfphs">Mainnet demo campaign</a> ·
-  <a href="https://testnet.proba.fyi/c/proba-sample-shop-first-w2sk2">Testnet judge campaign</a> ·
+  <a href="https://proba.fyi/c/proba-sample-shop-first-d4pca">Mainnet demo campaign</a> ·
+  <a href="https://testnet.proba.fyi/c/proba-sample-shop-first-4h4fk">Testnet judge campaign</a> ·
   <a href="https://demo.proba.fyi">Demo with sample data</a> ·
   <a href="docs/testing-record.md">Testing record</a> ·
   <a href="https://x.com/TryProba">Proba on X</a>

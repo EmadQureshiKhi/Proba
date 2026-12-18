@@ -34,6 +34,6 @@ Everything else below is real and runs on Fiber testnet; it is labelled so nobod
   It is live at https://proba.fyi, and the network switch in the footer moves between the two.
   Its rules move real CKB carefully: a tester's 262 CKB channel deposit is paid on chain from their own first approved earnings, so Proba gives nothing away, builders deposit their own CKB, there is no custodial wallet, cash-out closes the channel to any CKB address, and the wallet comes from the passkey alone, so clearing site data brings it back.
   Each channel's keys are backed up encrypted with a key only the passkey derives, so the channel's balance comes back too.
-  The pilot runs a 3-tester demo campaign funded by Proba's demo builder (https://proba.fyi/c/proba-sample-shop-first-gfphs) and grows with demand.
+  The pilot runs a 2-tester demo campaign funded by Proba's demo builder (https://proba.fyi/c/proba-sample-shop-first-d4pca) and grows with demand.
 - **Real-value pilots.** A pilot builder funds a round in mainnet CKB, and testers are paid per verified step in mainnet CKB.
 - **Local-money cash-out.** Cash-out to local money (mobile money, bank) is on the roadmap, with stablecoin payouts once a stablecoin is live on Fiber mainnet.

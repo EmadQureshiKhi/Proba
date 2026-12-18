@@ -7,7 +7,7 @@ The 8-minute [demo video](https://youtu.be/u2zxTSj4gsg) shows all of it end to e
 ## 1. Functional completeness
 
 - Both journeys work end to end on testnet through the real screens: [README, Try it](../README.md#try-it-about-4-minutes-desktop-chrome-or-android-chrome).
-- Proba is live on Fiber mainnet with real CKB: a new tester with no CKB earned, was paid and cashed out, with every on-chain step linked in the [README](../README.md#live-on-fiber-mainnet). Mainnet demo campaign: https://proba.fyi/c/proba-sample-shop-first-gfphs
+- Proba is live on Fiber mainnet with real CKB: a new tester with no CKB earned, was paid and cashed out, with every on-chain step linked in the [README](../README.md#live-on-fiber-mainnet). Mainnet demo campaign: https://proba.fyi/c/proba-sample-shop-first-d4pca
 - Builders:
   - sign up with a passkey;
   - pick a template (Validation pack, Bug bash, Play 12-tester pass) and edit steps and prices;
