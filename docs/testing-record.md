@@ -103,3 +103,5 @@ Real-money runs on Fiber mainnet, against the live mainnet site (then at https:/
   That close found that nothing issued refund invoices for Proba's server-side demo builder; the demo funder now does, from that node.
   The new campaign locked three 383 CKB holds for three places: a $0.40 first run that covers the deposit by itself, and the payment step.
 - The run also found two display issues, both fixed: the receipt showed dollars at the reference rate instead of the campaign's frozen rate ($0.39 for a $0.40 step), and the wallet said "No channel yet" after a cash-out instead of what was sent and where.
+- 17 Dec, the run filmed for the demo video (https://youtu.be/u2zxTSj4gsg): a new tester with no CKB joined the demo campaign on https://proba.fyi, uploaded the first run and was paid 5 minutes after submitting by the demo clock's automatic approval, 262 CKB of it on chain as the wallet's deposit and the rest over Fiber.
+  They then cashed out 245 CKB to the mainnet treasury: [0x088eb2c9…5281](https://explorer.nervos.org/transaction/0x088eb2c9604e2d1ffe4ddcaa9a762bc9507ecb598e6e65ef0349cccd6b715281).
