@@ -2,6 +2,8 @@
 
 The nine criteria, and where to see the evidence for each.
 
+The 8-minute [demo video](https://youtu.be/u2zxTSj4gsg) shows all of it end to end, including a live mainnet payout and cash-out with their transactions on the CKB Explorer.
+
 ## 1. Functional completeness
 
 - Both journeys work end to end on testnet through the real screens: [README, Try it](../README.md#try-it-about-4-minutes-desktop-chrome-or-android-chrome).

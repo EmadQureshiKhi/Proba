@@ -5,8 +5,8 @@ import footer3200 from "../../assets/landing/footer-3200.webp";
 import footer1600 from "../../assets/landing/footer-1600.webp";
 
 /** Proba's public accounts. Each button shows only once its address is set. */
-const GITHUB_URL = "";
-const X_URL = "";
+const GITHUB_URL = "https://github.com/EmadQureshiKhi/Proba";
+const X_URL = "https://x.com/TryProba";
 
 type Item = [string, string, boolean?];
 

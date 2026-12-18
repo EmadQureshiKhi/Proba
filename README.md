@@ -16,12 +16,14 @@
 </p>
 
 <p align="center">
+  <a href="https://youtu.be/u2zxTSj4gsg">Demo video</a> ·
   <a href="https://proba.fyi">Mainnet app</a> ·
   <a href="https://testnet.proba.fyi">Testnet app</a> ·
   <a href="https://proba.fyi/c/proba-sample-shop-first-gfphs">Mainnet demo campaign</a> ·
   <a href="https://testnet.proba.fyi/c/proba-sample-shop-first-w2sk2">Testnet judge campaign</a> ·
   <a href="https://demo.proba.fyi">Demo with sample data</a> ·
-  <a href="docs/testing-record.md">Testing record</a>
+  <a href="docs/testing-record.md">Testing record</a> ·
+  <a href="https://x.com/TryProba">Proba on X</a>
 </p>
 
 Proba pays real testers per verified step, in seconds, in any country, and builders pay only for steps that pass.

@@ -13,6 +13,8 @@ Every wallet is a Fiber node (fiber-js 0.10.1) running in the owner's browser, w
 - [Proba on Fiber testnet](https://testnet.proba.fyi): free test CKB; the judges' campaign is at https://testnet.proba.fyi/c/proba-sample-shop-first-w2sk2
 - [Demo with sample data](https://demo.proba.fyi): every screen as a builder, a tester or the operator, on sample data in the browser; nothing in it is real
 - [Source code](https://github.com/EmadQureshiKhi/Proba): TypeScript monorepo (Fastify API, React web app, shared domain package)
+- [Demo video](https://youtu.be/u2zxTSj4gsg): the whole product end to end in 8 minutes, with a live mainnet payout and cash-out
+- [Proba on X](https://x.com/TryProba)
 
 ## For agents: live, read-only access
 
