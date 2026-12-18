@@ -22,9 +22,6 @@ const args = process.argv.slice(2);
 const testers = Number(args.find((a) => /^\d+$/.test(a)) ?? (env.PROBA_NETWORK === "mainnet" ? "3" : "20"));
 // --fresh: close the live demo campaign first (its unused budget returns to the demo builder), then open a new one.
 const fresh = args.includes("--fresh");
-// Mainnet: real CKB, so the first step pays enough (about 267 CKB at $0.0015) to cover the tester's 262 CKB wallet
-// deposit by itself; the deposit is paid from those earnings and the channel opens.
-const firstRunUsd = env.PROBA_NETWORK === "mainnet" ? 0.4 : 0.1;
 const builderRpc = new FiberRpc(`http://127.0.0.1:${PORTS.builderRpc}`);
 const merchantInfo = await new FiberRpc(`http://127.0.0.1:${PORTS.merchantRpc}`).call<{ pubkey: string }>("node_info");
 const builderInfo = await builderRpc.call<{ pubkey: string; default_funding_lock_script: never }>("node_info");
@@ -86,6 +83,13 @@ if (existing) {
   console.log(`demo campaign already live: /c/${existing.slug}`);
   process.exit(0);
 }
+// Mainnet: real CKB, so the first step pays just enough to cover the tester's 262 CKB wallet deposit by itself (the
+// deposit is paid from those earnings and the channel opens), priced at today's rate, which the campaign then freezes.
+const { ckbUsdRate } = await call<{ ckbUsdRate: number }>("GET", "/api/hub");
+const DEPOSIT_COVER_CKB = 270;
+const firstRunUsd = env.PROBA_NETWORK === "mainnet" ? Math.ceil(DEPOSIT_COVER_CKB * ckbUsdRate * 100) / 100 : 0.1;
+const paymentUsd = env.PROBA_NETWORK === "mainnet" ? 0.05 : 0.1;
+console.log(`steps: first run $${firstRunUsd}, payment $${paymentUsd} at $${ckbUsdRate} per CKB`);
 const created = await call<{ id: string; slug: string }>("POST", "/api/campaigns", {
   template: "validation_pack",
   title: "Proba sample shop: first run and checkout",
@@ -95,7 +99,7 @@ const created = await call<{ id: string; slug: string }>("POST", "/api/campaigns
   demoClock: true,
   steps: [
     { kind: "first_run", title: "First run", instructions: "Start the recording on your session code, open the sample shop, and add any item to the cart. Keep the URL bar visible.", priceUsd: firstRunUsd, maxPerTester: 1 },
-    { kind: "make_payment", title: "Make a payment", instructions: "Pay the sample shop's 10 CKB test invoice from your Proba wallet. The payment proof verifies this step by itself.", priceUsd: 0.1, maxPerTester: 1 },
+    { kind: "make_payment", title: "Make a payment", instructions: "Pay the sample shop's 10 CKB test invoice from your Proba wallet. The payment proof verifies this step by itself.", priceUsd: paymentUsd, maxPerTester: 1 },
     // Mainnet: real CKB in one demo channel, so the demo keeps to the two steps that show the whole path.
     ...(env.PROBA_NETWORK === "mainnet"
       ? []
@@ -109,7 +113,10 @@ console.log(`created demo campaign ${created.id} (/c/${created.slug})`);
 const row = await db.selectFrom("campaign").select("tranche_shannons").where("id", "=", created.id).executeTakeFirstOrThrow();
 const budget = { total: (BigInt(row.tranche_shannons) * 3n).toString() };
 const channels = await builderRpc.call<{ channels: Array<{ state: { state_name: string }; local_balance: string; offered_tlc_balance: string }> }>("list_channels", [{}]);
-const spendable = channels.channels.filter((c) => c.state.state_name === "ChannelReady").reduce((m, c) => (BigInt(c.local_balance) - BigInt(c.offered_tlc_balance) > m ? BigInt(c.local_balance) - BigInt(c.offered_tlc_balance) : m), 0n);
+// Each side of a channel keeps a 100 CKB reserve it can never spend.
+const RESERVE = 100n * 100_000_000n;
+const free = (c: { local_balance: string; offered_tlc_balance: string }) => BigInt(c.local_balance) - BigInt(c.offered_tlc_balance) - RESERVE;
+const spendable = channels.channels.filter((c) => c.state.state_name === "ChannelReady").reduce((m, c) => (free(c) > m ? free(c) : m), 0n);
 if (budget?.total && BigInt(budget.total) > spendable) {
   await call("POST", `/api/campaigns/${created.id}/close`);
   console.error(`the demo budget (${BigInt(budget.total) / 100_000_000n} CKB) does not fit in the demo builder's channel (${spendable / 100_000_000n} CKB spendable): lower the testers or prices, or open a bigger channel. Campaign closed.`);
