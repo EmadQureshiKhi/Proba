@@ -663,7 +663,7 @@ const VERIFY_LINES: [string, string][] = [
   ["ok", "shared, server and web"],
   ["h", "Tests"],
   ["ok", "server tests (Postgres on 42010): 261 passed"],
-  ["ok", "web tests: 45 passed"],
+  ["ok", "web tests: 51 passed"],
   ["h", "Build"],
   ["ok", "web production build"],
   ["ok", "mock layer absent from production bundle"],
