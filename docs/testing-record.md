@@ -6,7 +6,7 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 271 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Server: 272 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 51 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and passkey requests a browser refuses at once), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -34,7 +34,7 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 - Reproduced in a server test (once holds existed, edits were refused) and through the real screens on local testnet: 20 testers at $5 a step, 5 hold invoices, the wallet's payment failed.
 - Fix: before publishing, the builder can change the budget (every hold is cancelled, paid or not, and the campaign is a draft again with everything kept) or delete the campaign; the campaign list has a menu per campaign; a live campaign's wording can be corrected (the ledger keeps the old text), its prices, steps and places cannot.
 - If the hub does not answer a cancel, nothing changes and the builder is asked to try again; holds that never locked money no longer count as returned.
-- `journey-real.ts budget-change` on local testnet: the failure, change tranches, back to steps, lower the budget, fund 2 tranches, publish, reword from the list, delete an unpublished campaign, close; every hold ended cancelled.
+- `journey-real.ts budget-change` on local testnet: the first of 5 tranches locked and the rest did not fit the wallet; change tranches (the locked hold cancelled), back to the steps, lower the budget, both new tranches locked 14 s after funding again with no failed attempt, publish, reword from the list, delete an unpublished campaign, close; every hold ended cancelled.
 
 ## Journeys through the real screens
 

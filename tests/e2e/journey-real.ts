@@ -452,9 +452,10 @@ async function budgetChange(appPubkey: string) {
   await page.getByLabel("App address").fill(`${BASE}/sample-shop.html`);
   const appNode = page.getByLabel("App's Fiber node public key");
   if (await appNode.isVisible().catch(() => false)) await appNode.fill(appPubkey);
-  // About $100 for 20 testers: far more than a builder wallet's channel holds.
-  await page.getByLabel("How many testers").fill("20");
-  await page.getByLabel("Pay per approved step").first().fill("5");
+  // 8 testers at $2.30 is about 15,000 CKB in 5 tranches of about 3,000: the builder channel (about 4,700 CKB
+  // spendable) locks the first and cannot fit the second, the mixed case a builder actually meets.
+  await page.getByLabel("How many testers").fill("8");
+  await page.getByLabel("Pay per approved step").first().fill("0.30");
   const demo = page.getByRole("switch");
   if (!(await demo.isChecked())) await demo.check();
   await page.getByRole("button", { name: "Save and fund" }).click();
@@ -465,8 +466,9 @@ async function budgetChange(appPubkey: string) {
   await expect(fund).toBeEnabled({ timeout: 480_000 });
   await fund.click();
   await expect(page.getByText("Budget too large for your wallet?")).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator(".tranche-list").getByText("Locked, not sent")).toHaveCount(1, { timeout: 60_000 });
   await snap(page, "bc-too-big");
-  console.log("  reproduced: a budget beyond the wallet fails to lock");
+  console.log("  reproduced: the first tranche locked, the rest did not fit the wallet");
 
   // Way out 1: change the tranches. Every hold is cancelled and the picker is back.
   await page.getByRole("button", { name: "Change the tranches" }).click();
@@ -477,7 +479,7 @@ async function budgetChange(appPubkey: string) {
   // Way out 2: back to the steps, with everything as saved; lower the budget.
   await page.getByRole("link", { name: "Back to steps" }).click();
   await expect(page.getByLabel("Campaign title")).toHaveValue("Journey: too big a budget", { timeout: 30_000 });
-  await expect(page.getByLabel("How many testers")).toHaveValue("20");
+  await expect(page.getByLabel("How many testers")).toHaveValue("8");
   await page.getByLabel("How many testers").fill("1");
   await page.getByLabel("Pay per approved step").first().fill("0.50");
   await page.getByRole("button", { name: "Save and fund" }).click();
@@ -485,8 +487,16 @@ async function budgetChange(appPubkey: string) {
   await setTranches(page, 2);
   await page.getByRole("button", { name: "Create 2 hold invoices" }).click();
   await expect(fund).toBeEnabled({ timeout: 120_000 });
+  // The new budget needs part of the cancelled hold back in the channel; fund straight away, as a builder would.
+  const refundAt = Date.now();
   await fund.click();
-  await expect(page.getByText("Locked, not sent").nth(1)).toBeVisible({ timeout: 120_000 });
+  const retry = page.locator(".tranche-list").getByRole("button", { name: "Retry" });
+  while (Date.now() - refundAt < 120_000 && (await page.locator(".tranche-list").getByText("Locked, not sent").count()) < 2) {
+    if (await retry.first().isVisible().catch(() => false)) await retry.first().click();
+    await page.waitForTimeout(2_000);
+  }
+  await expect(page.locator(".tranche-list").getByText("Locked, not sent")).toHaveCount(2, { timeout: 10_000 });
+  console.log(`  both new tranches locked ${Math.round((Date.now() - refundAt) / 1000)} s after funding again`);
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Publish campaign" }).click();
   await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible({ timeout: 30_000 });

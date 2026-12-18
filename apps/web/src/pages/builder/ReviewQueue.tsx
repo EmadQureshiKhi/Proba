@@ -1,6 +1,6 @@
 import { REJECT_REASONS, STEP_RULES, type BuilderCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
 import { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api, submissions as subApi } from "../../api/endpoints";
 import { errorMessage } from "../../api/errors";
 import { useStreamEvents } from "../../api/stream";
@@ -88,7 +88,23 @@ function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: Submis
 
   return (
     <div className={`page builder review-page${selected ? " has-selection" : ""}`}>
-      <PageHead title="Review queue">
+      <PageHead
+        title="Review queue"
+        actions={
+          <>
+            <Link to={`/build/${c.id}`} className="btn btn-ghost">
+              <Icon name="arrowLeft" size={16} />
+              Overview
+            </Link>
+            {c.status === "live" ? (
+              <Link to={`/build/${c.id}/edit`} className="btn">
+                <Icon name="edit" size={16} />
+                Edit wording
+              </Link>
+            ) : null}
+          </>
+        }
+      >
         <p>Approve to pay in about a second. Rejections need a reason, and every reason is public.</p>
         <CampaignMeta c={c} />
       </PageHead>

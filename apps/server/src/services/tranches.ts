@@ -465,11 +465,16 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     return result;
   }
 
-  /** Serialise everything that creates or cancels a campaign's holds: requests, budget changes and deletion. */
+  /**
+   * Serialise everything that creates or cancels a campaign's holds: requests, budget changes and deletion. A second
+   * caller is refused at once (409, retry) rather than queued: a queued caller would park a pool connection while the
+   * holder needs more of them, and enough of them would starve the pool.
+   */
   private async fundingLock<T>(campaignId: string, fn: () => Promise<T>): Promise<T> {
     return this.db.connection().execute(async (conn) => {
       const key = `funding:${campaignId}`;
-      await sql`SELECT pg_advisory_lock(hashtext(${key}))`.execute(conn);
+      const got = await sql<{ ok: boolean }>`SELECT pg_try_advisory_lock(hashtext(${key})) AS ok`.execute(conn);
+      if (!got.rows[0]?.ok) throw conflict("funding_busy", "Proba is already changing this campaign's holds. Try again in a moment.");
       try {
         return await fn();
       } finally {

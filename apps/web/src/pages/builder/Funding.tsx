@@ -193,16 +193,18 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
               <h2 id="tranches-h" className="panel-label">
                 Tranches
               </h2>
-              {active.length > 0 && !published ? (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setChanging(true)} disabled={funding}>
-                  <Icon name="edit" size={16} />
-                  Change tranches
-                </button>
-              ) : null}
-              {active.length > 0 && published ? (
-                <span className="small ink-2">
-                  {active.length} x <Money shannons={toBig(active[0]!.amountShannons)} rate={c.ckbUsdRate} inline className="legend-money" /> = <Money shannons={lockedTotal} rate={c.ckbUsdRate} inline className="legend-money" />
-                </span>
+              {active.length > 0 ? (
+                <div className="row row-3">
+                  <span className="small ink-2">
+                    {active.length} x <Money shannons={toBig(active[0]!.amountShannons)} rate={c.ckbUsdRate} inline className="legend-money" /> = <Money shannons={lockedTotal} rate={c.ckbUsdRate} inline className="legend-money" />
+                  </span>
+                  {!published ? (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setChanging(true)} disabled={funding}>
+                      <Icon name="edit" size={16} />
+                      Change tranches
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
             <div className="panel-body stack stack-4">

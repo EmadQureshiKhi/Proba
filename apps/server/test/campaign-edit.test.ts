@@ -177,3 +177,20 @@ describe("budget after a change", () => {
     expect(res.body.budget.returnedShannons).toBe(paid.amount_shannons.toString());
   });
 });
+
+describe("concurrent funding changes", () => {
+  it("refuses a second change while one runs, without waiting on the connection pool", async () => {
+    const draft = await createDraft(h, builder);
+    // More requests than the test pool has connections (5): a queued lock would starve the pool and hang.
+    const started = Date.now();
+    const results = await Promise.all(Array.from({ length: 7 }, () => request(draft.id, 2)));
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const codes = results.map((r) => r.status);
+    expect(codes.every((c) => c === 200 || c === 409)).toBe(true);
+    expect(results.filter((r) => r.status === 409).every((r) => errorCode(r) === "funding_busy")).toBe(true);
+    const ok = codes.filter((c) => c === 200).length;
+    expect(ok).toBeGreaterThanOrEqual(1);
+    // Every request that succeeded added exactly its 2 tranches; none was half done.
+    expect((await rows(draft.id)).length).toBe(ok * 2);
+  });
+});
