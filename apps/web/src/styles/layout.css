@@ -369,6 +369,7 @@
 .public-links a {
   color: var(--ink-2);
   text-decoration: none;
+  white-space: nowrap;
 }
 .public-links a:hover {
   color: var(--ink);
@@ -379,6 +380,16 @@
   gap: var(--s2);
   min-width: 170px;
   justify-content: flex-end;
+}
+/* The three page links need about 860 px beside the network switch and the actions; below that the logo links home. */
+@media (max-width: 860px) {
+  .public-links {
+    display: none;
+  }
+  .public-actions {
+    margin-left: auto;
+    min-width: 0;
+  }
 }
 @media (max-width: 560px) {
   .public-bar-inner {

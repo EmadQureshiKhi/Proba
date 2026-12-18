@@ -11,7 +11,7 @@ import { isUnauthorized } from "../api/errors";
 import { canRunBrowserNode, rememberMode, storedMode, type WalletMode } from "../wallet/create";
 import type { NodeKeys } from "../wallet/node";
 import { useWallet } from "../wallet/WalletProvider";
-import type { PasskeyApi } from "./ceremony";
+import type { PasskeyApi, PasskeyVia } from "./ceremony";
 
 export type AuthStatus = "loading" | "signed_out" | "signed_in";
 /** Why the browser wallet cannot run here: no WebAssembly threads, or the server retired this browser's node. */
@@ -23,8 +23,8 @@ interface AuthCtx {
   /** /api/me failed for a reason other than "not signed in" (server down). */
   loadError: boolean;
   passkeys: PasskeyApi;
-  signUp(input: RegisterOptionsBody): Promise<{ me: MeDto; deviceKey: boolean }>;
-  signIn(): Promise<MeDto>;
+  signUp(input: RegisterOptionsBody, via?: PasskeyVia): Promise<{ me: MeDto; deviceKey: boolean }>;
+  signIn(via?: PasskeyVia): Promise<MeDto>;
   signOut(): Promise<void>;
   /** Start the wallet for an already signed-in user: one passkey touch, or the custodial wallet. */
   unlockWallet(): Promise<void>;
@@ -110,8 +110,8 @@ export function AuthProvider({ passkeys, children }: { passkeys: PasskeyApi; chi
   );
 
   const signUp = useCallback(
-    async (input: RegisterOptionsBody) => {
-      const r = await passkeys.register(input);
+    async (input: RegisterOptionsBody, via?: PasskeyVia) => {
+      const r = await passkeys.register(input, via);
       setMe(r.me);
       setStatus("signed_in");
       void startWallet(r.me, r.keys);
@@ -120,8 +120,8 @@ export function AuthProvider({ passkeys, children }: { passkeys: PasskeyApi; chi
     [passkeys, startWallet],
   );
 
-  const signIn = useCallback(async () => {
-    const r = await passkeys.signIn();
+  const signIn = useCallback(async (via?: PasskeyVia) => {
+    const r = await passkeys.signIn(via);
     setMe(r.me);
     setStatus("signed_in");
     void startWallet(r.me, r.keys);

@@ -122,6 +122,52 @@ function prfInput(salt: Uint8Array) {
   return { prf: { eval: { first: buf(salt) } } } as AuthenticationExtensionsClientInputs;
 }
 
+/** Where the passkey lives: this device, or the user's phone (Chrome's QR code flow). */
+export type PasskeyVia = "device" | "phone";
+
+/**
+ * The browser refused the passkey request at once, without showing its window (some Windows setups do). Carries what
+ * the browser said, so the screen can show it.
+ */
+export class PasskeyRefusedError extends Error {
+  override readonly name = "PasskeyRefusedError";
+  constructor(readonly detail: string) {
+    super("The browser refused the passkey request without opening its window.");
+  }
+}
+
+/** A refusal faster than this cannot be a person closing the window: the window never opened. */
+const INSTANT_MS = 1000;
+
+const errorText = (err: unknown) => {
+  const e = err as { name?: string; message?: string };
+  return [e?.name, e?.message].filter(Boolean).join(": ") || String(err);
+};
+
+/** Ask for the user's phone instead of this device: Chrome then shows its QR code flow. */
+function onPhone<T extends PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions>(options: T, via: PasskeyVia): T {
+  if (via !== "phone") return options;
+  const out = { ...options, hints: ["hybrid"] } as T & { hints: string[] };
+  if ("authenticatorSelection" in out && out.authenticatorSelection) {
+    (out as PublicKeyCredentialCreationOptions).authenticatorSelection = { ...out.authenticatorSelection, authenticatorAttachment: "cross-platform" };
+  }
+  return out;
+}
+
+/** Runs one WebAuthn call; an instant NotAllowedError becomes PasskeyRefusedError, anything else is rethrown. */
+async function ceremony<T>(run: () => Promise<T>): Promise<T> {
+  const t0 = performance.now();
+  try {
+    return await run();
+  } catch (err) {
+    const name = (err as { name?: string })?.name;
+    // NotAllowedError: refused without a window (seen on Windows). NotSupportedError: this device cannot hold the
+    // passkey at all. Either way a phone still can.
+    if ((name === "NotAllowedError" || name === "NotSupportedError") && performance.now() - t0 < INSTANT_MS) throw new PasskeyRefusedError(errorText(err));
+    throw err;
+  }
+}
+
 function serializeCredential(cred: PublicKeyCredential): Record<string, unknown> {
   const r = cred.response as AuthenticatorAttestationResponse & AuthenticatorAssertionResponse;
   const response: Record<string, unknown> = { clientDataJSON: bytesToB64url(r.clientDataJSON) };
@@ -149,22 +195,33 @@ async function prfAssertion(credentialId: ArrayBuffer, salt: Uint8Array): Promis
   return ((cred?.getClientExtensionResults() as PrfResults | undefined)?.prf?.results?.first) ?? null;
 }
 
-export async function registerPasskey(input: RegisterOptionsBody): Promise<PasskeyResult> {
+export async function registerPasskey(input: RegisterOptionsBody, via: PasskeyVia = "device"): Promise<PasskeyResult> {
   const { options } = await api<{ options: CreationOptionsJSON }>("/api/auth/register/options", { body: input });
   const salt = deviceSalt();
-  const cred = (await navigator.credentials.create({
-    publicKey: {
-      rp: options.rp,
-      user: { id: buf(b64urlToBytes(options.user.id)), name: options.user.name, displayName: options.user.displayName },
-      challenge: buf(b64urlToBytes(options.challenge)),
-      pubKeyCredParams: options.pubKeyCredParams,
-      timeout: options.timeout,
-      excludeCredentials: (options.excludeCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
-      authenticatorSelection: options.authenticatorSelection,
-      attestation: options.attestation,
-      extensions: prfInput(salt),
-    },
-  })) as PublicKeyCredential | null;
+  const publicKey = (extensions: AuthenticationExtensionsClientInputs): PublicKeyCredentialCreationOptions =>
+    onPhone(
+      {
+        rp: options.rp,
+        user: { id: buf(b64urlToBytes(options.user.id)), name: options.user.name, displayName: options.user.displayName },
+        challenge: buf(b64urlToBytes(options.challenge)),
+        pubKeyCredParams: options.pubKeyCredParams,
+        timeout: options.timeout,
+        excludeCredentials: (options.excludeCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
+        authenticatorSelection: options.authenticatorSelection,
+        attestation: options.attestation,
+        extensions,
+      },
+      via,
+    );
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await ceremony(() => navigator.credentials.create({ publicKey: publicKey(prfInput(salt)) }))) as PublicKeyCredential | null;
+  } catch (err) {
+    if (!(err instanceof PasskeyRefusedError)) throw err;
+    // Some platforms refuse a key derivation inside the creation request itself. Ask once more without it: the wallet
+    // key is then derived with a second touch below, as for authenticators that only report PRF at creation.
+    cred = (await ceremony(() => navigator.credentials.create({ publicKey: publicKey({ prf: {} } as AuthenticationExtensionsClientInputs) }))) as PublicKeyCredential | null;
+  }
   if (!cred) throw new Error("Passkey creation was cancelled.");
   await api("/api/auth/register/verify", { body: { response: serializeCredential(cred) } });
   const ext = cred.getClientExtensionResults() as PrfResults;
@@ -175,19 +232,25 @@ export async function registerPasskey(input: RegisterOptionsBody): Promise<Passk
   return { me, keys: prf ? await deriveNodeKeys(prf) : null };
 }
 
-export async function signInPasskey(): Promise<PasskeyResult> {
+export async function signInPasskey(via: PasskeyVia = "device"): Promise<PasskeyResult> {
   const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { method: "POST" });
   const salt = deviceSalt();
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: buf(b64urlToBytes(options.challenge)),
-      timeout: options.timeout,
-      rpId: options.rpId,
-      allowCredentials: (options.allowCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
-      userVerification: options.userVerification ?? "required",
-      extensions: prfInput(salt),
-    },
-  })) as PublicKeyCredential | null;
+  // No lighter retry here: signing in without the key derivation would open a different wallet.
+  const cred = (await ceremony(() =>
+    navigator.credentials.get({
+      publicKey: onPhone(
+        {
+          challenge: buf(b64urlToBytes(options.challenge)),
+          timeout: options.timeout,
+          rpId: options.rpId,
+          allowCredentials: (options.allowCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
+          userVerification: options.userVerification ?? "required",
+          extensions: prfInput(salt),
+        },
+        via,
+      ),
+    }),
+  )) as PublicKeyCredential | null;
   if (!cred) throw new Error("Sign-in was cancelled.");
   await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
   const prf = (cred.getClientExtensionResults() as PrfResults).prf?.results?.first ?? null;

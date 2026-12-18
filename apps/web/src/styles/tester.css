@@ -1871,3 +1871,9 @@
 .prf-actions {
   margin-top: var(--s3);
 }
+
+/* What the browser said when it refused a passkey: small, muted, and wrapped (it can carry a long URL). */
+.passkey-detail {
+  overflow-wrap: anywhere;
+  margin: 0;
+}

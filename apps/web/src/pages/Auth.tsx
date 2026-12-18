@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEv
 import { Link, useNavigate, useSearchParams } from "react-router";
 import type { PasskeySupport } from "../auth/passkey";
 import { useAuth } from "../auth/AuthProvider";
-import { passkeyErrorMessage } from "../auth/ceremony";
+import { passkeyErrorDetail, passkeyErrorMessage, passkeyRefused, type PasskeyVia } from "../auth/ceremony";
 import { homeFor, useTitle } from "../app/guards";
 import { allCountries } from "../lib/format";
 import { Field } from "../ui/Field";
@@ -73,6 +73,7 @@ export function SignUp() {
   const [country, setCountry] = useState("");
   const [errors, setErrors] = useState<{ role?: string; name?: string }>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ detail: string | null } | null>(null);
   const flow = useSignupFlow();
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || (flow !== null && !flow.done);
@@ -111,6 +112,10 @@ export function SignUp() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    await create("device");
+  }
+
+  async function create(via: PasskeyVia) {
     const errs: typeof errors = {};
     if (!role && !invite) errs.role = "Choose whether you build or test apps.";
     if (name.trim().length < 1) errs.name = "Enter a display name.";
@@ -123,14 +128,16 @@ export function SignUp() {
     }
     setSubmitting(true);
     setFormError(null);
+    setRefusal(null);
     const dest = destination(as);
     setSignupFlow({ dest, deviceKey: false, done: false });
     try {
-      const r = await signUp({ displayName: name.trim(), role: as, country: country || undefined, ...(invite ? { invite } : {}) });
+      const r = await signUp({ displayName: name.trim(), role: as, country: country || undefined, ...(invite ? { invite } : {}) }, via);
       setSignupFlow({ dest, deviceKey: r.deviceKey && !invite, done: true });
     } catch (err) {
       setSignupFlow(null);
       setFormError(passkeyErrorMessage(err));
+      if (passkeyRefused(err)) setRefusal({ detail: passkeyErrorDetail(err) });
     } finally {
       setSubmitting(false);
     }
@@ -229,6 +236,7 @@ export function SignUp() {
               {formError}
             </div>
           ) : null}
+          {refusal ? <PhoneFallback detail={refusal.detail} busy={busy} onPhone={() => void create("phone")} /> : null}
           <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="fingerprint" size={20} />}
             {busy ? "Waiting for your passkey" : "Create passkey and continue"}
@@ -256,14 +264,18 @@ export function SignIn() {
     if (status === "signed_in" && me && !busy) navigate(next ?? homeFor(me.account.role), { replace: true });
   }, [status, me, busy, next, navigate]);
 
-  async function go() {
+  const [refusal, setRefusal] = useState<{ detail: string | null } | null>(null);
+
+  async function go(via: PasskeyVia = "device") {
     setBusy(true);
     setError(null);
+    setRefusal(null);
     try {
-      const m = await signIn();
+      const m = await signIn(via);
       navigate(next ?? homeFor(m.account.role), { replace: true });
     } catch (err) {
       setError(passkeyErrorMessage(err));
+      if (passkeyRefused(err)) setRefusal({ detail: passkeyErrorDetail(err) });
       setBusy(false);
     }
   }
@@ -288,7 +300,8 @@ export function SignIn() {
               {error}
             </div>
           ) : null}
-          <button type="button" className="btn btn-primary btn-lg btn-block" onClick={go} disabled={busy}>
+          {refusal ? <PhoneFallback detail={refusal.detail} busy={busy} onPhone={() => void go("phone")} /> : null}
+          <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void go()} disabled={busy}>
             {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="fingerprint" size={20} />}
             {busy ? "Waiting for your passkey" : "Sign in with passkey"}
           </button>
@@ -297,6 +310,23 @@ export function SignIn() {
           </p>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Shown when this computer refused to open its passkey window: the passkey can live on the user's phone instead
+ * (Chrome shows a QR code to scan), and what the browser said is kept small for a report.
+ */
+function PhoneFallback({ detail, busy, onPhone }: { detail: string | null; busy: boolean; onPhone: () => void }) {
+  return (
+    <div className="stack stack-2">
+      <button type="button" className="btn btn-block" onClick={onPhone} disabled={busy}>
+        <Icon name="phone" size={18} />
+        Use my phone instead
+      </button>
+      <p className="small ink-2">Chrome shows a QR code: scan it with your phone and confirm there. You can also open this page in Chrome on your phone.</p>
+      {detail ? <p className="xsmall muted mono passkey-detail">Browser said: {detail}</p> : null}
     </div>
   );
 }
