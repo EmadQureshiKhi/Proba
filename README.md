@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 261 server, 51 web" src="https://img.shields.io/badge/tests-261%20server%20%C2%B7%2051%20web-b33a08">
+  <img alt="Tests: 271 server, 51 web" src="https://img.shields.io/badge/tests-271%20server%20%C2%B7%2051%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -61,6 +61,7 @@ Fiber's own scripts on mainnet: the [funding lock](https://explorer.nervos.org/s
 Mainnet rules protect real money:
 - **Testers need no money to start, and Proba gives none away.** Their first 262 CKB of approved earnings are paid on chain to their wallet as its deposit, which opens a 200 CKB channel; every payout after that goes over Fiber in about a second.
   Cash-out returns the channel's balance, and the other 62 CKB stays at the wallet's address for its next channel.
+- **A builder is never locked in.** Until a campaign is published, its budget can be changed (every hold is cancelled and the money is free again at once) or the campaign deleted; after that, its wording can still be corrected, while prices, steps and places stay as testers joined them, and closing returns the unused budget.
 - **Builders bring their own CKB.** If a campaign needs more than their channel holds, more CKB sent to their wallet opens a further channel by itself.
 - **The wallet comes from the passkey alone.** Clearing site data, or a synced passkey on another device, brings the same wallet back; it runs on one device at a time.
 - **Channel balances come back too.** A Fiber channel signs with its own keys, which Fiber keeps in the node that opened it.
@@ -236,6 +237,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
 - `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.
+- `npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>`: a budget far beyond the builder's wallet fails to lock; the builder changes the tranches, goes back to the steps with everything kept, lowers the budget, funds and publishes, rewords the live campaign from the campaign list, deletes an unpublished campaign and closes.
 - `npx tsx tests/e2e/journey-real.ts operator-invite <invite-url>`: an operator invite creates an operator account once and refuses a second use.
 - `npx tsx tests/e2e/journey-real.ts mainnet-rules <app-node-pubkey>`: mainnet rules on testnet (API with `PROBA_POLICY=mainnet`, web with `VITE_PROBA_RULES=mainnet`): the builder deposits and tops up into a second channel; a tester earns with no deposit, the first approval brings the deposit and the channel, the payout lands, and the tester cashes out.
   With `PROBA_FINISH=recover` the tester instead clears site data, signs in, recovers the channel from the encrypted key backup and waits for the claim and a new channel (about four hours, Fiber's delay); run it against a built app (`vite build` and `vite preview`) so edits never reload it.

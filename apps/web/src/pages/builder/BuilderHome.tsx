@@ -1,4 +1,5 @@
 import { TEMPLATES, type BuilderCampaignDto } from "@proba/shared";
+import { useState } from "react";
 import { Link } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
 import { useStreamEvents } from "../../api/stream";
@@ -10,6 +11,8 @@ import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { CampaignStatus, MockTag } from "../../ui/Status";
 import { EmptyState, ErrorState, Skeleton } from "../../ui/States";
+import { Menu, type MenuItem } from "../../ui/Menu";
+import { DeleteCampaignDialog } from "./CampaignActions";
 
 export function campaignHref(c: BuilderCampaignDto): string {
   if (c.status === "draft") return `/build/${c.id}/edit`;
@@ -76,7 +79,7 @@ export function BuilderHome() {
             </div>
             <ul className="campaign-list">
               {state.data.map((c) => (
-                <CampaignRow key={c.id} c={c} />
+                <CampaignRow key={c.id} c={c} onDeleted={() => void res.reload()} />
               ))}
             </ul>
           </section>
@@ -87,7 +90,42 @@ export function BuilderHome() {
   );
 }
 
-function CampaignRow({ c }: { c: BuilderCampaignDto }) {
+/** What a builder can do with a campaign in each state; a published campaign is closed, never deleted. */
+function rowActions(c: BuilderCampaignDto, onDelete: () => void): MenuItem[] {
+  const id = c.id;
+  switch (c.status) {
+    case "draft":
+      return [
+        { label: "Edit campaign", icon: "edit", to: `/build/${id}/edit` },
+        { label: "Lock the budget", icon: "lock", to: `/build/${id}/fund` },
+        { label: "Delete campaign", icon: "trash", onSelect: onDelete, danger: true },
+      ];
+    case "funding":
+      return [
+        { label: "Fund and publish", icon: "lock", to: `/build/${id}/fund` },
+        { label: "Edit campaign", icon: "edit", to: `/build/${id}/edit` },
+        { label: "Delete campaign", icon: "trash", onSelect: onDelete, danger: true },
+      ];
+    case "live":
+      return [
+        { label: "Overview", icon: "activity", to: `/build/${id}` },
+        { label: "Review queue", icon: "inbox", to: `/build/${id}/review` },
+        { label: "Edit wording", icon: "edit", to: `/build/${id}/edit` },
+        { label: "Budget and tranches", icon: "coins", to: `/build/${id}/fund` },
+        { label: "Close campaign", icon: "x", to: `/build/${id}?close=1`, danger: true },
+        { note: "Testers joined this campaign, so it is closed rather than deleted. Closing returns the unused budget." },
+      ];
+    default:
+      return [
+        { label: "Overview", icon: "activity", to: `/build/${id}` },
+        { label: "Public report", icon: "receipt", to: `/r/${c.slug}` },
+        { note: "Closed campaigns stay listed: their public report is the record of what testers were paid." },
+      ];
+  }
+}
+
+function CampaignRow({ c, onDeleted }: { c: BuilderCampaignDto; onDeleted: () => void }) {
+  const [deleting, setDeleting] = useState(false);
   const t = TEMPLATES[c.template];
   const funded = BigInt(c.budget.lockedShannons) + BigInt(c.budget.settledShannons);
   const action = c.status === "draft" ? "Finish setup" : c.status === "funding" ? "Fund" : c.counts.pendingReview > 0 ? `Review ${c.counts.pendingReview}` : "Open";
@@ -127,10 +165,14 @@ function CampaignRow({ c }: { c: BuilderCampaignDto }) {
           <dd>{funded > 0n ? <Money shannons={c.budget.lockedShannons} rate={c.ckbUsdRate} /> : <span className="muted">Not funded</span>}</dd>
         </div>
       </dl>
-      <span className="campaign-row-cta" aria-hidden="true">
-        {action}
-        <Icon name="chevronRight" size={16} />
-      </span>
+      <div className="campaign-row-end">
+        <span className="campaign-row-cta" aria-hidden="true">
+          {action}
+          <Icon name="chevronRight" size={16} />
+        </span>
+        <Menu label={`Actions for ${c.title}`} items={rowActions(c, () => setDeleting(true))} />
+      </div>
+      <DeleteCampaignDialog c={c} open={deleting} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
     </li>
   );
 }

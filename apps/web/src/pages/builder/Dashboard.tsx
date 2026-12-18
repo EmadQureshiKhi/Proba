@@ -48,13 +48,28 @@ export function Dashboard() {
 }
 
 function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCampaignDto; rows: ReportRowDto[] | null; feedError: boolean; flash: string | null; onChange: (c: BuilderCampaignDto) => void }) {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const { state: wallet } = useWallet();
   const [closing, setClosing] = useState(false);
-  const [confirmClose, setConfirmClose] = useState(false);
+  // The campaign list's "Close campaign" opens this page with ?close=1.
+  const [confirmClose, setConfirmClose] = useState(() => params.get("close") === "1" && c.status === "live");
   const [closeError, setCloseError] = useState<string | null>(null);
   const toast = useToast();
   const published = params.get("published") === "1";
+  const saved = params.get("saved") === "1";
+  const toldSaved = useRef(false);
+  useEffect(() => {
+    if (!saved || toldSaved.current) return;
+    toldSaved.current = true;
+    toast("Changes saved. Testers see the new wording now.", "checkCircle");
+    setParams(
+      (p) => {
+        p.delete("saved");
+        return p;
+      },
+      { replace: true },
+    );
+  }, [saved, toast, setParams]);
   const isLive = c.status === "live";
   const isClosed = c.status === "closed" || c.status === "closing";
   const hasHolds = c.tranches.some((t) => t.status === "received");
@@ -94,6 +109,12 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
               Review queue
               {c.counts.pendingReview > 0 ? <span className="btn-count">{c.counts.pendingReview}</span> : null}
             </Link>
+            {!isClosed ? (
+              <Link to={`/build/${c.id}/edit`} className="btn">
+                <Icon name="edit" size={16} />
+                {isLive ? "Edit wording" : "Edit campaign"}
+              </Link>
+            ) : null}
             {isLive ? (
               <button type="button" className="btn btn-danger" onClick={() => setConfirmClose(true)}>
                 Close campaign

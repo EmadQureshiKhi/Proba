@@ -196,12 +196,16 @@ function stepInputs(steps: StepDef[]): StepInput[] {
 }
 
 /** PATCH a draft. Keys absent from the raw body keep their value (zod would default demoClock to false). */
+type UpdateCampaignInput = ReturnType<typeof UpdateCampaignBody.parse>;
+
 export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown): Promise<Campaign> {
   const body = UpdateCampaignBody.parse(raw ?? {});
   const has = (k: string) => typeof raw === "object" && raw !== null && k in raw;
   return ctx.db.transaction().execute(async (tx) => {
-    const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).forUpdate().executeTakeFirstOrThrow();
-    if (c.status !== "draft") throw conflict("not_draft", "Only a draft can be edited.");
+    const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).where("deleted_at", "is", null).forUpdate().executeTakeFirstOrThrow();
+    if (c.status === "live") return updateWording(tx, c, body);
+    if (c.status === "funding") throw conflict("funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
+    if (c.status !== "draft") throw conflict("not_draft", "This campaign can no longer be edited.");
     const current = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute();
     const draft: CampaignDraft = {
       template: c.template,
@@ -232,6 +236,40 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
     }
     return updated;
   });
+}
+
+/**
+ * A live campaign's wording can change (its title, and each step's title and instructions); what testers are paid,
+ * how often and how many places there are cannot, because testers joined on those terms and the budget is locked for
+ * them. Anything else in the request must match what the campaign already has.
+ */
+async function updateWording(tx: Tx, c: Campaign, body: UpdateCampaignInput): Promise<Campaign> {
+  const locked = "Only the wording of a live campaign can change. To change prices, steps or places, close it and start a new one.";
+  const current = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).orderBy("position").execute();
+  if (body.testers !== undefined && body.testers !== c.tester_cap) throw conflict("live_locked", locked);
+  if (body.appUrl !== undefined && body.appUrl !== c.app_url) throw conflict("live_locked", locked);
+  if (body.demoClock !== undefined && body.demoClock !== c.demo) throw conflict("live_locked", locked);
+  if (body.appNodePubkey !== undefined && normPubkey(body.appNodePubkey) !== c.app_node_pubkey) throw conflict("live_locked", locked);
+  const steps = body.steps ?? stepInputs(current);
+  if (steps.length !== current.length) throw conflict("live_locked", locked);
+  for (const [i, s] of steps.entries()) {
+    const was = current[i]!;
+    if (s.kind !== was.kind || s.maxPerTester !== was.max_per_tester || roundPrice(s.priceUsd).toFixed(2) !== Number(was.builder_price_usd).toFixed(2)) throw conflict("live_locked", locked);
+  }
+  const title = body.title ?? c.title;
+  assertPolicy({ title, appUrl: c.app_url, steps });
+  const changes: Array<Record<string, string>> = [];
+  if (title !== c.title) changes.push({ field: "title", before: c.title, after: title });
+  for (const [i, s] of steps.entries()) {
+    const was = current[i]!;
+    if (s.title === was.title && s.instructions === was.instructions) continue;
+    changes.push({ field: `step ${was.position}`, before: `${was.title}\n${was.instructions}`, after: `${s.title}\n${s.instructions}` });
+    await tx.updateTable("step_def").set({ title: s.title, instructions: s.instructions }).where("id", "=", was.id).execute();
+  }
+  if (!changes.length) return c;
+  // Testers who already claimed a step read the old wording: the ledger keeps both, so an appeal can see what they saw.
+  await appendLedger(tx, { campaignId: c.id, type: "campaign.reworded", refId: c.id, data: { changes } });
+  return tx.updateTable("campaign").set({ title, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
 }
 
 export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): Promise<{ campaign: Campaign; changed: boolean }> {
@@ -299,7 +337,7 @@ export async function closeCampaign(ctx: Ctx, campaignId: string, now: Date, by:
 // ---------- Reads ----------
 
 export async function findCampaign(db: Db, idOrSlug: string): Promise<Campaign | null> {
-  const q = db.selectFrom("campaign").selectAll();
+  const q = db.selectFrom("campaign").selectAll().where("deleted_at", "is", null);
   const row = isUuid(idOrSlug) ? await q.where("id", "=", idOrSlug).executeTakeFirst() : await q.where("slug", "=", idOrSlug).executeTakeFirst();
   return row ?? null;
 }

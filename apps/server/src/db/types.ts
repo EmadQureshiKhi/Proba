@@ -126,6 +126,8 @@ export interface CampaignTable {
   updated_at: Generated<Date>;
   /** 010: set when the closer commits to finalize; appeals are refused after it. */
   finalizing_at: NullableTimestamp;
+  /** Set when the builder deleted it before publishing; a deleted campaign is gone from every read. */
+  deleted_at: NullableTimestamp;
 }
 
 export interface StepDefTable {

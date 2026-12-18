@@ -16,6 +16,7 @@ import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { ErrorState, PageLoading } from "../../ui/States";
 import { BudgetBuckets, CampaignMeta, SettlingBanner, TrancheList, WalletGate, type TrancheProgress } from "./parts";
+import { ChangeBudgetDialog, DeleteCampaign } from "./CampaignActions";
 
 export function Funding() {
   const { id = "" } = useParams();
@@ -54,6 +55,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [attestError, setAttestError] = useState(false);
+  const [changing, setChanging] = useState(false);
 
   const active = c.tranches.filter((t) => t.status !== "cancelled" && t.status !== "expired");
   const requested = c.tranches.filter((t) => t.status === "requested" && t.sendParams);
@@ -169,12 +171,12 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
       <PageHead
         title={published ? "Budget and tranches" : "Lock the budget"}
         actions={
-          c.status === "draft" ? (
+          published ? undefined : (
             <Link to={`/build/${c.id}/edit`} className="btn btn-ghost">
-              <Icon name="edit" size={16} />
-              Edit steps
+              <Icon name="arrowLeft" size={16} />
+              Back to steps
             </Link>
-          ) : undefined
+          )
         }
       >
         <p>Your wallet pays each tranche as a hold invoice. The money stays locked in your own channel and is not sent to anyone until testers' steps are approved.</p>
@@ -191,7 +193,13 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
               <h2 id="tranches-h" className="panel-label">
                 Tranches
               </h2>
-              {active.length > 0 ? (
+              {active.length > 0 && !published ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setChanging(true)} disabled={funding}>
+                  <Icon name="edit" size={16} />
+                  Change tranches
+                </button>
+              ) : null}
+              {active.length > 0 && published ? (
                 <span className="small ink-2">
                   {active.length} x <Money shannons={toBig(active[0]!.amountShannons)} rate={c.ckbUsdRate} inline className="legend-money" /> = <Money shannons={lockedTotal} rate={c.ckbUsdRate} inline className="legend-money" />
                 </span>
@@ -241,6 +249,15 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                     </button>
                   </div>
                   {shortfall > 0n && wallet.phase === "ready" && !funding ? <TopUpCard shortfall={shortfall} sendMore={sendMore} rate={c.ckbUsdRate} /> : null}
+                  {!published && (shortfall > 0n || Object.values(progress).some((p) => p.state === "failed")) ? (
+                    <p className="small ink-2">
+                      Budget too large for your wallet?{" "}
+                      <button type="button" className="link-btn" onClick={() => setChanging(true)}>
+                        Change the tranches
+                      </button>{" "}
+                      or <Link to={`/build/${c.id}/edit`}>lower the prices or places</Link>.
+                    </p>
+                  ) : null}
                 </WalletGate>
               </div>
             ) : isLive ? (
@@ -305,6 +322,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
             </Link>
           )}
           <LockedVersusSpendable c={c} />
+          {!published ? <DeleteCampaign c={c} className="btn btn-ghost btn-danger btn-block" /> : null}
           <section className="card card-pad stack stack-3 explain">
             <h2 className="panel-label">Why tranches</h2>
             <ul className="explain-list small ink-2">
@@ -315,6 +333,17 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
           </section>
         </aside>
       </div>
+      <ChangeBudgetDialog
+        c={c}
+        open={changing}
+        onClose={() => setChanging(false)}
+        title="Change the tranches?"
+        then={(draft) => {
+          setChanging(false);
+          setProgress({});
+          onChange(draft);
+        }}
+      />
     </div>
   );
 }

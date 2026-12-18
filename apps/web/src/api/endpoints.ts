@@ -86,6 +86,10 @@ export const campaigns = {
   requestTranches: (id: string, count: number) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches`, { body: { count } }),
   /** Ask the hub to look at tranche holds now (call right after the wallet paid one); returns every tranche. */
   checkTranches: (id: string) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches/check`, { method: "POST", body: {} }),
+  /** Before publishing: cancel every hold (the money returns to the wallet at once) and make the campaign a draft again. */
+  unfund: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/unfund`, { method: "POST", body: {} }),
+  /** Delete a campaign that was never published; its holds are cancelled first. */
+  remove: (id: string) => api<{ deleted: true }>(`/api/campaigns/${enc(id)}`, { method: "DELETE" }),
   publish: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/publish`, { body: { policyAttested: true } }),
   reviewQueue: (id: string) => api<{ submissions: SubmissionDto[] }>(`/api/campaigns/${enc(id)}/review-queue`),
   close: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/close`, { body: {} }),

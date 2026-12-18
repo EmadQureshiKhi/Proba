@@ -30,7 +30,8 @@ export async function campaignBudget(db: Db | Tx, campaignId: string): Promise<B
     SELECT
       (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status = 'received') AS locked,
       (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status IN ('settled', 'settling')) AS settled,
-      (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status IN ('cancelled', 'expired', 'failed')) AS cancelled,
+      -- Only holds that actually locked money count as returned; an invoice the wallet never paid moved nothing.
+      (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM tranche WHERE campaign_id = ${campaignId} AND status IN ('cancelled', 'expired', 'failed') AND received_at IS NOT NULL) AS cancelled,
       (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind <> 'refund' AND status = 'paid') AS paid,
       (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind <> 'refund' AND status NOT IN ('failed_final')) AS committed,
       (SELECT coalesce(sum(amount_shannons), 0)::int8 FROM payout WHERE campaign_id = ${campaignId} AND kind = 'refund' AND status = 'paid') AS refunds,

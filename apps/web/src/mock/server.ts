@@ -472,8 +472,21 @@ route("POST", "/api/campaigns", (req) => {
 route("GET", "/api/campaigns/:id", (_r, p) => builderDto(ownCampaign(p.id!)));
 route("PATCH", "/api/campaigns/:id", (req, p) => {
   const c = ownCampaign(p.id!);
-  if (c.status !== "draft") throw bad("not_draft", "Only drafts can be edited.");
+  if (c.status === "funding") throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
+  if (c.status !== "draft" && c.status !== "live") throw new MockHttpError(409, "not_draft", "This campaign can no longer be edited.");
   const b = req.body as Partial<{ title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; steps: Array<{ kind: StepDto["kind"]; title: string; instructions: string; priceUsd: number; maxPerTester: number }> }>;
+  if (c.status === "live") {
+    // Same rule as the server: only the wording of a live campaign changes.
+    const locked = () => new MockHttpError(409, "live_locked", "Only the wording of a live campaign can change. To change prices, steps or places, close it and start a new one.");
+    if ((b.testers !== undefined && b.testers !== c.testerCap) || (b.appUrl !== undefined && b.appUrl !== c.appUrl)) throw locked();
+    const steps = b.steps ?? c.steps.map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: Number(s.priceUsd), maxPerTester: s.maxPerTester }));
+    if (steps.length !== c.steps.length || steps.some((s, i) => s.kind !== c.steps[i]!.kind || s.maxPerTester !== c.steps[i]!.maxPerTester || s.priceUsd.toFixed(2) !== Number(c.steps[i]!.priceUsd).toFixed(2))) throw locked();
+    const violations = [{ title: b.title ?? c.title, instructions: "" }, ...steps].flatMap((s, i) => checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions }));
+    if (violations.length) throw bad("policy_breach", "This step is not allowed on Proba.", violations);
+    steps.forEach((s, i) => Object.assign(c.steps[i]!, { title: s.title, instructions: s.instructions }));
+    if (b.title !== undefined) c.title = b.title;
+    return builderDto(c);
+  }
   if (b.steps) {
     const violations = b.steps.flatMap((s, i) => checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions }));
     if (violations.length) throw bad("policy_breach", "This step is not allowed on Proba.", violations);
@@ -502,6 +515,25 @@ route("POST", "/api/campaigns/:id/tranches", (req, p) => {
   if (c.status === "draft") c.status = "funding";
   for (const t of created) publish({ type: "tranche.requested", campaignId: c.id, trancheId: t.id });
   return { tranches: created };
+});
+function releaseHolds(c: MCampaign, deleting: boolean) {
+  if (c.status !== "draft" && c.status !== "funding") {
+    throw new MockHttpError(409, "published", deleting ? "A published campaign cannot be deleted: testers joined it and its report stays public. Close it instead." : "A published campaign's budget cannot be changed; add tranches instead.");
+  }
+  for (const t of c.tranches) if (t.status === "requested" || t.status === "received") t.status = "cancelled";
+  c.status = "draft";
+}
+route("POST", "/api/campaigns/:id/unfund", (_r, p) => {
+  const c = ownCampaign(p.id!);
+  releaseHolds(c, false);
+  publish({ type: "campaign.updated", campaignId: c.id });
+  return builderDto(c);
+});
+route("DELETE", "/api/campaigns/:id", (_r, p) => {
+  const c = ownCampaign(p.id!);
+  releaseHolds(c, true);
+  db().campaigns.splice(db().campaigns.indexOf(c), 1);
+  return { deleted: true };
 });
 route("POST", "/api/campaigns/:id/tranches/check", (_r, p) => ({ tranches: ownCampaign(p.id!).tranches }));
 route("GET", "/api/me/custodial", () => ({ custodial: true, balanceShannons: "12400000000", entries: [] }));

@@ -1,4 +1,4 @@
-import { REFERENCE_CKB_USD_RATE, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, type StepKind, type TemplateId } from "@proba/shared";
+import { REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, type StepKind, type TemplateId } from "@proba/shared";
 import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -12,6 +12,8 @@ import { Icon } from "../../ui/Icon";
 import { PageHead } from "../../ui/PageHead";
 import { ErrorState, PageLoading } from "../../ui/States";
 import { UNIT, UNIT_CAP } from "../../lib/network";
+import { Banner } from "../../ui/States";
+import { ChangeBudgetDialog, DeleteCampaign, holdsOf } from "./CampaignActions";
 
 export function CampaignEditor() {
   const { template, id } = useParams();
@@ -37,13 +39,25 @@ function EditExisting({ id }: { id: string }) {
       </div>
     );
   }
-  if (state.data.status !== "draft") return <Navigate to={state.data.status === "funding" ? `/build/${id}/fund` : `/build/${id}`} replace />;
-  return <Editor initial={draftFromCampaign(state.data)} campaignId={id} />;
+  const c = state.data;
+  if (c.status === "closing" || c.status === "closed") return <Navigate to={`/build/${id}`} replace />;
+  return <Editor key={c.status} initial={draftFromCampaign(c)} campaign={c} />;
 }
 
-function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }) {
+/**
+ * The campaign form. `campaign` is set when editing an existing one:
+ * - draft: everything can change;
+ * - funding: everything can change, but saving a change first cancels the locked holds (after a confirmation), since
+ *   the budget they lock no longer matches; leaving without changes keeps them;
+ * - live: only the wording (title, step titles and instructions); prices, steps and places stay as testers joined.
+ */
+function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampaignDto }) {
+  const campaignId = campaign?.id;
+  const live = campaign?.status === "live";
+  const funded = campaign?.status === "funding";
   const t = TEMPLATES[initial.template];
   useTitle(campaignId ? "Edit campaign" : `New ${t.name}`);
+  const [releasing, setReleasing] = useState(false);
   const navigate = useNavigate();
   const [draft, dispatch] = useReducer(draftReducer, initial);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -69,16 +83,31 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
     if (submitted && errorCount > 0) summaryRef.current?.focus();
   }, [submitted, errorCount]);
 
+  const changed = JSON.stringify(draftToBody(draft)) !== JSON.stringify(draftToBody(initial));
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitted(true);
     setServerError(null);
     if (Object.keys(validateDraft(draft)).length) return;
+    // Unchanged: nothing to save, and a funded campaign keeps its holds.
+    if (campaignId && !changed) {
+      navigate(live ? `/build/${campaignId}` : `/build/${campaignId}/fund`);
+      return;
+    }
+    if (funded) {
+      setReleasing(true);
+      return;
+    }
+    await save();
+  }
+
+  async function save() {
     setBusy(true);
     try {
       const body = draftToBody(draft);
       const saved = campaignId ? await api.update(campaignId, { ...body, template: undefined } as never) : await api.create(body);
-      navigate(`/build/${saved.id}/fund`);
+      navigate(live ? `/build/${saved.id}?saved=1` : `/build/${saved.id}/fund`);
     } catch (err) {
       setServerError(errorCode(err) === "policy_breach" ? "One of the steps is not allowed on Proba. Remove anything that rewards a rating, a review or a public install." : errorMessage(err));
       setBusy(false);
@@ -91,9 +120,24 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
     <div className="page builder">
       <PageHead
         title={campaignId ? "Edit your campaign" : `Set up your ${t.name.toLowerCase().startsWith("play") ? t.name : t.name.toLowerCase()}`}
-        eyebrow={campaignId ? "Draft" : undefined}
+        eyebrow={live ? "Live" : funded ? "Being funded" : campaignId ? "Draft" : undefined}
         actions={
-          campaignId ? undefined : (
+          live ? (
+            <Link to={`/build/${campaignId}`} className="btn btn-ghost">
+              <Icon name="arrowLeft" size={16} />
+              Back to the campaign
+            </Link>
+          ) : funded ? (
+            <Link to={`/build/${campaignId}/fund`} className="btn btn-ghost">
+              <Icon name="arrowLeft" size={16} />
+              Back to the budget
+            </Link>
+          ) : campaignId ? (
+            <Link to="/build" className="btn btn-ghost">
+              <Icon name="arrowLeft" size={16} />
+              All campaigns
+            </Link>
+          ) : (
             <Link to="/build/new" className="btn btn-ghost">
               <Icon name="arrowLeft" size={16} />
               Change template
@@ -101,11 +145,20 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
           )
         }
       >
-        <p>Point it at your app, check the steps and prices, then lock the budget on the next screen.</p>
+        <p>{live ? "Testers already see this campaign. You can reword the title and the steps; prices, steps and places stay as testers joined them." : "Point it at your app, check the steps and prices, then lock the budget on the next screen."}</p>
       </PageHead>
 
       <form className="split split-wide" onSubmit={onSubmit} noValidate>
         <div className="stack stack-5">
+          {live ? (
+            <Banner tone="info" icon="lock" title="Prices, steps and places are locked while the campaign is live">
+              Testers joined on these terms and your budget is locked for them. To change them, close this campaign from its overview and start a new one.
+            </Banner>
+          ) : funded && campaign ? (
+            <Banner tone="info" icon="lock" title={`Your budget is locked in ${holdsOf(campaign).open === 1 ? "a hold" : `${holdsOf(campaign).open} holds`}`}>
+              Change anything and save, and Proba cancels those holds first; the money goes straight back to your wallet. Then you lock the new budget on the next screen. Leave without saving and nothing changes.
+            </Banner>
+          ) : null}
           {submitted && errorCount > 0 ? (
             <div className="banner banner-danger" tabIndex={-1} ref={summaryRef} role="alert">
               <Icon name="alert" size={18} />
@@ -127,11 +180,11 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
                 <input className="input" value={draft.title} onChange={(e) => dispatch({ type: "field", field: "title", value: e.target.value })} onBlur={touch("title")} maxLength={100} placeholder="Harbor Pay: first run and checkout" />
               </Field>
               <Field label="App address" hint="Testers open it in a new tab. Use the build you want tested." error={shown("appUrl")}>
-                <input className="input" type="url" inputMode="url" value={draft.appUrl} onChange={(e) => dispatch({ type: "field", field: "appUrl", value: e.target.value })} onBlur={touch("appUrl")} placeholder="https://" autoComplete="url" />
+                <input className="input" type="url" inputMode="url" disabled={live} value={draft.appUrl} onChange={(e) => dispatch({ type: "field", field: "appUrl", value: e.target.value })} onBlur={touch("appUrl")} placeholder="https://" autoComplete="url" />
               </Field>
               {needsAppNode(draft) ? (
                 <Field label="App's Fiber node public key" hint="The payment step pays an invoice from this node, and the preimage proves the tester paid it." error={shown("appNodePubkey")}>
-                  <input className="input mono-input" value={draft.appNodePubkey} onChange={(e) => dispatch({ type: "field", field: "appNodePubkey", value: e.target.value })} onBlur={touch("appNodePubkey")} spellCheck={false} autoCapitalize="off" placeholder="02 or 03, then 64 hex characters" />
+                  <input className="input mono-input" disabled={live} value={draft.appNodePubkey} onChange={(e) => dispatch({ type: "field", field: "appNodePubkey", value: e.target.value })} onBlur={touch("appNodePubkey")} spellCheck={false} autoCapitalize="off" placeholder="02 or 03, then 64 hex characters" />
                 </Field>
               ) : null}
             </div>
@@ -145,10 +198,10 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
             </div>
             <div className="panel-body stack stack-4">
               <Field label="How many testers" hint={draft.template === "play_pass" ? "Google Play asks for at least 12 opted in continuously for 14 days. 14 leaves room for drop-outs." : "Each tester can do each step up to the times you set below."} error={shown("testers")}>
-                <input className="input input-short" type="number" inputMode="numeric" min={1} max={500} value={draft.testers} onChange={(e) => dispatch({ type: "field", field: "testers", value: e.target.value })} onBlur={touch("testers")} />
+                <input className="input input-short" type="number" inputMode="numeric" min={1} max={500} disabled={live} value={draft.testers} onChange={(e) => dispatch({ type: "field", field: "testers", value: e.target.value })} onBlur={touch("testers")} />
               </Field>
               <label className="switch">
-                <input type="checkbox" role="switch" checked={draft.demoClock} onChange={(e) => dispatch({ type: "demoClock", value: e.target.checked })} aria-describedby="demo-clock-hint" />
+                <input type="checkbox" role="switch" disabled={live} checked={draft.demoClock} onChange={(e) => dispatch({ type: "demoClock", value: e.target.checked })} aria-describedby="demo-clock-hint" />
                 <span className="stack stack-1">
                   <span className="strong">Demo clock: 1 s = 1 h</span>
                   <span className="small ink-2" id="demo-clock-hint">
@@ -174,6 +227,7 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
                 index={i}
                 count={draft.steps.length}
                 rate={rate}
+                wordingOnly={live}
                 error={(f) => shown(`steps.${s.key}.${f}`)}
                 onTouch={(f) => touch(`steps.${s.key}.${f}`)()}
                 onChange={(patch) => dispatch({ type: "step", key: s.key, patch })}
@@ -181,7 +235,7 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
                 onMove={(dir) => dispatch({ type: "moveStep", key: s.key, dir })}
               />
             ))}
-            {draft.steps.length < 12 ? <AddStep kinds={missingKinds} onAdd={(kind) => dispatch({ type: "addStep", kind })} /> : null}
+            {draft.steps.length < 12 && !live ? <AddStep kinds={missingKinds} onAdd={(kind) => dispatch({ type: "addStep", kind })} /> : null}
           </section>
         </div>
 
@@ -219,9 +273,13 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
                   </dd>
                 </div>
               </dl>
+              {live ? (
+                <p className="small ink-2">This budget was locked when you published. If it runs low, add a tranche from Budget and tranches.</p>
+              ) : (
               <p className="small ink-2">
-                You lock {fmtUsd(budget.payoutsUsd)} ({ckbForUsd(budget.payoutsUsd, rate)} {UNIT}) in your own channel next. Steps that do not pass are never paid, and unused tranches return to you.
-              </p>
+                  You lock {fmtUsd(budget.payoutsUsd)} ({ckbForUsd(budget.payoutsUsd, rate)} {UNIT}) in your own channel next. Steps that do not pass are never paid, and unused tranches return to you.
+                </p>
+              )}
               <p className="xsmall muted">
                 Frozen rate ${rate} per CKB. {UNIT_CAP}, shown in dollars.
               </p>
@@ -234,13 +292,27 @@ function Editor({ initial, campaignId }: { initial: Draft; campaignId?: string }
               ) : null}
               <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
                 {busy ? <span className="spinner" aria-hidden="true" /> : null}
-                {busy ? "Saving" : "Save and fund"}
-                {!busy ? <Icon name="arrowRight" size={18} /> : null}
+                {busy ? "Saving" : live ? (changed ? "Save changes" : "Back to the campaign") : funded && !changed ? "Back to the budget" : "Save and fund"}
+                {!busy && !live ? <Icon name="arrowRight" size={18} /> : null}
               </button>
             </div>
           </section>
+          {campaign ? <DeleteCampaign c={campaign} className="btn btn-ghost btn-danger btn-block" /> : null}
         </aside>
       </form>
+      {campaign && funded ? (
+        <ChangeBudgetDialog
+          c={campaign}
+          open={releasing}
+          onClose={() => setReleasing(false)}
+          title="Save changes and release the budget?"
+          saving
+          then={() => {
+            setReleasing(false);
+            void save();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -255,11 +327,13 @@ function StepEditor({
   onChange,
   onRemove,
   onMove,
+  wordingOnly = false,
 }: {
   step: DraftStep;
   index: number;
   count: number;
   rate: number;
+  wordingOnly?: boolean;
   error: (field: "title" | "instructions" | "priceUsd" | "maxPerTester") => string | undefined;
   onTouch: (field: string) => void;
   onChange: (patch: Partial<DraftStep>) => void;
@@ -280,7 +354,7 @@ function StepEditor({
           </span>
           {step.kind === "daily_open" ? <span className="mock-tag">Demo mode</span> : null}
         </div>
-        <div className="row row-nowrap step-tools">
+        <div className="row row-nowrap step-tools" hidden={wordingOnly}>
           <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move step ${index + 1} up`}>
             <Icon name="arrowLeft" size={16} style={{ transform: "rotate(90deg)" }} />
           </button>
@@ -314,10 +388,10 @@ function StepEditor({
               )
             }
           >
-            <input className="input" type="number" inputMode="decimal" step="0.01" min={0.01} max={100} value={step.priceUsd} onChange={(e) => onChange({ priceUsd: e.target.value })} onBlur={() => onTouch("priceUsd")} />
+            <input className="input" type="number" inputMode="decimal" step="0.01" min={0.01} max={100} disabled={wordingOnly} value={step.priceUsd} onChange={(e) => onChange({ priceUsd: e.target.value })} onBlur={() => onTouch("priceUsd")} />
           </Field>
           <Field label="Times per tester" error={error("maxPerTester")} hint={step.kind === "daily_open" ? "One per day" : "Usually once"}>
-            <input className="input" type="number" inputMode="numeric" min={1} max={60} value={step.maxPerTester} onChange={(e) => onChange({ maxPerTester: e.target.value })} onBlur={() => onTouch("maxPerTester")} />
+            <input className="input" type="number" inputMode="numeric" min={1} max={60} disabled={wordingOnly} value={step.maxPerTester} onChange={(e) => onChange({ maxPerTester: e.target.value })} onBlur={() => onTouch("maxPerTester")} />
           </Field>
         </div>
         <details className="rule-details">

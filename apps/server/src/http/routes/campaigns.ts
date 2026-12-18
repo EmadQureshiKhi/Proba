@@ -41,7 +41,7 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get("/api/campaigns", async (req) => {
     const account = await requireAccount(ctx, req, "builder");
-    const rows = await ctx.db.selectFrom("campaign").selectAll().where("builder_id", "=", account.id).orderBy("created_at", "desc").limit(200).execute();
+    const rows = await ctx.db.selectFrom("campaign").selectAll().where("builder_id", "=", account.id).where("deleted_at", "is", null).orderBy("created_at", "desc").limit(200).execute();
     return { campaigns: await Promise.all(rows.map((c) => builderCampaignDto(ctx.db, c))) };
   });
 

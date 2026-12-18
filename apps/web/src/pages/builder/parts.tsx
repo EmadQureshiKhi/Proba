@@ -95,30 +95,32 @@ export function isSampleMerchant(pubkey: string): boolean {
 /** The three buckets every builder screen uses: locked, settled to testers, returned. */
 export function BudgetBuckets({ budget, rate }: { budget: BudgetDto; rate: number }) {
   return (
-    <div className="buckets">
-      <div className="bucket bucket-locked">
-        <div className="bucket-label">
-          <Icon name="lock" size={16} />
-          Locked, not sent
+    <div className="buckets-wrap">
+      <div className="buckets">
+        <div className="bucket bucket-locked">
+          <div className="bucket-label">
+            <Icon name="lock" size={16} />
+            Locked, not sent
+          </div>
+          <Money shannons={budget.lockedShannons} rate={rate} size="lg" />
+          <p className="bucket-note">Held in your own channel. Nobody has received it.</p>
         </div>
-        <Money shannons={budget.lockedShannons} rate={rate} size="lg" />
-        <p className="bucket-note">Held in your own channel. Nobody has received it.</p>
-      </div>
-      <div className="bucket bucket-settled">
-        <div className="bucket-label">
-          <Icon name="checkCircle" size={16} />
-          Settled to testers
+        <div className="bucket bucket-settled">
+          <div className="bucket-label">
+            <Icon name="checkCircle" size={16} />
+            Settled to testers
+          </div>
+          <Money shannons={budget.paidShannons} rate={rate} size="lg" />
+          <p className="bucket-note">Paid for approved steps, each with a receipt.</p>
         </div>
-        <Money shannons={budget.paidShannons} rate={rate} size="lg" />
-        <p className="bucket-note">Paid for approved steps, each with a receipt.</p>
-      </div>
-      <div className="bucket bucket-returned">
-        <div className="bucket-label">
-          <Icon name="refresh" size={16} />
-          Returned to you
+        <div className="bucket bucket-returned">
+          <div className="bucket-label">
+            <Icon name="refresh" size={16} />
+            Returned to you
+          </div>
+          <Money shannons={budget.returnedShannons} rate={rate} size="lg" />
+          <p className="bucket-note">Cancelled tranches and refunds. Never left you.</p>
         </div>
-        <Money shannons={budget.returnedShannons} rate={rate} size="lg" />
-        <p className="bucket-note">Cancelled tranches and refunds. Never left you.</p>
       </div>
     </div>
   );
@@ -159,21 +161,26 @@ export function BudgetMeter({ budget, rate, closed = false }: { budget: BudgetDt
 
 export type TrancheProgress = { state: "paying" | "sent" | "failed"; error?: string };
 
+/**
+ * The campaign's tranches, numbered in the order shown. Hold invoices cancelled before the wallet ever paid them (a
+ * budget change before publishing) held no money and are left out.
+ */
 export function TrancheList({ tranches, rate, progress, onRetry }: { tranches: TrancheDto[]; rate: number; progress?: Record<string, TrancheProgress>; onRetry?: (t: TrancheDto) => void }) {
-  if (tranches.length === 0) return null;
+  const shown = tranches.filter((t) => !((t.status === "cancelled" || t.status === "expired") && t.tlcExpiryAt === null));
+  if (shown.length === 0) return null;
   return (
     <ol className="tranche-list">
-      {tranches.map((t) => {
+      {shown.map((t, i) => {
         const p = progress?.[t.id];
         const local = t.status === "requested" ? p : undefined;
         return (
           <li key={t.id} className={`tranche tranche-${t.status}`}>
             <div className="tranche-idx" aria-hidden="true">
-              {t.idx}
+              {i + 1}
             </div>
             <div className="tranche-main">
               <div className="row row-between">
-                <span className="strong">Tranche {t.idx}</span>
+                <span className="strong">Tranche {i + 1}</span>
                 <Money shannons={t.amountShannons} rate={rate} inline />
               </div>
               <div className="row tranche-state">

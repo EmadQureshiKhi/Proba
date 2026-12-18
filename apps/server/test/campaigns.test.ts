@@ -117,7 +117,7 @@ describe("read and edit", () => {
     expect(list.body.campaigns.map((c) => c.id)).toEqual([theirs.id]);
   });
 
-  it("edits a draft, keeps fields not sent, re-runs the policy check, and refuses after funding", async () => {
+  it("edits a draft, keeps fields not sent, re-runs the policy check, and refuses while holds are locked", async () => {
     const c = await createDraft(env.h, builder, { demoClock: true });
     const res = await call<BuilderCampaignDto>(env.h, "PATCH", `/api/campaigns/${c.id}`, { user: builder, body: { title: "Acme wallet beta 2", testers: 7 } });
     expect(res.status).toBe(200);
@@ -136,9 +136,10 @@ describe("read and edit", () => {
     expect(errorCode(breach)).toBe("policy_breach");
 
     await fund(env.h, c.id);
+    // While holds are locked the builder changes the budget first (POST /unfund), which makes it a draft again.
     const late = await call(env.h, "PATCH", `/api/campaigns/${c.id}`, { user: builder, body: { title: "Too late now" } });
     expect(late.status).toBe(409);
-    expect(errorCode(late)).toBe("not_draft");
+    expect(errorCode(late)).toBe("funding");
   });
 
   it("shows tranches with exact send params for requested ones, and the budget", async () => {

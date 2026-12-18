@@ -454,7 +454,7 @@ a.campaign-ref:hover {
 .campaign-cols,
 .campaign-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 76px 76px 128px 116px;
+  grid-template-columns: minmax(0, 1fr) 76px 76px 76px 128px 156px;
   gap: var(--s4);
   align-items: center;
   padding-left: var(--panel-x);
@@ -563,6 +563,22 @@ a.campaign-ref:hover {
   color: var(--ink-2);
   white-space: nowrap;
 }
+/* The CTA label and the actions menu; the menu sits above the title's full-row link. */
+.campaign-row-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-right: -8px;
+}
+.campaign-row-end .actions-menu {
+  position: relative;
+  z-index: 1;
+}
+/* An open menu sits above the next rows and their buttons. */
+.campaign-row:has(.actions-menu-pop) {
+  z-index: 2;
+}
 .campaign-row:hover .campaign-row-cta {
   color: var(--ink);
 }
@@ -602,10 +618,9 @@ a.campaign-ref:hover {
     text-transform: uppercase;
     color: var(--ink-3);
   }
-  .campaign-row-cta {
+  .campaign-row-end {
     grid-column: 2;
     grid-row: 1;
-    padding-top: 2px;
   }
 }
 @container builder (max-width: 520px) {
@@ -614,9 +629,6 @@ a.campaign-ref:hover {
   }
   .campaign-row-cta {
     display: none;
-  }
-  .campaign-row {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -835,7 +847,11 @@ a.campaign-ref:hover {
   font-size: var(--text-xs);
   color: var(--ink-2);
 }
-@container builder (max-width: 640px) {
+/* The buckets follow the width of their own column: beside the publish card it is narrower than the page. */
+.buckets-wrap {
+  container: buckets / inline-size;
+}
+@container buckets (max-width: 600px) {
   .buckets {
     grid-template-columns: minmax(0, 1fr);
   }

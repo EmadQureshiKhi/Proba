@@ -7,6 +7,7 @@
  *   record: npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>   (a step recorded in the page)
  *   mainnet-tester: npx tsx tests/e2e/journey-real.ts mainnet-tester <campaign-slug>   (real CKB; see the function)
  *   reload-payout: npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>   (a page reload races an approval)
+ *   budget-change: npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>   (too big a budget, change it, reword, delete)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -423,6 +424,111 @@ async function builderSetup(appPubkey: string, spec: CampaignSpec = {}) {
   const campaignPath = new URL(page.url()).pathname;
   console.log(`  builder: live at ${link} in ${Math.round((Date.now() - t0) / 1000)} s`);
   return { ctx, page, slug: link.replace(/^.*\/c\//, "").trim(), campaignPath };
+}
+
+/**
+ * A builder is never stuck on the funding page: a budget far beyond the wallet fails to lock; the builder changes the
+ * tranches (every hold cancelled), goes back to the steps with everything kept, lowers the budget, funds and
+ * publishes; then rewords the live campaign from the campaign list, deletes a second, unpublished campaign, and closes.
+ */
+/** The tranche picker is a range input: Home, then one step right per extra tranche. */
+async function setTranches(page: Page, n: number) {
+  const range = page.getByLabel("Number of tranches");
+  await range.focus();
+  await range.press("Home");
+  for (let i = 1; i < n; i++) await range.press("ArrowRight");
+  await expect(range).toHaveValue(String(n));
+}
+
+async function budgetChange(appPubkey: string) {
+  const { ctx, page } = await profile("builder");
+  await page.goto(`${BASE}/`);
+  await page.getByRole("link", { name: /I build apps/ }).first().click();
+  await page.getByLabel("Display name").fill("Journey Builder");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: "Pick a template" })).toBeVisible({ timeout: 60_000 });
+  await page.locator("article.template-card").filter({ hasText: "Validation pack" }).getByRole("link", { name: "Use template" }).click();
+  await page.getByLabel("Campaign title").fill("Journey: too big a budget");
+  await page.getByLabel("App address").fill(`${BASE}/sample-shop.html`);
+  const appNode = page.getByLabel("App's Fiber node public key");
+  if (await appNode.isVisible().catch(() => false)) await appNode.fill(appPubkey);
+  // About $100 for 20 testers: far more than a builder wallet's channel holds.
+  await page.getByLabel("How many testers").fill("20");
+  await page.getByLabel("Pay per approved step").first().fill("5");
+  const demo = page.getByRole("switch");
+  if (!(await demo.isChecked())) await demo.check();
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
+  await setTranches(page, 5);
+  await page.getByRole("button", { name: "Create 5 hold invoices" }).click();
+  const fund = page.getByRole("button", { name: "Fund with my wallet" });
+  await expect(fund).toBeEnabled({ timeout: 480_000 });
+  await fund.click();
+  await expect(page.getByText("Budget too large for your wallet?")).toBeVisible({ timeout: 120_000 });
+  await snap(page, "bc-too-big");
+  console.log("  reproduced: a budget beyond the wallet fails to lock");
+
+  // Way out 1: change the tranches. Every hold is cancelled and the picker is back.
+  await page.getByRole("button", { name: "Change the tranches" }).click();
+  await page.getByRole("button", { name: "Cancel the holds and continue" }).click();
+  await expect(page.getByLabel("Number of tranches")).toBeVisible({ timeout: 30_000 });
+  await snap(page, "bc-picker-again");
+
+  // Way out 2: back to the steps, with everything as saved; lower the budget.
+  await page.getByRole("link", { name: "Back to steps" }).click();
+  await expect(page.getByLabel("Campaign title")).toHaveValue("Journey: too big a budget", { timeout: 30_000 });
+  await expect(page.getByLabel("How many testers")).toHaveValue("20");
+  await page.getByLabel("How many testers").fill("1");
+  await page.getByLabel("Pay per approved step").first().fill("0.50");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
+  await setTranches(page, 2);
+  await page.getByRole("button", { name: "Create 2 hold invoices" }).click();
+  await expect(fund).toBeEnabled({ timeout: 120_000 });
+  await fund.click();
+  await expect(page.getByText("Locked, not sent").nth(1)).toBeVisible({ timeout: 120_000 });
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible({ timeout: 30_000 });
+  console.log("  lowered the budget from the steps, funded 2 tranches and published");
+
+  // Live: reword it from the campaign list's menu; prices stay locked.
+  await nav(page, "Campaigns");
+  const row = page.locator("li.campaign-row").filter({ hasText: "Journey: too big a budget" });
+  await row.getByRole("button", { name: /Actions for/ }).click();
+  await page.getByRole("menuitem", { name: "Edit wording" }).click();
+  await expect(page.getByLabel("Pay per approved step").first()).toBeDisabled({ timeout: 30_000 });
+  await page.getByLabel("Campaign title").fill("Journey: right-sized budget");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Changes saved. Testers see the new wording now.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Journey: right-sized budget" })).toBeVisible();
+  await snap(page, "bc-reworded");
+
+  // A second campaign, never published, deleted from the list after its hold invoices exist.
+  await page.goto(`${BASE}/build/new`);
+  await page.locator("article.template-card").filter({ hasText: "Validation pack" }).getByRole("link", { name: "Use template" }).click();
+  await page.getByLabel("Campaign title").fill("Journey: delete me");
+  await page.getByLabel("App address").fill(`${BASE}/sample-shop.html`);
+  if (await appNode.isVisible().catch(() => false)) await appNode.fill(appPubkey);
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await page.getByRole("button", { name: /Create \d+ hold invoices?/ }).click();
+  await expect(page.getByText("Waiting for payment").first()).toBeVisible({ timeout: 30_000 });
+  await nav(page, "Campaigns");
+  const doomed = page.locator("li.campaign-row").filter({ hasText: "Journey: delete me" });
+  await doomed.getByRole("button", { name: /Actions for/ }).click();
+  await page.getByRole("menuitem", { name: "Delete campaign" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete campaign" }).click();
+  await expect(doomed).toHaveCount(0, { timeout: 30_000 });
+  console.log("  deleted an unpublished campaign from the list");
+
+  // Close the live one (renamed above) from its menu so no hold is left on the hub.
+  const renamed = page.locator("li.campaign-row").filter({ hasText: "Journey: right-sized budget" });
+  await renamed.getByRole("button", { name: /Actions for/ }).click();
+  await page.getByRole("menuitem", { name: "Close campaign" }).click();
+  await page.getByRole("button", { name: "Close and return unused budget" }).click();
+  await expect(page.getByText(/Closed|Closing/).first()).toBeVisible({ timeout: 120_000 });
+  await snap(page, "bc-closed");
+  await ctx.close();
 }
 
 /** A new tester joins a campaign with a passkey and waits until their wallet can be paid. */
@@ -883,7 +989,9 @@ else if (mode === "record") {
   await t.ctx.close();
   await b.ctx.close();
 }
-else if (mode === "builder") {
+else if (mode === "budget-change") {
+  await budgetChange(arg!);
+} else if (mode === "builder") {
   const b = await builderSetup(arg!);
   const t = await testerFirstRun(b.slug);
   await builderReviewAndClose(b, t.page);
@@ -894,6 +1002,6 @@ else if (mode === "builder") {
   await snap(b.page, "b-wallet-refund");
   await t.ctx.close();
   await b.ctx.close();
-} else throw new Error("usage: journey-real.ts tester <slug> | builder <app-node-pubkey> | failures <app-node-pubkey>");
+} else throw new Error("usage: journey-real.ts tester <slug> | builder <app-node-pubkey> | budget-change <app-node-pubkey> | failures <app-node-pubkey>");
 console.log("journey passed");
 process.exit(0);

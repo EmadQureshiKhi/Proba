@@ -20,7 +20,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { payoutDescription, trancheDescription, STEP_RULES, TEMPLATES } from "@proba/shared";
 import type { Db, Tx } from "../db/index.js";
 import { sql } from "../db/index.js";
-import type { Campaign, Payout, Tranche } from "../db/types.js";
+import type { Campaign, Payout, Tranche, TrancheStatus } from "../db/types.js";
 import type { HubFiber } from "../fiber/hub.js";
 import { RpcTransportError } from "../fiber/rpc.js";
 import type { EventBus } from "./events.js";
@@ -43,6 +43,8 @@ const MAX_HOLD_MS = 8n * DAY_MS;
 const MIN_HOLD_MS = DAY_MS;
 const MAX_TRANCHES = 10;
 const MAX_TRANCHES_TOTAL = 100;
+/** Tranche states that hold no money and never will again. */
+const ENDED: TrancheStatus[] = ["cancelled", "expired", "failed"];
 
 export interface HoldPlan {
   holdMs: bigint;
@@ -111,16 +113,23 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
    * on a funded or live campaign `count` more tranches of the same size are added.
    */
   async requestTranches(campaignId: string, builderId: string, count: number): Promise<Tranche[]> {
+    return this.fundingLock(campaignId, () => this.requestTranchesLocked(campaignId, builderId, count));
+  }
+
+  private async requestTranchesLocked(campaignId: string, builderId: string, count: number): Promise<Tranche[]> {
     if (count < 1 || count > MAX_TRANCHES) throw badRequest("bad_count", `Request 1 to ${MAX_TRANCHES} tranches.`);
     const { budget, largestStep, campaign } = await this.campaignBudgetShannons(campaignId);
     if (campaign.builder_id !== builderId) throw badRequest("not_owner", "Not your campaign.");
+    if (campaign.deleted_at) throw conflict("deleted", "This campaign was deleted.");
     if (!["draft", "funding", "live"].includes(campaign.status)) throw conflict("bad_status", "This campaign can no longer be funded.");
     if (budget <= 0n) throw badRequest("no_budget", "Add at least one paid step first.");
     const steps = await this.db.selectFrom("step_def").select(["kind"]).where("campaign_id", "=", campaignId).execute();
     const longestTimeoutS = Math.max(0, ...steps.map((s) => STEP_RULES[s.kind].autoApproveAfterS ?? 0));
     const plan = holdPlan(campaign, longestTimeoutS);
-    const existing = await this.db.selectFrom("tranche").select(["idx", "amount_shannons"]).where("campaign_id", "=", campaignId).orderBy("idx", "desc").execute();
-    if (existing.length + count > MAX_TRANCHES_TOTAL) throw conflict("too_many_tranches", "This campaign has the maximum number of tranches.");
+    const existing = await this.db.selectFrom("tranche").select(["idx", "status"]).where("campaign_id", "=", campaignId).orderBy("idx", "desc").execute();
+    // Holds cancelled by a budget change, or that expired or failed, no longer count; their numbers are not reused.
+    const activeCount = existing.filter((t) => !ENDED.includes(t.status)).length;
+    if (activeCount + count > MAX_TRANCHES_TOTAL) throw conflict("too_many_tranches", "This campaign has the maximum number of tranches.");
     let size = campaign.tranche_shannons > 0n ? campaign.tranche_shannons : ceilCkb(budget / BigInt(count) + (budget % BigInt(count) === 0n ? 0n : 1n));
     if (size < largestStep) size = largestStep;
     const created: Tranche[] = [];
@@ -167,7 +176,7 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       .updateTable("campaign")
       .set({
         status: campaign.status === "draft" ? "funding" : campaign.status,
-        tranche_count: existing.length + count,
+        tranche_count: activeCount + count,
         tranche_shannons: size,
         hold_ms: plan.holdMs,
         updated_at: this.now(),
@@ -454,6 +463,62 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       await this.db.insertInto("ops_alert").values({ kind: "tranche_lost", message: `Tranche ${t.idx} of campaign ${t.campaign_id} could not be settled`, data: JSON.stringify({ trancheId: t.id }) }).execute();
     }
     return result;
+  }
+
+  /** Serialise everything that creates or cancels a campaign's holds: requests, budget changes and deletion. */
+  private async fundingLock<T>(campaignId: string, fn: () => Promise<T>): Promise<T> {
+    return this.db.connection().execute(async (conn) => {
+      const key = `funding:${campaignId}`;
+      await sql`SELECT pg_advisory_lock(hashtext(${key}))`.execute(conn);
+      try {
+        return await fn();
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtext(${key}))`.execute(conn);
+      }
+    });
+  }
+
+  /**
+   * Undo the funding of a campaign that was never published: cancel every hold (the money goes straight back to the
+   * builder's channel) and put the campaign back to draft, so the steps, places and tranches can change; or delete it.
+   * The campaign row stays locked throughout (FOR NO KEY UPDATE, so the cancels' ledger rows can still reference it),
+   * so it cannot be published halfway. If a hold cannot be cancelled yet
+   * (the hub did not answer), nothing changes and the builder is asked to try again.
+   */
+  async releaseUnpublished(campaignId: string, then: "draft" | "deleted"): Promise<Campaign> {
+    return this.fundingLock(campaignId, () =>
+      this.db.transaction().execute(async (tx) => {
+        const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).where("deleted_at", "is", null).forNoKeyUpdate().executeTakeFirst();
+        if (!c) throw conflict("not_found", "This campaign no longer exists.");
+        if (c.status !== "draft" && c.status !== "funding") {
+          throw conflict(
+            "published",
+            then === "deleted" ? "A published campaign cannot be deleted: testers joined it and its report stays public. Close it instead." : "A published campaign's budget cannot be changed; add tranches instead.",
+          );
+        }
+        const open = await this.db.selectFrom("tranche").selectAll().where("campaign_id", "=", campaignId).where("status", "not in", ENDED).orderBy("idx").execute();
+        if (open.some((t) => t.status === "settling" || t.status === "settled")) throw conflict("holds_in_use", "Part of this budget has already been paid out, so it cannot be released.");
+        for (const t of open) await this.cancelHold(t, then === "deleted" ? "campaign deleted" : "budget changed");
+        const left = await this.db.selectFrom("tranche").select(["idx", "status"]).where("campaign_id", "=", campaignId).where("status", "not in", ENDED).execute();
+        if (left.length) throw conflict("holds_pending", "Proba could not cancel every hold just now. Nothing was changed; please try again in a minute.");
+        const updated = await tx
+          .updateTable("campaign")
+          .set({ status: "draft", tranche_count: 0, tranche_shannons: 0n, hold_ms: 0n, updated_at: this.now(), ...(then === "deleted" ? { deleted_at: this.now() } : {}) })
+          .where("id", "=", campaignId)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        await appendLedger(tx, {
+          campaignId,
+          type: then === "deleted" ? "campaign.deleted" : "campaign.unfunded",
+          refId: campaignId,
+          data: { cancelledTranches: open.map((t) => t.idx), releasedShannons: open.filter((t) => t.status === "received").reduce((a, t) => a + t.amount_shannons, 0n).toString() },
+        });
+        return updated;
+      }),
+    ).then((c) => {
+      this.bus.publish({ type: "campaign.updated", campaignId });
+      return c;
+    });
   }
 
   /** Cancel a hold that is not needed. Errors are resolved by asking the hub what the invoice's status is. */

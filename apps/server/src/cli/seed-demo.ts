@@ -45,7 +45,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 // 2. Reuse a live demo campaign or create one. Half-funded leftovers (a failed earlier run) are closed, which
 //    cancels their holds and returns the funds to the demo builder.
-for (const stale of await db.selectFrom("campaign").select(["id", "slug"]).where("builder_id", "=", account.id).where("demo", "=", true).where("status", "in", ["draft", "funding"]).execute()) {
+for (const stale of await db.selectFrom("campaign").select(["id", "slug"]).where("builder_id", "=", account.id).where("demo", "=", true).where("deleted_at", "is", null).where("status", "in", ["draft", "funding"]).execute()) {
   const tranches = await db.selectFrom("tranche").select("status").where("campaign_id", "=", stale.id).execute();
   if (tranches.length > 0 && tranches.every((t) => t.status === "received")) {
     // Fully funded by an earlier run (the demo funder finished the job): publish it rather than start over.

@@ -165,7 +165,8 @@ export function budgetOf(c: MCampaign, d: MDB = getDb()): BudgetDto {
   // A settling tranche has not moved yet, so it still counts as locked.
   const locked = sum(c.tranches.filter((t) => t.status === "received" || t.status === "settling").map((t) => t.amountShannons));
   const settled = sum(c.tranches.filter((t) => t.status === "settled").map((t) => t.amountShannons));
-  const cancelled = sum(c.tranches.filter((t) => t.status === "cancelled" || t.status === "expired").map((t) => t.amountShannons));
+  // Like the server: only holds that locked money (they have a TLC deadline) count as returned.
+  const cancelled = sum(c.tranches.filter((t) => (t.status === "cancelled" || t.status === "expired") && t.tlcExpiryAt !== null).map((t) => t.amountShannons));
   const payouts = d.payouts.filter((p) => p.campaignId === c.id);
   const paid = sum(payouts.filter((p) => p.status === "paid" && p.kind !== "refund").map((p) => p.amountShannons));
   const owed = sum(payouts.filter((p) => p.status !== "paid" && p.kind !== "refund").map((p) => p.amountShannons));
