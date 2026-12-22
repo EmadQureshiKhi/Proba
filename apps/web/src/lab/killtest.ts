@@ -179,7 +179,7 @@ export async function payMerchant(mode: "trampoline" | "direct" = "trampoline") 
   if (!node) throw new Error("not set up");
   const hub = await api<HubInfo>("/api/hub");
   const { invoice, merchantPubkey } = await api<{ invoice: string; merchantPubkey: string }>("/api/lab/merchant-invoice", { method: "POST" });
-  const payee = await node.invoicePayee(invoice);
+  const { payee } = await node.invoiceTarget(invoice);
   const t0 = Date.now();
   const sent = await node.payInvoice(invoice, mode === "trampoline" ? { trampolineHops: [hub.pubkey], maxFeeShannons: 10_000_000n } : {});
   let p = await node.payment(sent.paymentHash);

@@ -103,6 +103,8 @@ export interface HubFiber {
   getPayment(paymentHash: string): Promise<PaymentState | null>;
   listChannels(p?: { pubkey?: string; includeClosed?: boolean }): Promise<HubChannel[]>;
   listPeers(): Promise<Array<{ pubkey: string; address: string }>>;
+  /** What the network's public graph says about a node: announced, and how many public channels it has open. */
+  graphNode(pubkey: string): Promise<{ announced: boolean; name: string | null; publicChannels: number }>;
   connectPeer(address: string): Promise<void>;
   openChannel(p: { pubkey: string; fundingAmount: bigint; isPublic: boolean }): Promise<string>;
   /** Close a channel; force when the peer cannot cooperate (its node lost the channel's state). */
@@ -298,6 +300,34 @@ export class RpcHub implements HubFiber {
   async listPeers(): Promise<Array<{ pubkey: string; address: string }>> {
     const r = await this.rpc.call<{ peers: Array<{ pubkey: string; address: string }> }>("list_peers");
     return r.peers;
+  }
+
+  async graphNode(pubkey: string): Promise<{ announced: boolean; name: string | null; publicChannels: number }> {
+    const key = pubkey.replace(/^0x/, "").toLowerCase();
+    // The testnet graph is a few hundred entries; a page cap keeps a runaway graph from holding the hub.
+    const pages = async <T>(method: string, field: string, use: (row: T) => void) => {
+      let after: string | undefined;
+      for (let page = 0; page < 20; page++) {
+        const r = await this.rpc.call<Record<string, unknown>>(method, [{ limit: "0x1f4", ...(after ? { after } : {}) }]);
+        const rows = (r[field] as T[] | undefined) ?? [];
+        rows.forEach(use);
+        const last = r.last_cursor as string | undefined;
+        if (rows.length < 500 || !last || last === after) return;
+        after = last;
+      }
+    };
+    let name: string | null = null;
+    let announced = false;
+    await pages<{ pubkey?: string; node_id?: string; node_name?: string }>("graph_nodes", "nodes", (n) => {
+      if ((n.pubkey ?? n.node_id ?? "").replace(/^0x/, "").toLowerCase() !== key) return;
+      announced = true;
+      name = n.node_name || null;
+    });
+    let publicChannels = 0;
+    await pages<{ node1: string; node2: string }>("graph_channels", "channels", (c) => {
+      if ([c.node1, c.node2].some((p) => p.replace(/^0x/, "").toLowerCase() === key)) publicChannels++;
+    });
+    return { announced, name, publicChannels };
   }
 
   async connectPeer(address: string): Promise<void> {

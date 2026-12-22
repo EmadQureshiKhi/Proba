@@ -8,6 +8,7 @@
  *   mainnet-tester: npx tsx tests/e2e/journey-real.ts mainnet-tester <campaign-slug>   (real CKB; see the function)
  *   reload-payout: npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>   (a page reload races an approval)
  *   budget-change: npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>   (too big a budget, change it, reword, delete)
+ *   partner-pay: npx tsx tests/e2e/journey-real.ts partner-pay   (an app with its own node: paste its invoice, pay both ways; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -17,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { appInvoice, labCampaign, nodePubkey, payFrom } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -973,11 +975,66 @@ async function reloadDuringPayout(appPubkey: string) {
 }
 
 const [mode, arg] = process.argv.slice(2);
+/**
+ * An app that sells through its own Fiber node: the tester pastes the app's invoice, sees what is wrong with a bad
+ * one, pays the first from the Proba wallet and proves the second, paid from another wallet, with its preimage.
+ */
+async function partnerPay() {
+  const c = await labCampaign({
+    title: "Journey: partner app checkout",
+    appNodePubkey: await nodePubkey("partner"),
+    steps: [{ kind: "make_payment", title: "Buy one play", instructions: "Pay for one play in the app.", priceUsd: 0.5, maxPerTester: 2 }],
+  });
+  const { ctx, page } = await joinCampaign(c.slug, "partner", "Partner Tester");
+  const field = page.getByLabel("The app's invoice");
+  const start = async () => {
+    await nav(page, "Tasks");
+    await page.getByRole("link", { name: "Start: Buy one play" }).click();
+    await page.getByRole("button", { name: "Start this step" }).click();
+    await expect(field).toBeVisible();
+    await expect(page.getByRole("button", { name: "Get the app's invoice" })).toHaveCount(0);
+  };
+  await start();
+  await field.fill("not an invoice");
+  await expect(page.getByText(/That is not a Fiber invoice/)).toBeVisible();
+  await field.fill(await appInvoice("merchant", 3));
+  await expect(page.getByText(/not issued by the app under test/)).toBeVisible();
+  await snap(page, "pp-wrong-app");
+  await field.fill(await appInvoice("partner", 3));
+  await expect(page.getByText("3 testnet CKB")).toBeVisible();
+  await snap(page, "pp-invoice-checked");
+  await page.getByRole("button", { name: "Pay with my wallet" }).click();
+  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pp-paid-from-wallet");
+  console.log("  invoice pasted and paid from the Proba wallet");
+
+  await start();
+  const invoice = await appInvoice("partner", 2);
+  await field.fill(invoice);
+  await expect(page.getByText("2 testnet CKB")).toBeVisible();
+  const preimage = await payFrom("builder", invoice);
+  await page.getByLabel("Preimage").fill(`00${preimage.slice(4)}`);
+  await page.getByRole("button", { name: "Check the payment" }).click();
+  await expect(page.getByText(/The preimage does not match this invoice/)).toBeVisible();
+  await page.getByLabel("Preimage").fill(preimage);
+  await page.getByRole("button", { name: "Check the payment" }).click();
+  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pp-paid-in-app");
+  console.log("  paid in the app, proven by the pasted preimage");
+  await ctx.close();
+  await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);
 else if (mode === "playpass") await playPass(arg!);
 else if (mode === "custodial") await custodial(arg!);
+else if (mode === "partner-pay") await partnerPay();
 else if (mode === "signin") await signInAgain();
 else if (mode === "operator-invite") await operatorInvite(arg!);
 else if (mode === "mainnet-rules") await mainnetRules(arg!);

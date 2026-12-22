@@ -143,7 +143,7 @@ export async function submitClaim(ctx: Ctx, account: Account, claimId: string, b
   if (step.kind === "make_payment" && ctx.paymentSteps && body.paymentProof) {
     const proof = normalisePaymentProof(body.paymentProof);
     const v = await ctx.paymentSteps.verifyProof(campaign, claim, proof);
-    if (!v.ok) throw badRequest("payment_not_verified", v.reason);
+    if (!v.ok) throw badRequest("payment_not_verified", v.reason, { why: v.code });
     paymentProof = { ...proof, paymentHash: v.paymentHash.toLowerCase() };
   }
 

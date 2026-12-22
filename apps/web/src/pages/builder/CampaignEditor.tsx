@@ -13,6 +13,7 @@ import { PageHead } from "../../ui/PageHead";
 import { ErrorState, PageLoading } from "../../ui/States";
 import { UNIT, UNIT_CAP } from "../../lib/network";
 import { Banner } from "../../ui/States";
+import { AppNodeNote } from "./AppNodeNote";
 import { ChangeBudgetDialog, DeleteCampaign, holdsOf } from "./CampaignActions";
 
 export function CampaignEditor() {
@@ -187,6 +188,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                   <input className="input mono-input" disabled={live} value={draft.appNodePubkey} onChange={(e) => dispatch({ type: "field", field: "appNodePubkey", value: e.target.value })} onBlur={touch("appNodePubkey")} spellCheck={false} autoCapitalize="off" placeholder="02 or 03, then 64 hex characters" />
                 </Field>
               ) : null}
+              {needsAppNode(draft) ? <AppNodeNote pubkey={draft.appNodePubkey} /> : null}
             </div>
           </section>
 
@@ -342,17 +344,22 @@ function StepEditor({
 }) {
   const rule = STEP_RULES[step.kind];
   const price = Number(step.priceUsd);
+  // Testers see the builder's title, so the card is headed by it too; the type is a small tag beside it.
+  const name = step.title.trim() || rule.label;
   return (
-    <article className="card step-card" aria-label={`Step ${index + 1}: ${rule.label}`}>
+    <article className="card step-card" aria-label={`Step ${index + 1}: ${name}`}>
       <div className="card-head">
         <div className="row row-nowrap step-head-title">
           <span className="step-icon" aria-hidden="true">
             <Icon name={STEP_ICON[step.kind]} size={16} />
           </span>
-          <span className="strong truncate">
-            {index + 1}. {rule.label}
-          </span>
-          {step.kind === "daily_open" ? <span className="mock-tag">Demo mode</span> : null}
+          <div className="step-head-name">
+            <span className="strong truncate">
+              {index + 1}. {name}
+            </span>
+            {rule.label !== name ? <span className="badge badge-neutral step-type">{rule.label}</span> : null}
+            {step.kind === "daily_open" ? <span className="mock-tag">Demo mode</span> : null}
+          </div>
         </div>
         <div className="row row-nowrap step-tools" hidden={wordingOnly}>
           <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move step ${index + 1} up`}>

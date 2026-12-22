@@ -127,6 +127,7 @@ function baseDto(c: MCampaign): CampaignDto {
     title: c.title,
     appUrl: c.appUrl,
     appNodePubkey: c.appNodePubkey,
+    sampleMerchant: c.appNodePubkey === SAMPLE_MERCHANT_PUBKEY,
     status: c.status,
     ckbUsdRate: c.ckbUsdRate,
     testerCap: c.testerCap,
@@ -821,6 +822,7 @@ route("POST", "/api/claims/:id/payment-invoice", async (_r, p) => {
   const { c } = stepOf(claim.stepId);
   const existing = Object.entries(db().appInvoices).find(([, v]) => v.claimId === claim.id);
   const sample = c.appNodePubkey === SAMPLE_MERCHANT_PUBKEY;
+  if (!sample) throw conflict("app_issues_invoices", "This app issues its own invoices: pay inside the app, then paste the invoice and preimage.");
   if (existing && !config.wrongNetwork) return { invoice: existing[0], amountShannons: existing[1].amountShannons, sampleMerchant: sample, payeeName: sample ? "Proba sample merchant" : c.title };
   const preimage = `0x${liveRandomHex(32)}`;
   const paymentHash = `0x${await sha256HexOf(hexToBytes(preimage))}`;
@@ -828,6 +830,27 @@ route("POST", "/api/claims/:id/payment-invoice", async (_r, p) => {
   const amountShannons = "4000000000";
   db().appInvoices[invoice] = { preimage, paymentHash, claimId: claim.id, amountShannons };
   return { invoice, amountShannons, sampleMerchant: sample, payeeName: sample ? "Proba sample merchant" : c.title };
+});
+/** A partner app's invoice: any text with the right prefix is one, and its preimage is the text's own hash. */
+route("POST", "/api/claims/:id/payment-check", async (req, p) => {
+  const a = account();
+  const claim = db().claims.find((c) => c.id === p.id && c.testerId === a.id);
+  if (!claim) throw notFound("Claim not found");
+  const { invoice, preimage } = req.body as { invoice: string; preimage?: string };
+  const refuse = (why: string, message: string) => bad("payment_not_verified", message, { why });
+  if (/^fibb/i.test(invoice)) throw refuse("wrong_network", "This is a mainnet invoice, and this campaign runs on testnet. Switch the app to testnet and pay a new invoice there.");
+  if (!/^fibt/i.test(invoice)) throw refuse("not_an_invoice", 'That is not a Fiber invoice. Copy the whole text from the app: it starts with "fibt".');
+  const expected = `0x${await sha256HexOf(invoice)}`;
+  if (preimage && preimage.replace(/^0x/, "").toLowerCase() !== expected.slice(2)) throw refuse("wrong_preimage", "The preimage does not match this invoice, so the payment is not proven. Copy both from the same payment.");
+  const known = (db().appInvoices[invoice] ??= { preimage: expected, paymentHash: `0x${await sha256HexOf(hexToBytes(expected))}`, claimId: claim.id, amountShannons: "4000000000" });
+  save();
+  return { amountShannons: known.amountShannons, paymentHash: known.paymentHash, expiresAt: isoIn(3600), expired: /expired/i.test(invoice), paid: Boolean(preimage) };
+});
+route("GET", "/api/app-nodes/:pubkey", (_r, p) => {
+  const pubkey = p.pubkey!.replace(/^0x/, "").toLowerCase();
+  const sampleMerchant = pubkey === SAMPLE_MERCHANT_PUBKEY;
+  const known = sampleMerchant || pubkey.endsWith("ab");
+  return { pubkey, sampleMerchant, announced: known, name: null, publicChannels: known ? 2 : 0, hubChannel: sampleMerchant };
 });
 route("POST", "/api/claims/:id/attest", async (_r, p) => {
   const a = account();

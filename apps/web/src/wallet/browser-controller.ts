@@ -634,10 +634,16 @@ export class BrowserWalletController implements WalletController {
     const node = this.requireNode();
     // A browser node has no network graph: anything not payable to the hub itself goes through the hub as a
     // trampoline, which knows its own private channel to the payee (e.g. the app under test).
-    const payee = await node.invoicePayee(invoice).catch(() => null);
+    const target = await node.invoiceTarget(invoice).catch(() => null);
+    const payee = target?.payee ?? null;
     const hub = await api<HubInfo>("/api/hub");
     const viaHub = payee && payee !== hub.pubkey.replace(/^0x/, "").toLowerCase() ? { trampolineHops: [hub.pubkey], maxFeeShannons: 10_000_000n } : {};
-    const sent = await node.payInvoice(invoice, { tlcExpiryLimitMs: opts.tlcExpiryLimitMs, ...viaHub });
+    // Already paid, or on its way (the page was reloaded, or the button pressed twice): follow that payment instead.
+    const before = target ? await node.payment(target.paymentHash) : null;
+    const sent =
+      target && before && before.status !== "Failed"
+        ? { paymentHash: target.paymentHash, status: before.status }
+        : await node.payInvoice(invoice, { tlcExpiryLimitMs: opts.tlcExpiryLimitMs, ...viaHub });
     const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
     let last: PayResult = { paymentHash: sent.paymentHash, status: sent.status as PayResult["status"], preimage: null, failedError: null };
     while (Date.now() < deadline) {

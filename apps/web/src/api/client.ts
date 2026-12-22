@@ -8,14 +8,25 @@ export class ApiCallError extends Error {
 }
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(path, {
-    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-    headers: init.body === undefined ? {} : { "content-type": "application/json" },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    credentials: "same-origin",
-  });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+      headers: init.body === undefined ? {} : { "content-type": "application/json" },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      credentials: "same-origin",
+    });
+  } catch {
+    throw new ApiCallError(0, "network", "Proba could not be reached.");
+  }
+  const text = await res.text().catch(() => "");
+  let data: { error?: { code?: string; message?: string; details?: unknown } } | undefined;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    // Not from Proba's API: a proxy's error page while the server restarts, or a sign-in page of the network.
+    throw new ApiCallError(res.ok ? 502 : res.status, "unreadable", "Proba's server did not answer.");
+  }
   if (!res.ok) {
     const e = data?.error ?? {};
     throw new ApiCallError(res.status, e.code ?? "http_error", e.message ?? `HTTP ${res.status}`, e.details);

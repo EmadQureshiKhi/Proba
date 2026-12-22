@@ -119,6 +119,11 @@ if (env.PROBA_WORKERS === "1") {
 }
 
 const shutdown = async () => {
+  // A stuck job or a slow upload must not hold a restart; every payout state is in the database, so exiting is safe.
+  setTimeout(() => {
+    app.log.error("shutdown took over 20 s, exiting");
+    process.exit(1);
+  }, 20_000).unref();
   await runner.stop();
   await app.close();
   await db.destroy();

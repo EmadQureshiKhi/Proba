@@ -133,3 +133,16 @@ describe("relevant", () => {
     expect(relevant({ type: "node.presence", accountId: "t", online: false }, viewer("t", "tester"))).toBe(true);
   });
 });
+
+describe("closing the server", () => {
+  it("ends open streams, so a restart does not wait for every open page", async () => {
+    const own = await createHarness();
+    const user = await own.login("tester");
+    const res = await own.app.inject({ method: "GET", url: "/api/stream", headers: { cookie: user.cookie }, payloadAsStream: true });
+    const ended = new Promise<void>((r) => res.stream().on("end", r).resume());
+    const started = Date.now();
+    await own.close();
+    await ended;
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});

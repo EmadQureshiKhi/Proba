@@ -7,11 +7,13 @@ import type { FastifyInstance } from "fastify";
 import {
   AppealBody,
   CreateClaimBody,
+  PaymentCheckBody,
   SubmitClaimBody,
   attestationEvidenceSha256,
   type AttestationDto,
   type DeleteRecordingDto,
   type EnrollmentDto,
+  type PaymentCheckDto,
   type PaymentInvoiceDto,
 } from "@proba/shared";
 import type { Ctx } from "../../context.js";
@@ -21,6 +23,7 @@ import { countryFromHeader, createClaim, enroll, ownedClaim, taskFeed } from "..
 import { claimDto } from "../../services/dto.js";
 import { issueAttestation } from "../../services/attest.js";
 import { deleteOwnRecording } from "../../services/evidence.js";
+import { preimageMatches } from "../../services/merchant.js";
 import { openAppeal } from "../../services/review.js";
 import { submitClaim } from "../../services/submissions.js";
 import { submissionDetails } from "../../services/submission-view.js";
@@ -93,6 +96,40 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
     const inv = await ctx.paymentSteps.invoiceForClaim(campaign, claim.id);
     const dto: PaymentInvoiceDto = { invoice: inv.invoice, amountShannons: inv.amountShannons.toString(), sampleMerchant: isSampleMerchant(campaign.app_node_pubkey) };
+    return dto;
+  });
+
+  /** Tells the tester at once whether the invoice (and preimage) they pasted proves this step, and why not. */
+  app.post("/api/claims/:id/payment-check", async (req) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const body = PaymentCheckBody.parse(req.body);
+    const now = new Date();
+    const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
+    if (step.kind !== "make_payment") throw badRequest("not_payment", "Only payment steps take a payment.");
+    if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
+    if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
+    const inv = await ctx.paymentSteps.checkInvoice(campaign, claim, body.invoice);
+    if (!inv.ok) throw badRequest("payment_not_verified", inv.reason, { why: inv.code });
+    const { parsed } = inv;
+    if (body.preimage) {
+      if (!preimageMatches(parsed, body.preimage)) {
+        const shape = /^(0x)?[0-9a-f]{64}$/i.test(body.preimage.trim());
+        throw badRequest(
+          "payment_not_verified",
+          shape ? "The preimage does not match this invoice, so the payment is not proven. Copy both from the same payment." : "A preimage is 64 characters, digits and the letters a to f. Copy it from the app's receipt.",
+          { why: "wrong_preimage" },
+        );
+      }
+      const used = await ctx.db.selectFrom("payment_proof_seen").select("submission_id").where("payment_hash", "=", parsed.paymentHash.toLowerCase()).executeTakeFirst();
+      if (used) throw badRequest("payment_not_verified", "This payment was already used for a step. Pay a new invoice in the app.", { why: "already_used" });
+    }
+    const dto: PaymentCheckDto = {
+      amountShannons: parsed.amount?.toString() ?? null,
+      paymentHash: parsed.paymentHash,
+      expiresAt: parsed.expiresAt?.toISOString() ?? null,
+      expired: parsed.expiresAt !== null && parsed.expiresAt.getTime() <= now.getTime(),
+      paid: Boolean(body.preimage),
+    };
     return dto;
   });
 

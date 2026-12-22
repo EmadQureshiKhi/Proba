@@ -3,6 +3,7 @@
  * The tranche service implements CampaignFunding; the sample-merchant service implements PaymentSteps.
  */
 import type { Campaign, Claim } from "../db/types.js";
+import type { ParsedInvoice } from "../fiber/hub.js";
 
 export interface CampaignFunding {
   /**
@@ -18,13 +19,22 @@ export interface PaymentProof {
   preimage: string;
 }
 
+/** Why a payment proves nothing for this step: a stable code and a sentence that says what to do. */
+export interface ProofRefusal {
+  ok: false;
+  code: string;
+  reason: string;
+}
+
 export interface PaymentSteps {
-  /** Issue the app-under-test invoice a tester pays for a make_payment claim. */
+  /** Issue the app-under-test invoice a tester pays for a make_payment claim. Refused for apps with their own node. */
   invoiceForClaim(campaign: Campaign, claimId: string): Promise<{ invoice: string; amountShannons: bigint }>;
   /**
    * Verify a make_payment proof: the preimage matches the invoice's payment hash under its hash algorithm, the
    * campaign's app node signed it, for CKB, after the claim started; a sample-merchant invoice also names the claim.
    * Returns the payment hash. Reuse is not checked here: the submission transaction claims the hash in payment_proof_seen.
    */
-  verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }>;
+  verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | ProofRefusal>;
+  /** The same checks on the invoice alone, before the tester pays it. */
+  checkInvoice(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, invoice: string): Promise<{ ok: true; parsed: ParsedInvoice } | ProofRefusal>;
 }

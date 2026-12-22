@@ -44,7 +44,14 @@ async function tester(page: Page, slug: string) {
   await page.goto(`${BASE}/tasks`);
   await page.getByRole("link", { name: "Start: Make a payment" }).click();
   await page.getByRole("button", { name: "Start this step" }).click();
-  await page.getByRole("button", { name: "Get the app's invoice" }).click();
+  // The builder's app has its own node: a wrong invoice is refused in words, then the app's own is accepted.
+  await page.getByLabel("The app's invoice").fill("fibb1000somemainnetinvoice");
+  await expect(page.getByText(/This is a mainnet invoice/)).toBeVisible();
+  const invoice = `fibt1000${"q8".repeat(40)}`;
+  await page.getByLabel("The app's invoice").fill(invoice);
+  await page.getByLabel("Preimage").fill("1234");
+  await page.getByRole("button", { name: "Check the payment" }).click();
+  await expect(page.getByText(/The preimage does not match this invoice/)).toBeVisible();
   await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
   await expect(page.getByText("Paid. The preimage proves it")).toBeVisible();
   await page.getByRole("button", { name: "Submit step" }).click();

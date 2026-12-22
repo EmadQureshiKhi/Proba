@@ -748,6 +748,28 @@ a.campaign-ref:hover {
 .step-head-title {
   min-width: 0;
 }
+.step-head-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.step-head-name > .truncate {
+  min-width: 0;
+}
+.step-type {
+  flex: none;
+}
+@container builder (max-width: 480px) {
+  .step-head-name {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .step-head-name > .truncate {
+    max-width: 100%;
+  }
+}
 .step-price-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

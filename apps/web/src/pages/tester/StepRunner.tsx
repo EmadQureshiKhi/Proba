@@ -22,7 +22,8 @@ import { Field } from "../../ui/Field";
 import { PageHead } from "../../ui/PageHead";
 import { stepFacts } from "../../lib/step-facts";
 import { Capture } from "./Capture";
-import { AttestEvidence, BugForm, PaymentEvidence, ReproForm, emptyBug, validateBug, type BugFields, type PaymentProof } from "./stepParts";
+import { PaymentEvidence, type PaymentProof } from "./PaymentEvidence";
+import { AttestEvidence, BugForm, ReproForm, emptyBug, validateBug, type BugFields } from "./stepParts";
 
 type Entry = TaskFeedDetailDto["campaigns"][number];
 type StepEntry = Entry["steps"][number];
@@ -301,7 +302,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                       onCleared={() => setUpload(null)}
                     />
                   ) : step.kind === "make_payment" ? (
-                    <PaymentEvidence claimId={claim.id} rate={c.ckbUsdRate} proof={proof} onProof={setProof} />
+                    <PaymentEvidence sample={c.sampleMerchant !== false} claimId={claim.id} rate={c.ckbUsdRate} proof={proof} onProof={setProof} />
                   ) : (
                     <AttestEvidence claimId={claim.id} appUrl={c.appUrl} occurrence={claim.occurrenceKey} token={attest?.attestation ?? null} onToken={setAttest} />
                   )}

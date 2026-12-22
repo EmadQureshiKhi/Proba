@@ -131,6 +131,13 @@ export class FakeHub implements HubFiber {
     };
   }
 
+  /** Nodes the public graph knows, by pubkey. */
+  readonly graph = new Map<string, { name: string | null; publicChannels: number }>();
+  async graphNode(pubkey: string): Promise<{ announced: boolean; name: string | null; publicChannels: number }> {
+    const n = this.graph.get(pubkey);
+    return n ? { announced: true, ...n } : { announced: false, name: null, publicChannels: 0 };
+  }
+
   readonly sendParams: Array<{ invoice: string; tlcExpiryLimitMs?: bigint }> = [];
 
   async sendPayment(p: { invoice: string; tlcExpiryLimitMs?: bigint }): Promise<PaymentState> {

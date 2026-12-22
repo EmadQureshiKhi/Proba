@@ -1,0 +1,106 @@
+/**
+ * Local-stack shortcuts for the real journeys: a campaign created over the API and funded from Proba's own builder
+ * node, so a journey about testers does not spend three minutes on a builder's wallet. Local testnet nodes only.
+ */
+import { randomBytes } from "node:crypto";
+
+const API = process.env.PROBA_API_URL ?? "http://127.0.0.1:42001";
+const ORIGIN = process.env.PROBA_WEB_URL ?? "http://localhost:42000";
+/** RPC ports of the local nodes (apps/server/src/config/ports.ts). */
+export const NODES = { hub: 42020, merchant: 42022, builder: 42024, partner: 42026 } as const;
+export type NodeName = keyof typeof NODES;
+
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export async function rpc<T = Record<string, never>>(node: NodeName, method: string, params?: unknown): Promise<T> {
+  const res = await fetch(`http://127.0.0.1:${NODES[node]}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: params === undefined ? [] : [params] }),
+  });
+  const body = (await res.json()) as { result?: T; error?: { message: string } };
+  if (body.error) throw new Error(`${node} ${method}: ${body.error.message}`);
+  return body.result as T;
+}
+
+export class LabUser {
+  private constructor(readonly cookie: string) {}
+
+  static async login(role: "builder" | "tester" | "operator"): Promise<LabUser> {
+    const res = await fetch(`${API}/api/lab/session`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ role }) });
+    if (!res.ok) throw new Error(`lab session: ${res.status} (start the API with PROBA_LAB=1)`);
+    return new LabUser(res.headers.get("set-cookie")!.split(";")[0]!);
+  }
+
+  async raw(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(API + path, {
+      method,
+      headers: { cookie: this.cookie, origin: ORIGIN, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const r = await this.raw(method, path, body);
+    if (r.status >= 300) throw new Error(`${method} ${path}: ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body as T;
+  }
+}
+
+interface Tranche {
+  id: string;
+  status: string;
+  sendParams: unknown;
+}
+export interface LabCampaign {
+  builder: LabUser;
+  id: string;
+  slug: string;
+  steps: Array<{ id: string; kind: string; title: string; payoutShannons: string }>;
+}
+
+/** Create, fund from the local builder node and publish. */
+export async function labCampaign(body: Record<string, unknown>, beforePublish?: (c: { builder: LabUser; id: string }) => Promise<void>): Promise<LabCampaign> {
+  const builder = await LabUser.login("builder");
+  const c = await builder.call<{ id: string }>("POST", "/api/campaigns", { template: "validation_pack", title: "Journey: lab campaign", appUrl: `${ORIGIN}/sample-shop.html`, testers: 1, demoClock: true, ...body });
+  const { tranches } = await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${c.id}/tranches`, {});
+  for (const t of tranches) await rpc("builder", "send_payment", t.sendParams);
+  for (let i = 0; ; i++) {
+    const r = await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${c.id}/tranches/check`, {});
+    if (r.tranches.every((t) => t.status === "received")) break;
+    if (i > 60) throw new Error(`tranches not locked: ${r.tranches.map((t) => t.status).join(", ")}`);
+    await sleep(1000);
+  }
+  await beforePublish?.({ builder, id: c.id });
+  const live = await builder.call<{ slug: string; steps: LabCampaign["steps"] }>("POST", `/api/campaigns/${c.id}/publish`, { policyAttested: true });
+  console.log(`  lab campaign live: /c/${live.slug}`);
+  return { builder, id: c.id, slug: live.slug, steps: live.steps };
+}
+
+export const nodePubkey = async (node: NodeName) => (await rpc<{ pubkey: string }>(node, "node_info")).pubkey.replace(/^0x/, "");
+
+/** An invoice issued by one of our nodes, standing in for an app that sells through its own Fiber node. */
+export async function appInvoice(node: NodeName, ckb: number, description = "Partner app: one play"): Promise<string> {
+  const r = await rpc<{ invoice_address: string }>(node, "new_invoice", {
+    amount: `0x${BigInt(Math.round(ckb * 1e8)).toString(16)}`,
+    currency: "Fibt",
+    description,
+    payment_preimage: `0x${randomBytes(32).toString("hex")}`,
+    expiry: "0xe10",
+    allow_trampoline_routing: true,
+  });
+  return r.invoice_address;
+}
+
+/** Pay an invoice from another node (a wallet that is not Proba's) and return its preimage. */
+export async function payFrom(node: NodeName, invoice: string): Promise<string> {
+  const sent = await rpc<{ payment_hash: string }>(node, "send_payment", { invoice, trampoline_hops: [await nodePubkey("hub")], max_fee_amount: "0x5f5e100" });
+  for (let i = 0; i < 120; i++) {
+    const p = await rpc<{ status: string; payment_preimage?: string; failed_error?: string }>(node, "get_payment", { payment_hash: sent.payment_hash });
+    if (p.status === "Success") return p.payment_preimage!;
+    if (p.status === "Failed") throw new Error(`payment failed: ${p.failed_error}`);
+    await sleep(500);
+  }
+  throw new Error("payment did not finish");
+}

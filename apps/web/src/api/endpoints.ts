@@ -13,7 +13,9 @@ import type {
   CreateCampaignBody,
   InvoiceRequestDto,
   MeDto,
+  AppNodeDto,
   OpsAppealDto,
+  PaymentCheckDto,
   OpsEvidenceDto,
   OpsOverviewDto,
   PayoutDto,
@@ -83,6 +85,8 @@ export const campaigns = {
   create: (body: CreateCampaignBody) => api<BuilderCampaignDto>("/api/campaigns", { body }),
   get: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}`),
   update: (id: string, body: UpdateCampaignInput) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}`, { method: "PATCH", body }),
+  /** What a payment step can do with an app's node: Proba's sample shop, reachable, or unknown to the network. */
+  appNode: (pubkey: string) => api<AppNodeDto>(`/api/app-nodes/${enc(pubkey)}`),
   requestTranches: (id: string, count: number) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches`, { body: { count } }),
   /** Ask the hub to look at tranche holds now (call right after the wallet paid one); returns every tranche. */
   checkTranches: (id: string) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches/check`, { method: "POST", body: {} }),
@@ -124,6 +128,8 @@ export const tester = {
   evidencePath: (claimId: string) => `/api/claims/${enc(claimId)}/evidence`,
   submit: (claimId: string, body: SubmitClaimBody) => api<SubmissionDto>(`/api/claims/${enc(claimId)}/submit`, { body }),
   paymentInvoice: (claimId: string) => api<PaymentInvoiceDto>(`/api/claims/${enc(claimId)}/payment-invoice`, { method: "POST", body: {} }),
+  /** Is this pasted invoice (and preimage) proof for this step? Refusals say what is wrong. */
+  paymentCheck: (claimId: string, invoice: string, preimage?: string) => api<PaymentCheckDto>(`/api/claims/${enc(claimId)}/payment-check`, { body: { invoice, preimage } }),
   attest: (claimId: string) => api<AttestationDto>(`/api/claims/${enc(claimId)}/attest`, { body: {} }),
 };
 

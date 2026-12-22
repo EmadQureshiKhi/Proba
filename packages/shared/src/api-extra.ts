@@ -139,6 +139,31 @@ export interface PaymentInvoiceDto {
   sampleMerchant?: boolean;
 }
 
+/** POST /api/claims/:id/payment-check: is this the right invoice (and preimage), asked before submitting. */
+export const PaymentCheckBody = z.object({ invoice: z.string().trim().min(1).max(10_000), preimage: z.string().trim().max(100).optional() });
+export interface PaymentCheckDto {
+  amountShannons: string | null;
+  paymentHash: string;
+  expiresAt: string | null;
+  /** The invoice can no longer be paid. A payment made before then still counts. */
+  expired: boolean;
+  /** A preimage was sent and it matches: the payment is proven. */
+  paid: boolean;
+}
+
+/** GET /api/app-nodes/:pubkey: what a payment step can do with this node, for the campaign editor. */
+export interface AppNodeDto {
+  pubkey: string;
+  /** Proba's own sample shop: the invoice arrives in the step by itself. */
+  sampleMerchant: boolean;
+  /** Announced on this network's public graph; null when the hub could not say. */
+  announced: boolean | null;
+  name: string | null;
+  publicChannels: number;
+  /** The hub has a ready channel with it, so testers can reach it whatever the graph says. */
+  hubChannel: boolean;
+}
+
 /** GET /api/ops/evidence?sha256= - one stored or deleted recording with this hash (duplicates share a hash). */
 export interface OpsEvidenceDto {
   uploadId: string;

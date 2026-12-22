@@ -45,8 +45,8 @@ describe("payment-step proofs", () => {
     ["wrong preimage", (p: ReturnType<typeof pre>) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.sha, description: "x", payeePubkey: APP }), preimage: pre().preimage }), "preimage does not match"],
     ["another payee", (p: ReturnType<typeof pre>) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.sha, description: "x", payeePubkey: "03".padEnd(66, "5") }), preimage: p.preimage }), "not issued by the app"],
     ["an unsigned invoice in the app's name", (p: ReturnType<typeof pre>) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.sha, description: "x", payeePubkey: APP, signed: false }), preimage: p.preimage }), "not issued by the app"],
-    ["another network", (p: ReturnType<typeof pre>) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.sha, description: "x", payeePubkey: APP, currency: "Fibb" }), preimage: p.preimage }), "another network"],
-    ["garbage", (p: ReturnType<typeof pre>) => ({ invoice: "fibt1notaninvoice", preimage: p.preimage }), "not a valid"],
+    ["another network", (p: ReturnType<typeof pre>) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.sha, description: "x", payeePubkey: APP, currency: "Fibb" }), preimage: p.preimage }), "mainnet invoice, and this campaign runs on testnet"],
+    ["garbage", (p: ReturnType<typeof pre>) => ({ invoice: "fibt1notaninvoice", preimage: p.preimage }), "not a Fiber invoice"],
   ])("rejects %s", async (_n, make, reason) => {
     const res = await merchant.verifyProof(campaign, claimOf(), make(pre()));
     expect(res.ok).toBe(false);
@@ -69,7 +69,7 @@ describe("payment-step proofs", () => {
     expect(await sample.verifyProof(campaign, claimOf(claimId), proofFor(sampleMerchantDescription(claimId)))).toEqual({ ok: true, paymentHash: p.ckb });
     for (const description of [sampleMerchantDescription(randomUUID()), "test purchase", `${sampleMerchantDescription(claimId)} and more`]) {
       const res = await sample.verifyProof(campaign, claimOf(claimId), proofFor(description));
-      expect(res).toEqual({ ok: false, reason: "This invoice was issued for another claim." });
+      expect(res).toEqual({ ok: false, code: "other_claim", reason: "This invoice was issued for another claim." });
     }
     // A partner app's invoices carry no claim id.
     expect((await merchant.verifyProof(campaign, claimOf(claimId), proofFor("test purchase"))).ok).toBe(true);
@@ -121,8 +121,8 @@ describe("forged invoices, as fnn v0.10.1 parses them", () => {
     ["unsigned", "not issued by the app"],
     ["double", "not issued by the app"], // signed by the forger's own key, with the app's key added after it
     ["no-payee", "not issued by the app"],
-    ["double-app-first", "not a valid"],
-    ["wrong-key", "not a valid"],
+    ["double-app-first", "not a Fiber invoice"],
+    ["wrong-key", "not a Fiber invoice"],
   ] as Array<[Kind, string]>)("refuses a forgery: %s", async (kind, reason) => {
     const res = await verify(kind);
     expect(res.ok === false && res.reason).toContain(reason);

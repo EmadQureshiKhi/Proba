@@ -134,6 +134,37 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "tester-runner-partner-payment",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["harbor-pay-k3m9"]}/${ids.steps["harbor-pay-k3m9"]![1]}`,
+    before: async (p) => {
+      // Same campaign, but the app under test has its own node instead of Proba's sample shop.
+      await p.evaluate(() => {
+        for (const k of Object.keys(localStorage)) {
+          const v = localStorage.getItem(k)!;
+          if (v.includes('"harbor-pay-k3m9"')) localStorage.setItem(k, v.replaceAll("5a3d".repeat(16), "cd".repeat(32)));
+        }
+      });
+    },
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByLabel("The app's invoice").fill(`fibt1000${"q8".repeat(80)}`);
+      await p.getByLabel("Preimage").fill("1234");
+      await p.getByRole("button", { name: "Check the payment" }).click();
+      await p.waitForTimeout(500);
+    },
+  },
+  {
+    name: "builder-editor-node",
+    persona: "builder",
+    path: "/build/new/validation_pack",
+    after: async (p) => {
+      await p.getByLabel("App's Fiber node public key").fill(`02${"9e".repeat(32)}`);
+      await p.locator(".step-card").first().getByLabel("Title").fill("Open Lantern and play one round");
+      await p.waitForTimeout(700);
+    },
+  },
+  {
     name: "tester-runner-wrong-network",
     persona: "tester",
     params: "mock-wrong-network=1",
@@ -477,6 +508,7 @@ async function run(browser: Browser) {
       // The sample review clip is recorded once (about 2.5 s) and cached; let it finish before navigating.
       await page.waitForFunction(() => localStorage.getItem("proba-mock-clip-v2"), undefined, { timeout: 10_000 }).catch(() => errors.push("sample clip not cached"));
       const ids = await idsFor(page);
+      await shot.before?.(page, ctx);
       const path = typeof shot.path === "function" ? shot.path(ids) : shot.path;
       await page.goto(`${BASE}${path}`);
       await page.waitForLoadState("networkidle");

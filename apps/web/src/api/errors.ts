@@ -4,10 +4,10 @@ import { NET } from "../lib/network";
 /** Plain-language copy for the server's stable error codes; falls back to the server's message. */
 const COPY: Record<string, string> = {
   network: "Proba could not be reached. Check your connection and try again.",
-  unauthorized: "Please sign in again.",
-  not_found: "We could not find that.",
+  unreadable: "Proba's server is restarting or busy. Wait a few seconds and try again.",
+  unauthorized: "Your session ended. Sign in again; nothing you did is lost.",
   campaign_full: "Campaign full. Every tester slot is taken.",
-  budget: "This campaign has no unreserved budget left right now.",
+  budget: "This campaign has no unreserved budget left right now. Try again later: a place frees up when a step is not finished in time.",
   not_live: "This campaign is not live yet.",
   duplicate_evidence: "This recording was already submitted. Each step needs its own recording.",
   hash_mismatch: "The upload did not arrive intact. Try again.",
@@ -21,12 +21,11 @@ const COPY: Record<string, string> = {
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiCallError) {
-    if (err.status === 0 && err.code in COPY) return COPY[err.code]!;
     return COPY[err.code] ?? err.message;
   }
   if (err instanceof TypeError && /fetch|network/i.test(err.message)) return COPY.network!;
-  if (err instanceof Error) return err.message;
-  return "Something went wrong. Try again.";
+  if (err instanceof Error && err.message) return err.message;
+  return "That did not work, and the browser gave no reason. Reload the page and try again.";
 }
 
 export function errorCode(err: unknown): string | null {

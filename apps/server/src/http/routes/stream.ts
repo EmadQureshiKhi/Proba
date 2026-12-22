@@ -4,6 +4,7 @@
  * membership is read when the stream opens. An open stream also counts as presence, which wakes payouts
  * waiting for this payee.
  */
+import type { ServerResponse } from "node:http";
 import type { FastifyInstance } from "fastify";
 import type { Ctx } from "../../context.js";
 import type { Db } from "../../db/index.js";
@@ -21,6 +22,11 @@ export async function streamViewer(db: Db, account: Account): Promise<StreamView
 }
 
 export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
+  // A stream never ends by itself, so closing the server would wait for every open page. Browsers reconnect.
+  const open = new Set<ServerResponse>();
+  app.addHook("preClose", async () => {
+    for (const res of open) res.end();
+  });
   app.get("/api/stream", async (req, reply) => {
     const account = await requireAccount(ctx, req);
     const viewer = await streamViewer(ctx.db, account);
@@ -37,8 +43,10 @@ export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
       if (relevant(e, viewer)) send(e);
     });
     const ping = setInterval(() => send({ type: "ping" }), 15_000);
+    open.add(res);
     // The response closes when the client goes away (and when it ends); stop forwarding then.
     res.on("close", () => {
+      open.delete(res);
       clearInterval(ping);
       unsubscribe();
     });

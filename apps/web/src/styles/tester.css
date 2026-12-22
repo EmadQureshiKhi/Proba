@@ -1877,3 +1877,9 @@
   overflow-wrap: anywhere;
   margin: 0;
 }
+
+/* A second way to do the same thing, under the first. */
+.or-section {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+}

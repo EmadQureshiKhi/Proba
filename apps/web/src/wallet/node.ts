@@ -241,14 +241,18 @@ export class WalletNode {
     return { paymentHash: r.payment_hash, status: r.status };
   }
 
-  /** Payee pubkey (hex, no 0x) of an invoice, or null when it carries none. */
-  async invoicePayee(invoice: string): Promise<string | null> {
-    const r = (await this.node().parseInvoice({ invoice } as never)) as unknown as { invoice: { data: { attrs: Array<Record<string, unknown>> } } };
+  /** An invoice's payment hash, and its payee pubkey (hex, no 0x) when it names one. */
+  async invoiceTarget(invoice: string): Promise<{ payee: string | null; paymentHash: string }> {
+    const r = (await this.node().parseInvoice({ invoice } as never)) as unknown as { invoice: { data: { payment_hash: string; attrs: Array<Record<string, unknown>> } } };
+    let payee: string | null = null;
     for (const a of r.invoice.data.attrs) {
       const v = a.payee_public_key ?? a.PayeePublicKey;
-      if (typeof v === "string") return v.replace(/^0x/, "").toLowerCase();
+      if (typeof v === "string") {
+        payee = v.replace(/^0x/, "").toLowerCase();
+        break;
+      }
     }
-    return null;
+    return { payee, paymentHash: r.invoice.data.payment_hash };
   }
 
   async payment(paymentHash: string): Promise<{ status: string; preimage: string | null; failedError: string | null } | null> {

@@ -3,7 +3,7 @@
  * submission transaction, and the evidence hash is computed over the normalised proof.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { paymentProofEvidenceSha256, type BuilderCampaignDto, type SubmissionDetailDto } from "@proba/shared";
+import { paymentProofEvidenceSha256, type AppNodeDto, type BuilderCampaignDto, type PaymentCheckDto, type SubmissionDetailDto } from "@proba/shared";
 import { call, claim, errorCode, enroll, liveCampaign, makeTester, setup, stepOf, testerInvoice, type TestEnv, type Tester, type User } from "./fixtures.js";
 import { RpcTransportError } from "../src/fiber/rpc.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
@@ -169,5 +169,98 @@ describe("forged payment proofs", () => {
     expect(r.status).toBe(503);
     expect(errorCode(r)).toBe("node_unavailable");
     expect((await submitProof(t, claimId, { invoice: pay.invoice, preimage: pay.preimage })).body.status).toBe("approved");
+  });
+});
+
+describe("checking a payment before submitting it", () => {
+  const check = (t: Tester, claimId: string, body: { invoice: string; preimage?: string }) => call<PaymentCheckDto>(env.h, "POST", `/api/claims/${claimId}/payment-check`, { user: t, body });
+  const why = (r: { body: unknown }) => (r.body as { error: { details?: { why?: string } } }).error.details?.why;
+
+  it("says an app with its own node issues its own invoices, instead of failing", async () => {
+    const { t, claimId } = await claimedTester();
+    const res = await call(env.h, "POST", `/api/claims/${claimId}/payment-invoice`, { user: t });
+    expect(res.status).toBe(409);
+    expect(errorCode(res)).toBe("app_issues_invoices");
+  });
+
+  it("shows the amount of the app's invoice, then confirms the preimage", async () => {
+    const { t, claimId } = await claimedTester();
+    const p = appPayment();
+    const before = await check(t, claimId, { invoice: ` ${p.invoice} ` });
+    expect(before.body).toMatchObject({ amountShannons: "1000000000", paymentHash: p.paymentHash, paid: false, expired: false });
+    expect((await check(t, claimId, { invoice: p.invoice, preimage: p.preimage.slice(2).toUpperCase() })).body.paid).toBe(true);
+  });
+
+  it("names what is wrong with each invoice or preimage", async () => {
+    const { t, claimId } = await claimedTester();
+    const p = appPayment();
+    const make = (patch: Partial<Parameters<typeof fakeInvoice>[0]>) => fakeInvoice({ amount: 1n, paymentHash: p.paymentHash, payeePubkey: APP_NODE, description: "x", ...patch });
+    const cases: Array<[string, { invoice: string; preimage?: string }]> = [
+      ["not_an_invoice", { invoice: "hello" }],
+      ["wrong_network", { invoice: make({ currency: "Fibb" }) }],
+      ["other_app", { invoice: make({ payeePubkey: t.pubkey }) }],
+      ["wrong_token", { invoice: make({ udt: true }) }],
+      ["invoice_too_old", { invoice: make({ createdAt: new Date(Date.now() - 3_600_000) }) }],
+      ["wrong_preimage", { invoice: p.invoice, preimage: newPreimage().preimage }],
+      ["wrong_preimage", { invoice: p.invoice, preimage: "123456" }],
+    ];
+    for (const [code, body] of cases) {
+      const r = await check(t, claimId, body);
+      expect([r.status, errorCode(r), why(r)]).toEqual([400, "payment_not_verified", code]);
+    }
+  });
+
+  it("marks an expired invoice, which still counts once it was paid in time", async () => {
+    const { t, claimId } = await claimedTester();
+    const p = newPreimage();
+    const invoice = fakeInvoice({ amount: 5n, paymentHash: p.paymentHash, payeePubkey: APP_NODE, description: "x", createdAt: new Date(Date.now() - 60_000), expiresInS: 30 });
+    expect((await check(t, claimId, { invoice })).body.expired).toBe(true);
+    expect((await submitProof(t, claimId, { invoice, preimage: p.preimage })).status).toBe(201);
+  });
+
+  it("says a payment was already used, and is closed to other testers", async () => {
+    const { t, claimId } = await claimedTester();
+    const p = appPayment();
+    expect((await submitProof(t, claimId, p)).status).toBe(201);
+    const b = await claimedTester();
+    const again = await check(b.t, b.claimId, { invoice: p.reencoded, preimage: p.preimage });
+    expect([errorCode(again), why(again)]).toEqual(["payment_not_verified", "already_used"]);
+    expect((await check(t, b.claimId, { invoice: p.invoice })).status).toBe(404);
+    expect(errorCode(await check(t, claimId, { invoice: p.invoice }))).toBe("claim_not_active");
+  });
+});
+
+describe("the app's node, as the campaign editor asks", () => {
+  const ask = (key: string, user: User = builder) => call<AppNodeDto>(env.h, "GET", `/api/app-nodes/${key}`, { user });
+
+  it("tells a node on the public graph from one nobody can reach", async () => {
+    const known = `03${"a1".repeat(32)}`;
+    env.h.hub.graph.set(known, { name: "partner", publicChannels: 2 });
+    expect((await ask(known)).body).toEqual({ pubkey: known, sampleMerchant: false, announced: true, name: "partner", publicChannels: 2, hubChannel: false });
+    expect((await ask(`0x03${"b2".repeat(32)}`)).body).toMatchObject({ pubkey: `03${"b2".repeat(32)}`, announced: false, publicChannels: 0 });
+  });
+
+  it("says it does not know when the hub does not answer, and refuses a bad key and testers", async () => {
+    const graph = vi.spyOn(env.h.hub, "graphNode").mockRejectedValueOnce(new RpcTransportError("graph_nodes", "timeout", "timeout"));
+    expect((await ask(`02${"c3".repeat(32)}`)).body.announced).toBeNull();
+    graph.mockRestore();
+    expect(errorCode(await ask("02zz"))).toBe("bad_node_key");
+    expect((await ask(`02${"c3".repeat(32)}`, await env.h.login("tester"))).status).toBe(403);
+  });
+});
+
+describe("errors people can act on", () => {
+  it("names the field that is wrong, and gives a reference when something breaks", async () => {
+    const bad = await call(env.h, "POST", "/api/campaigns", { user: builder, body: { template: "validation_pack", title: "ab", appUrl: "https://a.example", testers: 3 } });
+    expect(errorCode(bad)).toBe("invalid_request");
+    expect((bad.body as { error: { message: string } }).error.message).toMatch(/^Title: /);
+    const boom = vi.spyOn(env.h.hub, "listChannels").mockRejectedValueOnce(new Error("disk on fire"));
+    env.h.ctx.paymentSteps = { ...env.h.ctx.paymentSteps!, checkInvoice: async () => Promise.reject(new Error("disk on fire")) } as never;
+    const { t, claimId } = await claimedTester();
+    const res = await call(env.h, "POST", `/api/claims/${claimId}/payment-check`, { user: t, body: { invoice: "x" } });
+    expect(res.status).toBe(500);
+    expect((res.body as { error: { message: string } }).error.message).toMatch(/reference [0-9a-f]{8}/);
+    expect(res.raw).not.toContain("disk on fire");
+    boom.mockRestore();
   });
 });

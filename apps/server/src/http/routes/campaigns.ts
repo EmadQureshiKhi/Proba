@@ -3,7 +3,7 @@
  * Access: role builder (or operator) and, per campaign, the owner (or an operator).
  */
 import type { FastifyInstance } from "fastify";
-import { CreateCampaignBody, PublishCampaignBody, RejectBody, type RejectReason } from "@proba/shared";
+import { CreateCampaignBody, PublishCampaignBody, RejectBody, type AppNodeDto, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../../context.js";
 import type { Account, DecidedBy } from "../../db/types.js";
 import {
@@ -16,9 +16,10 @@ import {
 } from "../../services/campaigns.js";
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
 import { submissionDetails } from "../../services/submission-view.js";
-import { forbidden, notFound } from "../errors.js";
+import { isSampleMerchant } from "../../services/sample-merchant.js";
+import { badRequest, forbidden, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
-import { idParam } from "./params.js";
+import { idParam, stringParam } from "./params.js";
 
 /** The submission and its campaign, if `account` owns the campaign or is an operator. */
 async function ownedSubmission(ctx: Ctx, account: Account, submissionId: string) {
@@ -30,7 +31,38 @@ async function ownedSubmission(ctx: Ctx, account: Account, submissionId: string)
   return { submissionId: s.id, by };
 }
 
+const NODE_KEY_RE = /^(0x)?(02|03)[0-9a-f]{64}$/;
+const NODE_CACHE_MS = 60_000;
+
+/** What a payment step can do with an app's node. Reading the graph is slow, so each answer is kept for a minute. */
+async function appNode(ctx: Ctx, key: string): Promise<AppNodeDto> {
+  const pubkey = key.replace(/^0x/, "").toLowerCase();
+  const sampleMerchant = isSampleMerchant(pubkey);
+  const [graph, channels] = await Promise.all([ctx.hub.graphNode(pubkey).catch(() => null), ctx.hub.listChannels({ pubkey }).catch(() => [])]);
+  return {
+    pubkey,
+    sampleMerchant,
+    announced: graph?.announced ?? null,
+    name: graph?.name ?? null,
+    publicChannels: graph?.publicChannels ?? 0,
+    hubChannel: channels.some((c) => c.stateName === "ChannelReady"),
+  };
+}
+
 export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
+  const nodes = new Map<string, { at: number; dto: Promise<AppNodeDto> }>();
+  app.get("/api/app-nodes/:pubkey", async (req) => {
+    await requireAccount(ctx, req, "builder");
+    const key = stringParam(req, "pubkey", "Node not found").toLowerCase();
+    if (!NODE_KEY_RE.test(key)) throw badRequest("bad_node_key", "A node public key is 66 hex characters starting with 02 or 03.");
+    const hit = nodes.get(key);
+    if (hit && Date.now() - hit.at < NODE_CACHE_MS) return hit.dto;
+    if (nodes.size > 500) nodes.clear();
+    const dto = appNode(ctx, key);
+    nodes.set(key, { at: Date.now(), dto });
+    return dto;
+  });
+
   app.post("/api/campaigns", async (req, reply) => {
     const account = await requireAccount(ctx, req, "builder");
     const body = CreateCampaignBody.parse(req.body);
