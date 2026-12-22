@@ -34,6 +34,7 @@ Your review time and the 48 hours for an appeal come on top, and all of it has t
 | One of your answers | Types the word or number your app shows | That it is on your list |
 | A single-use code | Types the code your app gave them | That it is on your list and unused; each works once |
 | Link | Pastes a web address, on a site you name if you like | The form and the site; Proba never opens the link, you do |
+| Your app confirms it | Nothing: they do the step in your app | A signed message from your server, with the tester's code |
 | Payment in the app | Pays an invoice from your app's own Fiber node | That your node signed the invoice, that it was paid, the amount, and the tester's code |
 
 ### What happens to files
@@ -45,7 +46,7 @@ Your review time and the 48 hours for an appeal come on top, and all of it has t
 - A broken upload goes on from where it stopped.
 - Only you, the tester and Proba's operator can open the files. They are deleted 30 days after the campaign closes, and a tester can delete theirs as soon as the step is decided.
 
-"Proba alone" is offered when a proof can only come from doing the step: a payment that carries the tester's code, or single-use codes.
+"Proba alone" is offered when a proof can only come from doing the step: your app's confirmation, a payment that carries the tester's code, or single-use codes.
 Your list of answers and codes is never shown to testers, and five wrong answers end that try.
 
 ## The one-time code
@@ -74,6 +75,65 @@ Capital and small letters count as the same.
 
 If your app cannot do this yet, turn off "Your app writes the tester's code into its invoice".
 A payment then cannot be tied to one tester by itself, so you review each one.
+
+## Your app confirms it
+
+Your app knows best whether somebody reached level 3, finished the tutorial or bought a minute from their balance.
+With this proof your server says so in one signed message, and the tester has nothing to hand in.
+If it is the step's only proof and Proba checks it alone, the step is approved the moment the message arrives, even if the tester closed Proba long ago.
+Their wallet then collects the pay the next time they open Proba.
+
+1. In the step, pick **Your app confirms it** and give the event a name, such as `level_3`.
+   Each event name is used by one step of the campaign.
+2. Lock the budget, then open **Connect your app**.
+   Make the key there and save it on your server as `PROBA_APP_KEY`.
+3. Keep the tester's code from `?proba=CODE` with their session or account.
+4. When they have done it, send the message from your server.
+   The page has code to copy for Node.js, Python and the terminal, and [examples/partner-app](../examples/partner-app/README.md) is a small app that does all of this.
+5. Open your app from the page with the test code `TEST00` and do each step once.
+   The page shows every message as it arrives, and publishing opens when each event has been tested.
+
+### The message
+
+```
+POST https://proba.fyi/api/app/confirm/<campaign id>
+content-type: application/json
+proba-signature: t=<unix time in seconds>,v1=<signature>
+
+{"code":"K7MPQ4","event":"level_3","note":"Reached level 3 in 4 minutes"}
+```
+
+- The signature is the HMAC-SHA256, in hex, of the time, a dot and the exact body, with your campaign's key.
+- `note` is optional, up to 200 characters, and is shown to you beside the step in your review queue.
+- A message is good for 5 minutes, so sign it when you send it and keep your server's clock right.
+- Testnet and mainnet have their own addresses and keys.
+
+| Answer | Meaning |
+| --- | --- |
+| 200 `confirmed` | Counted |
+| 200 `already_confirmed` | It was counted before; sending twice is safe and pays once |
+| 200 `early` | The tester has not started this step yet; it counts the moment they do |
+| 200 `late` | Their time had run out; it counts when they start the step again |
+| 200 `test_received` | The test code arrived, signed right |
+| 400 `bad_body` | The body is not the JSON above; the message says what is wrong |
+| 401 `signature_missing`, `signature_unreadable`, `signature_wrong`, `signature_old` | Not signed right; the message says how |
+| 404 `unknown_campaign`, `unknown_code` | No such campaign, or no tester of it has this code |
+| 409 `unknown_event` | No step waits for this event; the message lists the ones that do |
+| 409 `not_started` | The step can be done more than once, and this code belongs to another step; the tester opens your app from the step itself |
+| 409 `campaign_over` | The campaign has ended |
+| 429 | More than 300 messages in a minute |
+
+Try again only after a 429, a 5xx or no answer, waiting a little longer each time.
+Any other answer stays the same until you change something.
+
+### Keep the key safe
+
+Whoever has the key can confirm steps and spend the campaign's budget.
+Keep it on your server: never in a web page, a mobile app or your repository.
+If it leaks, **Replace it** makes a new one and the old one stops at once.
+
+An app without a server cannot keep a key.
+Use a payment, single-use codes, or a recording there instead.
 
 ## An app with its own Fiber node
 

@@ -1,6 +1,6 @@
 import { CLAIM_WINDOWS_S, DEVICES, DEVICE_LABELS, MAX_PROOFS, MAX_SCREENSHOTS, PROOF_LABELS, PROOF_TYPES, REVIEW_WINDOWS_S, TEXT_FORMATS, TEXT_FORMAT_LABELS, maskExample, type ProofType, type ReviewMode, type StepDevice, type TextFormat } from "@proba/shared";
 import { useId, useState, type ReactNode } from "react";
-import { DEFAULT_LABEL, addProof, canBeAutomatic, type DraftCustom, type DraftProof } from "../../lib/customDraft";
+import { DEFAULT_LABEL, addProof, canBeAutomatic, eventName, type DraftCustom, type DraftProof } from "../../lib/customDraft";
 import { hoursLabel } from "../../lib/format";
 import { windowLabel } from "../../lib/step-facts";
 import { Field, FieldError } from "../../ui/Field";
@@ -112,7 +112,7 @@ function ReviewChoice({ custom: c, sampleShop, disabled, error, onChange }: { cu
   const options: Array<{ value: ReviewMode; title: string; desc: string; off?: boolean }> = [
     { value: "builder", title: "You", desc: "You look at each one and approve or reject it." },
     { value: "both", title: "Proba, then you", desc: "Proba turns away what fails a check, you review the rest." },
-    { value: "automatic", title: "Proba alone", desc: automatic ? "Checked and paid at once, with nobody looking." : "Needs proofs a machine can check: a payment with the tester's code, or single-use codes.", off: !automatic },
+    { value: "automatic", title: "Proba alone", desc: automatic ? "Checked and paid at once, with nobody looking." : "Needs proofs a machine can check: a message from your app, a payment with the tester's code, or single-use codes.", off: !automatic },
   ];
   return (
     <fieldset className="fieldset">
@@ -176,7 +176,7 @@ function ProofEditor({
           </button>
         )}
       </div>
-      <Field label="What to ask for" hint={ASK_HINT[p.type]} error={error("label")}>
+      <Field label={p.type === "confirm" ? "What your app confirms" : "What to ask for"} hint={ASK_HINT[p.type]} error={error("label")}>
         <input className="input" value={p.label} onChange={(e) => onChange({ label: e.target.value })} onBlur={() => onTouch("label")} maxLength={120} />
       </Field>
       <ProofSettings p={p} wordingOnly={wordingOnly} codesNeeded={codesNeeded} sampleShop={sampleShop} error={error} onTouch={onTouch} onChange={onChange} />
@@ -190,6 +190,7 @@ const ASK_HINT: Record<ProofType, string> = {
   text: "A question, or what to copy from your app.",
   link: "For example the tester's public result page. You open it; Proba never does.",
   payment: "A Fiber invoice from your app's node, paid by the tester.",
+  confirm: "Testers read this. They hand in nothing themselves.",
 };
 
 function ProofSettings({ p, wordingOnly, codesNeeded, sampleShop, error, onTouch, onChange }: { p: DraftProof; wordingOnly: boolean; codesNeeded: number; sampleShop: boolean; error: (f: string) => string | undefined; onTouch: (f: string) => void; onChange: (patch: Partial<DraftProof>) => void }): ReactNode {
@@ -262,6 +263,17 @@ function ProofSettings({ p, wordingOnly, codesNeeded, sampleShop, error, onTouch
             <input className="input input-short" type="number" inputMode="decimal" min={0} disabled={wordingOnly} value={p.minCkb} onChange={(e) => onChange({ minCkb: e.target.value })} onBlur={() => onTouch("minCkb")} />
           </Field>
         </>
+      );
+    case "confirm":
+      return (
+        <div className="stack stack-2">
+          <Field label="Event name" hint="What your server calls it when it tells Proba. Each step has its own." error={error("event")}>
+            <input className="input mono-input" disabled={wordingOnly} value={p.event} onChange={(e) => onChange({ event: eventName(e.target.value) })} onBlur={() => onTouch("event")} maxLength={40} spellCheck={false} autoCapitalize="off" placeholder="level_3" />
+          </Field>
+          <p className="small ink-2 code-note">
+            Proba opens your app with the tester's code at the end of the address: <code>?proba=CODE</code>. When they finish, your server sends that code and this name to Proba, signed with your key. You get the key and the code to paste after saving, and send one test before publishing. This needs an app with a server; without one, use single-use codes or a payment.
+          </p>
+        </div>
       );
   }
 }

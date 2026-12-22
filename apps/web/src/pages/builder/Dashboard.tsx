@@ -1,4 +1,4 @@
-import type { BuilderCampaignDto, ReportRowDto } from "@proba/shared";
+import { campaignEvents, type BuilderCampaignDto, type ReportRowDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -251,6 +251,11 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
                 <h2 id="steps-h" className="panel-label">
                   Steps
                 </h2>
+                {campaignEvents(c.steps).length ? (
+                  <Link to={`/build/${c.id}/connect`} className="panel-link">
+                    Your app's connection
+                  </Link>
+                ) : null}
               </div>
               <ul className="step-summary">
                 {c.steps.map((s) => (

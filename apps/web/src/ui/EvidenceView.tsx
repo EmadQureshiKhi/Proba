@@ -1,6 +1,6 @@
-import { PROOF_LABELS, STEP_RULES, parseLink, type ProofFileDto, type SubmissionDto, type SubmittedProofDto } from "@proba/shared";
+import { PROOF_NAMES, STEP_RULES, parseLink, type ProofFileDto, type SubmissionDto, type SubmittedProofDto } from "@proba/shared";
 import { useEffect } from "react";
-import { fmtDate, fmtTimer } from "../lib/format";
+import { fmtDate, fmtDateTime, fmtTimer } from "../lib/format";
 import { Hash } from "./Copy";
 import { Icon } from "./Icon";
 import { MockTag } from "./Status";
@@ -78,7 +78,7 @@ function ProofsView({ s, proofs }: { s: SubmissionDto; proofs: SubmittedProofDto
           <div className="stack stack-1">
             <span className="xsmall muted">
               {proofs.length > 1 ? `Proof ${i + 1} of ${proofs.length} · ` : ""}
-              {PROOF_LABELS[p.type]}
+              {PROOF_NAMES[p.type]}
             </span>
             <h3 className="proof-view-title">{p.label}</h3>
           </div>
@@ -93,6 +93,20 @@ function ProofsView({ s, proofs }: { s: SubmissionDto; proofs: SubmittedProofDto
               </dd>
               <dt>Invoice text</dt>
               <dd className="pre-wrap">{p.payment.description || <span className="muted">None</span>}</dd>
+            </dl>
+          ) : null}
+          {p.confirm ? (
+            <dl className="dl">
+              <dt>Event</dt>
+              <dd className="mono">{p.confirm.event}</dd>
+              <dt>Signed by the app</dt>
+              <dd>{fmtDateTime(p.confirm.at)}</dd>
+              {p.confirm.note ? (
+                <>
+                  <dt>From the app</dt>
+                  <dd className="pre-wrap">{p.confirm.note}</dd>
+                </>
+              ) : null}
             </dl>
           ) : null}
           {p.checks.length ? (

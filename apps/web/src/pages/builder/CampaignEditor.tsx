@@ -8,6 +8,7 @@ import { useTitle } from "../../app/guards";
 import { STEP_ICON, draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, isPolicyError, maxDays, needsAppNode, validateDraft, type Draft, type DraftStep } from "../../lib/campaignDraft";
 import { proofConfigs, toCustomStep, type DraftCustom } from "../../lib/customDraft";
 import { ckbForUsd, fmtUsd } from "../../lib/format";
+import { afterPress } from "../../lib/press";
 import { stepFacts, stepSummary } from "../../lib/step-facts";
 import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
@@ -82,7 +83,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     if (isPolicyError(m)) return m;
     return submitted || touched[key] ? m : undefined;
   };
-  const touch = (key: string) => () => setTouched((x) => ({ ...x, [key]: true }));
+  const touch = (key: string) => () => afterPress(() => setTouched((x) => ({ ...x, [key]: true })));
   const errorCount = Object.keys(errors).length;
 
   useEffect(() => {

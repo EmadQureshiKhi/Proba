@@ -3,6 +3,8 @@
  * Shapes come from @proba/shared (the contract the server validates against).
  */
 import type {
+  AppKeyDto,
+  AppLinkDto,
   AttestationDto,
   BuilderCampaignDto,
   DeleteRecordingDto,
@@ -87,6 +89,10 @@ export const campaigns = {
   update: (id: string, body: UpdateCampaignInput) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}`, { method: "PATCH", body }),
   /** What a payment step can do with an app's node: Proba's sample shop, reachable, or unknown to the network. */
   appNode: (pubkey: string) => api<AppNodeDto>(`/api/app-nodes/${enc(pubkey)}`),
+  /** Where the app's server sends its confirmations, what it has tested, and its last calls. */
+  appLink: (id: string) => api<AppLinkDto>(`/api/campaigns/${enc(id)}/app-link`),
+  /** The key those messages are signed with, made on first use. `replace` stops the old one at once. */
+  appKey: (id: string, replace: boolean) => api<AppKeyDto>(`/api/campaigns/${enc(id)}/app-key`, { body: { replace } }),
   requestTranches: (id: string, count: number) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches`, { body: { count } }),
   /** Ask the hub to look at tranche holds now (call right after the wallet paid one); returns every tranche. */
   checkTranches: (id: string) => api<{ tranches: TrancheDto[] }>(`/api/campaigns/${enc(id)}/tranches/check`, { method: "POST", body: {} }),
@@ -120,6 +126,7 @@ export const tester = {
   campaign: (slug: string) => api<PublicCampaignDto>(`/api/c/${enc(slug)}`),
   enroll: (campaignId: string) => api<EnrollmentDto>(`/api/campaigns/${enc(campaignId)}/enroll`, { body: {} }),
   claim: (stepId: string, occurrenceKey: string | undefined, device: "phone" | "desktop") => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey, device } }),
+  claimById: (claimId: string) => api<ClaimDto>(`/api/claims/${enc(claimId)}`),
   /** Upload path; use uploadEvidence() for progress. */
   evidencePath: (claimId: string) => `/api/claims/${enc(claimId)}/evidence`,
   /** The same for large files, sent in parts. */

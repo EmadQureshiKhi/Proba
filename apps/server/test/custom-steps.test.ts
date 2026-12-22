@@ -70,6 +70,7 @@ async function joined(c: BuilderCampaignDto): Promise<Tester> {
 function partOf(p: SubmittedProof, config: ProofConfig, hashes: Record<string, string>): EvidencePart {
   if (config.type === "recording" || config.type === "screenshot") return { id: p.id, type: config.type, sha256: (p.uploadIds ?? []).map((id) => hashes[id]!) };
   if (config.type === "payment") return { id: p.id, type: "payment", ...p.payment! };
+  if (config.type === "confirm") throw new Error("what an app confirms is tested in app-confirm.test.ts");
   return { id: p.id, type: config.type, value: p.text ?? "" };
 }
 

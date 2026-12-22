@@ -1,9 +1,10 @@
 /** Row-to-DTO mappers. Every bigint leaves as a decimal string and every numeric as a number. */
 import { isSampleMerchant } from "./sample-merchant.js";
 import { publicProofs, toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto, type CampaignTimesDto } from "@proba/shared";
-import type { Campaign, Claim, StepDef, Tranche } from "../db/types.js";
+import type { AppConfirmation, Campaign, Claim, StepDef, Tranche } from "../db/types.js";
 import type { Budget } from "./budget.js";
 import { campaignDays } from "./clock.js";
+import { confirmationDto } from "./confirmations.js";
 
 /** `forBuilder` adds what only the campaign's builder and operators may see: accepted answers and codes. */
 export function stepDto(s: StepDef, opts: { forBuilder?: boolean } = {}): StepDto {
@@ -80,7 +81,7 @@ export function budgetDto(b: Budget): BudgetDto {
   };
 }
 
-export function claimDto(c: Claim): ClaimDto {
+export function claimDto(c: Claim, confirmed?: AppConfirmation): ClaimDto {
   return {
     id: c.id,
     stepId: c.step_def_id,
@@ -90,5 +91,6 @@ export function claimDto(c: Claim): ClaimDto {
     reservedShannons: c.reserved_shannons.toString(),
     expiresAt: c.expires_at.toISOString(),
     wrongAnswers: c.wrong_answers,
+    confirmation: confirmationDto(confirmed),
   };
 }

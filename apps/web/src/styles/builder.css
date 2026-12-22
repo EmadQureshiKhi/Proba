@@ -1459,3 +1459,115 @@ a.campaign-ref:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- Connect your app ---------- */
+.secret,
+.code-box {
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-foot);
+}
+.secret {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s2) var(--s2) var(--s4);
+}
+.secret code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.code-box {
+  overflow: hidden;
+}
+.code-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--line);
+}
+.code-box pre {
+  margin: 0;
+  padding: var(--s4);
+  max-height: 420px;
+  overflow: auto;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--ink);
+}
+.code-box pre:focus-visible {
+  outline-offset: -2px;
+}
+.event-list,
+.call-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.event-list li,
+.call-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line);
+}
+.event-list li {
+  align-items: center;
+}
+.event-list li:first-child,
+.call-list li:first-child {
+  border-top: 0;
+}
+.event-list .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.event-list code,
+.call-list code {
+  color: var(--ink);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.call-list {
+  padding: var(--s1) var(--s5);
+}
+.call-list .grow {
+  min-width: 0;
+}
+.call-what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s3);
+}
+.event-list svg,
+.call-list svg {
+  flex: none;
+}
+.call-list svg {
+  margin-top: 3px;
+}
+.event-list svg.ok,
+.call-list svg.ok {
+  color: var(--settled);
+}
+.event-list svg.wait {
+  color: var(--ink-3);
+}
+.call-list svg.bad {
+  color: var(--locked);
+}
+.publish-first {
+  padding: var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface-sunk);
+}
+.publish-first code {
+  overflow-wrap: anywhere;
+}

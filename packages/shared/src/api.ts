@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { STEP_KINDS, REJECT_REASON_CODES } from "./steps.js";
 import { CustomStep, MAX_RECORDING_BYTES, SubmittedProof, type ProofConfig, type StepDevice } from "./custom.js";
+import type { ConfirmationDto } from "./app-confirm.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
 
@@ -195,6 +196,8 @@ export interface BuilderCampaignDto extends CampaignDto {
   tranches: TrancheDto[];
   budget: BudgetDto;
   counts: { testers: number; pendingReview: number; approved: number; rejected: number; paid: number };
+  /** Events the app has sent no test for yet; a campaign with one cannot be published. */
+  untestedEvents?: string[];
 }
 
 export interface SubmissionDto {
@@ -260,6 +263,8 @@ export interface SubmittedProofDto {
   /** Written answers and links, exactly as typed. A link was never opened by Proba. */
   text?: string;
   payment?: { invoice: string; preimage: string; paymentHash: string; amountShannons: string | null; description: string | null };
+  /** What the app told Proba, and when it signed it. */
+  confirm?: { event: string; at: string; note: string | null };
   /** What Proba could check by itself, in plain words. */
   checks: ProofCheck[];
 }
@@ -292,6 +297,8 @@ export interface ClaimDto {
   expiresAt: string;
   /** Wrong answers sent to a checked question, out of MAX_WRONG_ANSWERS. */
   wrongAnswers?: number;
+  /** The app's word that this step is done, for steps that ask for it. */
+  confirmation?: ConfirmationDto | null;
 }
 
 /** POST /api/claims/:id/evidence - raw body upload; headers: content-type, x-proba-duration-s. */

@@ -7,6 +7,7 @@ import {
   MIN_FEE_USD,
   STEP_RULES,
   TEMPLATES,
+  checkEventPolicy,
   checkStepPolicy,
   maxCampaignDays,
   type CampaignDto,
@@ -193,6 +194,7 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
   if (d.template === "custom" && (!Number.isInteger(days) || days < 1 || days > most)) {
     e.durationDays = `Choose between 1 and ${most} days. A locked budget is held for 8 days at most, and the time you have to review counts too.`;
   }
+  const events = new Set<string>();
   for (const s of d.steps) {
     const k = `steps.${s.key}`;
     if (!s.title.trim()) e[`${k}.title`] = "Give the step a title.";
@@ -213,6 +215,13 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
     for (const [field, message] of Object.entries(found)) if (!/^proofs\.\d\.type$/.test(field)) e[`${k}.custom.${field}`] = message;
     if (s.custom.daily && Number.isInteger(max) && Number.isInteger(days) && max > days) e[`${k}.maxPerTester`] = `Once a day, and the campaign runs for ${days} days.`;
     if (d.template !== "custom" && d.template !== "play_pass" && days > most) e[`${k}.custom.reviewWindowS`] = "Too long for this template: a locked budget is held for 8 days at most.";
+    s.custom.proofs.forEach((p, i) => {
+      if (p.type !== "confirm" || !p.event) return;
+      const key = `${k}.custom.proofs.${i}.event`;
+      if (events.has(p.event)) e[key] ??= `Another step already waits for ${p.event}. Give this one a name of its own.`;
+      events.add(p.event);
+      for (const v of checkEventPolicy("event", p.event)) e[key] = v.message;
+    });
     const words = { doneRule: s.custom.doneRule, ...Object.fromEntries(s.custom.proofs.map((p, i) => [`proofs.${i}.label`, p.label])) };
     // Policy comes first: it is the one thing no other fix would make right.
     for (const v of checkStepPolicy(words)) e[`${k}.custom.${v.field}`] = v.message;

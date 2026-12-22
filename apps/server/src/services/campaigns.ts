@@ -7,6 +7,8 @@ import type { Insertable } from "kysely";
 import {
   MAX_HELD_DAYS,
   TEMPLATES,
+  campaignEvents,
+  checkEventPolicy,
   checkStepPolicy,
   customProblems,
   maxCampaignDays,
@@ -68,14 +70,18 @@ export function templateSteps(template: TemplateId, appNodePubkey: string | null
 
 export function policyViolations(d: Pick<CampaignDraft, "title" | "appUrl" | "steps">): PolicyViolation[] {
   const fields: Record<string, string> = { title: d.title };
+  const events: PolicyViolation[] = [];
   d.steps.forEach((s, i) => {
     fields[`steps.${i}.title`] = s.title;
     fields[`steps.${i}.instructions`] = s.instructions;
     if (!s.custom) return;
     fields[`steps.${i}.custom.doneRule`] = s.custom.doneRule;
-    s.custom.proofs.forEach((p, j) => (fields[`steps.${i}.custom.proofs.${j}.label`] = p.label));
+    s.custom.proofs.forEach((p, j) => {
+      fields[`steps.${i}.custom.proofs.${j}.label`] = p.label;
+      if (p.type === "confirm") events.push(...checkEventPolicy(`steps.${i}.custom.proofs.${j}.event`, p.event));
+    });
   });
-  const out = checkStepPolicy(fields);
+  const out = [...checkStepPolicy(fields), ...events];
   if (PUBLIC_LISTING_RE.test(d.appUrl)) {
     out.push({ field: "appUrl", term: "public install", message: "Link the closed-test opt-in page, not a public store listing." });
   }
@@ -91,6 +97,19 @@ function assertPolicy(d: Pick<CampaignDraft, "title" | "appUrl" | "steps">): voi
 
 const roundPrice = (usd: number) => Math.round(usd * 100) / 100;
 
+/** The event name is all that tells one step from another when the app calls, so each step has its own. */
+function repeatedEvents(steps: StepInput[]): Array<{ field: string; message: string }> {
+  const seen = new Set<string>();
+  return steps.flatMap((s, i) =>
+    (s.custom?.proofs ?? []).flatMap((p, j) => {
+      if (p.type !== "confirm") return [];
+      const again = seen.has(p.event);
+      seen.add(p.event);
+      return again ? [{ field: `steps.${i}.custom.proofs.${j}.event`, message: `Another step already waits for ${p.event}. Give this one a name of its own.` }] : [];
+    }),
+  );
+}
+
 function assertCustomSteps(d: CampaignDraft): void {
   const problems: Array<{ field: string; message: string }> = [];
   d.steps.forEach((s, i) => {
@@ -99,6 +118,7 @@ function assertCustomSteps(d: CampaignDraft): void {
     const found = customProblems(s.custom, { testers: d.testers, times: s.maxPerTester, hasAppNode: Boolean(d.appNodePubkey), sampleShop: isSampleMerchant(d.appNodePubkey) });
     problems.push(...found.map((p) => ({ field: `steps.${i}.custom.${p.field}`, message: p.message })));
   });
+  problems.push(...repeatedEvents(d.steps));
   if (problems.length) throw badRequest("invalid_step", `Step ${Number(problems[0]!.field.split(".")[1]) + 1}: ${problems[0]!.message}`, { problems });
 }
 
@@ -385,6 +405,8 @@ export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): 
     const steps = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute();
     if (!steps.length) throw conflict("no_steps", "Add at least one step first.");
     assertPolicy({ title: c.title, appUrl: c.app_url, steps: stepInputs(steps) });
+    const untested = untestedEvents(c, steps);
+    if (untested.length) throw conflict("app_not_tested", `Your app has not reached Proba yet for ${untested.join(", ")}. Send a test from it first.`);
     const budget = await campaignBudget(tx, c.id);
     if (budget.funded <= 0n) throw conflict("not_funded", "No tranche is locked yet. Pay at least one tranche first.");
     const closesAt = closesAtFor(now, c.clock_speed, campaignDays(c));
@@ -474,6 +496,11 @@ async function activeEnrollmentCount(db: Db, campaignId: string): Promise<number
   return Number(r.n);
 }
 
+/** Events the app has not been heard for, so testers could not finish their steps. */
+function untestedEvents(c: Campaign, steps: StepDef[]): string[] {
+  return campaignEvents([...steps].sort((a, b) => a.position - b.position)).flatMap((e) => (c.app_tests[e.event] ? [] : [e.event]));
+}
+
 export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCampaignDto & CampaignTimesDto> {
   const [steps, tranches, budget, testers, byStatus, paid] = await Promise.all([
     campaignSteps(db, c.id),
@@ -499,6 +526,7 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
     ...campaignDto(c, steps, { forBuilder: true }),
     tranches: tranches.map(trancheDto),
     budget: budgetDto(budget),
+    untestedEvents: untestedEvents(c, steps),
     counts: {
       testers,
       pendingReview: count("pending_review") + count("appealed"),

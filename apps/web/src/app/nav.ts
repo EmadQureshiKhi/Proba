@@ -4,7 +4,7 @@ export type Role = "builder" | "tester" | "operator";
 export type NavItem = { to: string; label: string; icon: IconName; end?: boolean; count?: number; external?: boolean };
 /** `empty` is shown in place of a group's missing items, with the action that fills it. */
 export type NavGroup = { label: string; items: NavItem[]; empty?: { text: string; action: { to: string; label: string } } };
-export type ShellCampaign = { id: string; slug: string | null; pendingReview: number };
+export type ShellCampaign = { id: string; slug: string | null; pendingReview: number; connects?: boolean };
 
 const LEARN: NavGroup = {
   label: "Learn",
@@ -38,6 +38,7 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
           { to: at(""), label: "Overview", icon: "activity", end: true },
           { to: "/build", label: "Campaigns", icon: "layers" },
           { to: at("review"), label: "Review queue", icon: "inbox", count: campaign.pendingReview || undefined },
+          ...(campaign.connects ? [{ to: at("connect"), label: "Connect your app", icon: "link" as const }] : []),
         ],
       },
       {

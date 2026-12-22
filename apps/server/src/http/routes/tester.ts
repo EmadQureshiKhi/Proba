@@ -21,6 +21,8 @@ import type { Ctx } from "../../context.js";
 import { sessionAccount } from "../../services/auth.js";
 import { findCampaign, isPublic, publicCampaignDto } from "../../services/campaigns.js";
 import { countryFromHeader, createClaim, enroll, ownedClaim, taskFeed } from "../../services/claims.js";
+import { finishConfirmed } from "../../services/app-confirm.js";
+import { claimConfirmation } from "../../services/confirmations.js";
 import { claimDto } from "../../services/dto.js";
 import { issueAttestation } from "../../services/attest.js";
 import { deleteOwnRecording } from "../../services/evidence.js";
@@ -33,6 +35,9 @@ import { requireAccount } from "../session.js";
 import { idParam, stringParam } from "./params.js";
 
 export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
+  const claimNow = async (id: string) =>
+    claimDto(await ctx.db.selectFrom("claim").selectAll().where("id", "=", id).executeTakeFirstOrThrow(), await claimConfirmation(ctx.db, id));
+
   /** Public campaign card by slug; drafts and unpublished campaigns are visible to their builder only. */
   app.get("/api/c/:slug", async (req) => {
     const viewer = await sessionAccount(ctx.db, req);
@@ -66,15 +71,18 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post("/api/claims", async (req, reply) => {
     const account = await requireAccount(ctx, req, "tester");
     const body = CreateClaimBody.parse(req.body);
-    const { claim, created } = await createClaim(ctx, account, body, new Date());
+    const now = new Date();
+    const { claim, created } = await createClaim(ctx, account, body, now);
+    // The app may have confirmed it before the tester started, or after their last try ran out.
+    if (created) await finishConfirmed(ctx, claim.id, now);
     reply.status(created ? 201 : 200);
-    return claimDto(claim);
+    return claimNow(claim.id);
   });
 
   app.get("/api/claims/:id", async (req) => {
     const account = await requireAccount(ctx, req);
     const { claim } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
-    return claimDto(claim);
+    return claimNow(claim.id);
   });
 
   /** SIMULATED Play Integrity: a signed attestation for today's daily open. */

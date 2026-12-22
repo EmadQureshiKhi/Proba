@@ -10,6 +10,10 @@ export type ProbaEvent =
   | { type: "submission.created" | "submission.decided"; campaignId: string; submissionId: string; testerId: string; status: string }
   | { type: "payout.paid" | "payout.waiting" | "payout.updated" | "payout.invoice_needed"; payoutId: string; campaignId: string | null; payeeAccountId: string | null; status: string }
   | { type: "campaign.updated" | "campaign.closed"; campaignId: string }
+  /** The app under test told Proba this tester did it. */
+  | { type: "claim.confirmed"; campaignId: string; claimId: string; testerId: string }
+  /** The app called, rightly or not: the builder's page shows it. */
+  | { type: "campaign.app_called"; campaignId: string }
   | { type: "node.presence"; accountId: string; online: boolean }
   /** An account created or joined a campaign. For open streams only (`follow`), never sent to a browser. */
   | { type: "campaign.joined"; campaignId: string; accountId: string; as: "builder" | "tester" };
@@ -46,11 +50,13 @@ export function relevant(e: ProbaEvent, viewer: StreamViewer): boolean {
       return e.payeeAccountId === viewer.accountId || oversees(e.campaignId);
     case "submission.created":
     case "submission.decided":
+    case "claim.confirmed":
       return e.testerId === viewer.accountId || oversees(e.campaignId);
     case "tranche.received":
     case "tranche.settled":
     case "tranche.cancelled":
     case "tranche.requested":
+    case "campaign.app_called":
       return oversees(e.campaignId);
     case "campaign.updated":
     case "campaign.closed":

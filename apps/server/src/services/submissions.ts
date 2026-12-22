@@ -19,10 +19,11 @@ import {
   reviewModeOf,
   stepPayoutDescription,
   type SubmitClaimBody,
+  type SubmittedProof,
 } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import type { Account, Campaign, Claim, StepDef, StoredProof, Submission } from "../db/types.js";
-import { badRequest, conflict } from "../http/errors.js";
+import { ApiError, badRequest, conflict } from "../http/errors.js";
 import { ATTESTATION_KIND, verifyAttestation } from "./attest.js";
 import { ownedClaim } from "./claims.js";
 import { afterCampaignSeconds } from "./clock.js";
@@ -132,23 +133,26 @@ async function readEvidence(ctx: Ctx, account: Account, step: StepDef, campaign:
       return { ...builtIn(body.evidenceSha256), form: { integrity: ATTESTATION_KIND, simulated: true, day: p.day, nonce: p.nonce }, autoApprove: true };
     }
     case "custom": {
-      const h = await readProofs(ctx, step, campaign, claim, body.proofs ?? []);
-      sameHash(h.evidenceSha256, body.evidenceSha256, "proofs");
+      const evidence = await readCustom(ctx, step, campaign, claim, body.proofs ?? []);
+      sameHash(evidence.sha256, body.evidenceSha256, "proofs");
       // A tester can write notes for the reviewer beside the proofs.
-      const form = parseForm(RecordingForm, body.form);
-      return {
-        ...builtIn(h.evidenceSha256),
-        uploadIds: h.uploadIds,
-        onceOnly: [h.evidenceSha256, ...h.fileHashes],
-        durationS: h.durationS,
-        form,
-        payment: h.payment,
-        proofs: h.stored,
-        codes: h.codes,
-        autoApprove: step.reviewer === "automatic",
-      };
+      return { ...evidence, form: parseForm(RecordingForm, body.form) };
     }
   }
+}
+
+async function readCustom(ctx: Ctx, step: StepDef, campaign: Campaign, claim: Claim, proofs: SubmittedProof[]): Promise<Evidence> {
+  const h = await readProofs(ctx, step, campaign, claim, proofs);
+  return {
+    ...builtIn(h.evidenceSha256),
+    uploadIds: h.uploadIds,
+    onceOnly: [h.evidenceSha256, ...h.fileHashes],
+    durationS: h.durationS,
+    payment: h.payment,
+    proofs: h.stored,
+    codes: h.codes,
+    autoApprove: step.reviewer === "automatic",
+  };
 }
 
 interface PayoutInvoice {
@@ -195,6 +199,27 @@ export async function submitClaim(ctx: Ctx, account: Account, claimId: string, b
     return await recordSubmission(ctx, { account, claim, step, campaign, evidence, payoutInvoice, payeePubkey: node.pubkey }, now);
   } catch (err) {
     if (err instanceof CodeSpent) await refuseAnswer(ctx.db, claim.id, stepProof(step, err.proofId)!, CODE_USED);
+    throw err;
+  }
+}
+
+/**
+ * Hand in a step the app confirmed, for a tester who has nothing to add and may not be there: the payout waits for an
+ * invoice from their wallet. False when there is nothing to do, or nobody to pay yet.
+ */
+export async function submitConfirmed(ctx: Ctx, claim: Claim, step: StepDef, now: Date): Promise<boolean> {
+  const { tester_id } = await ctx.db.selectFrom("enrollment").select("tester_id").where("id", "=", claim.enrollment_id).executeTakeFirstOrThrow();
+  const campaign = await ctx.db.selectFrom("campaign").selectAll().where("id", "=", step.campaign_id).executeTakeFirstOrThrow();
+  if (campaign.status !== "live" && campaign.status !== "closing") return false;
+  const node = await activeNode(ctx.db, tester_id);
+  if (!node) return false;
+  const evidence = await readCustom(ctx, step, campaign, claim, step.proofs!.map((p) => ({ id: p.id })));
+  try {
+    await recordSubmission(ctx, { account: { id: tester_id }, claim, step, campaign, evidence, payoutInvoice: null, payeePubkey: node.pubkey }, now);
+    return true;
+  } catch (err) {
+    // Handed in or run out while this was being prepared.
+    if (err instanceof ApiError && (err.code === "claim_not_active" || err.code === "claim_expired")) return false;
     throw err;
   }
 }

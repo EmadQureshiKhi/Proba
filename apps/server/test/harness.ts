@@ -10,6 +10,7 @@ import { loadEnv } from "../src/config/env.js";
 import { FakeHub } from "../src/fiber/fake-hub.js";
 import { EventBus } from "../src/services/events.js";
 import { PayoutService } from "../src/services/payouts.js";
+import { SecretBox } from "../src/services/secrets.js";
 import { buildApp, type RouteModule } from "../src/http/app.js";
 import { createSessionToken } from "../src/services/auth.js";
 import type { Ctx } from "../src/context.js";
@@ -77,6 +78,7 @@ export async function createHarness(opts: { routes?: RouteModule[]; env?: Record
     sponsor: null,
     ckb: null,
     funding,
+    box: new SecretBox(randomBytes(32)),
     paymentSteps: opts.paymentSteps ?? null,
     media: opts.media ?? null,
   };

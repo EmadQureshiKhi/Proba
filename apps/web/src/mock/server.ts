@@ -9,7 +9,11 @@ import {
   STEP_RULES,
   TEMPLATES,
   answerProblem,
+  appFinishes,
+  campaignEvents,
+  checkEventPolicy,
   checkStepPolicy,
+  confirmProof,
   customEvidenceSha256,
   customProblems,
   UPLOAD_PART_BYTES,
@@ -23,6 +27,7 @@ import {
   proofSummary,
   publicProofs,
   shannonsToUsd,
+  type AppLinkDto,
   type BuilderCampaignDto,
   type CampaignDto,
   type EvidencePart,
@@ -53,8 +58,9 @@ export interface MockConfig {
   wrongNetwork: boolean;
   holdQueue: boolean;
   payeeOffline: boolean;
+  appSilent: boolean;
 }
-export const config: MockConfig = { latency: [140, 380], offline: false, wrongNetwork: false, holdQueue: false, payeeOffline: false };
+export const config: MockConfig = { latency: [140, 380], offline: false, wrongNetwork: false, holdQueue: false, payeeOffline: false, appSilent: false };
 
 export class MockHttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
@@ -159,8 +165,9 @@ function baseDto(c: MCampaign): CampaignDto {
   };
 }
 function builderDto(c: MCampaign): BuilderCampaignDto {
-  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c) };
+  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c) };
 }
+const untested = (c: MCampaign): string[] => campaignEvents(c.steps).flatMap((e) => (c.app?.tests[e.event] ? [] : [e.event]));
 function publicDto(c: MCampaign): PublicCampaignDto {
   const me = db().accounts.find((a) => a.id === db().sessionId);
   const b = budgetOf(c);
@@ -457,7 +464,7 @@ const outOfTries = (stepId: string, testerId: string) => db().claims.some((cl) =
 /** The server's own checks on what a builder writes: policy first, then the custom steps. */
 function assertSteps(steps: StepInput[], ctx: { testers: number; node: string | null }) {
   const violations = steps.flatMap((s, i) =>
-    checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions, ...(s.custom ? { [`steps.${i}.doneRule`]: s.custom.doneRule, ...Object.fromEntries(s.custom.proofs.map((p) => [`steps.${i}.${p.id}`, p.label])) } : {}) }),
+    [...checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions, ...(s.custom ? { [`steps.${i}.doneRule`]: s.custom.doneRule, ...Object.fromEntries(s.custom.proofs.map((p) => [`steps.${i}.${p.id}`, p.label])) } : {}) }), ...(s.custom?.proofs ?? []).flatMap((p) => (p.type === "confirm" ? checkEventPolicy(`steps.${i}.${p.id}`, p.event) : []))],
   );
   if (violations.length) throw bad("policy_breach", violations[0]!.message, { violations });
   if (!steps.length) throw bad("no_steps", "Add at least one step.");
@@ -613,6 +620,7 @@ route("POST", "/api/campaigns/:id/publish", (req, p) => {
   const c = ownCampaign(p.id!);
   if ((req.body as { policyAttested?: boolean }).policyAttested !== true) throw bad("attestation_required", "Confirm the policy attestation to publish.");
   if (!c.tranches.some((t) => t.status === "received")) throw bad("not_funded", "Lock at least one tranche before publishing.");
+  if (untested(c).length) throw conflict("app_not_tested", `Your app has not reached Proba yet for ${untested(c).join(", ")}. Send a test from it first.`);
   c.status = "live";
   c.publishedAt = new Date().toISOString();
   emitCampaign(c);
@@ -804,8 +812,62 @@ route("POST", "/api/claims", (req) => {
   if (BigInt(budgetOf(c).availableShannons) < BigInt(step.payoutShannons)) throw new MockHttpError(409, "budget", "No unreserved budget left.");
   const claim = { id: liveUuid(), stepId, occurrenceKey: occurrenceKey ?? "once", sessionCode: sessionCode(), status: "active" as const, reservedShannons: step.payoutShannons, expiresAt: isoIn(step.claimWindowS ?? 7200), wrongAnswers: 0, campaignId: c.id, testerId: a.id };
   db().claims.push(claim);
+  if (confirmProof(step.proofs)) setTimeout(() => void appConfirms(claim.id), APP_TAKES_MS);
   const { campaignId: _c, testerId: _t, ...dto } = claim;
   return dto;
+});
+route("GET", "/api/claims/:id", (_r, p) => {
+  const claim = db().claims.find((cl) => cl.id === p.id && cl.testerId === account().id);
+  if (!claim) throw notFound("Claim not found");
+  const { campaignId: _c, testerId: _t, ...dto } = claim;
+  return dto;
+});
+
+// ---------- The app's own server, played by the mock ----------
+/** How long the tester takes in the app. `mock-app=silent` keeps the app quiet. */
+const APP_TAKES_MS = 9_000;
+
+function appCalled(c: MCampaign, event: string, code: string, status: "confirmed" | "test_received") {
+  const at = new Date().toISOString();
+  c.app ??= { key: `proba_testnet_${liveRandomHex(32)}`, madeAt: at, tests: {}, calls: [] };
+  if (status === "test_received") c.app.tests[event] = at;
+  c.app.calls = [{ at, ok: true, result: status, message: status === "confirmed" ? "Counted." : "The test arrived and its signature is right.", code, event }, ...c.app.calls].slice(0, 10);
+  save();
+  publish({ type: "campaign.app_called", campaignId: c.id });
+  if (status === "test_received") emitCampaign(c);
+}
+async function appConfirms(claimId: string): Promise<void> {
+  const claim = db().claims.find((x) => x.id === claimId);
+  if (!claim || claim.status !== "active" || claim.confirmation || config.appSilent) return;
+  const { c, step } = stepOf(claim.stepId);
+  const event = confirmProof(step.proofs)!.event;
+  claim.confirmation = { event, at: new Date().toISOString(), signature: liveRandomHex(32) };
+  appCalled(c, event, claim.sessionCode, "confirmed");
+  publish({ type: "claim.confirmed", campaignId: c.id, claimId, testerId: claim.testerId });
+  if (appFinishes(step.proofs)) {
+    const { stored, sha256 } = await readProofs(claim, step, [{ id: step.proofs![0]!.id }]);
+    handedIn(claim, c, step, { evidenceSha256: sha256, proofs: stored, url: null, durationS: null, form: {} });
+    save();
+  }
+}
+route("GET", "/api/campaigns/:id/app-link", (_r, p): AppLinkDto => {
+  const c = ownCampaign(p.id!);
+  return {
+    url: `${location.origin}/api/app/confirm/${c.id}`,
+    keyMadeAt: c.app?.madeAt ?? null,
+    events: campaignEvents(c.steps).map((e) => ({ event: e.event, stepTitle: e.title, testedAt: c.app?.tests[e.event] ?? null })),
+    calls: c.app?.calls ?? [],
+  };
+});
+route("POST", "/api/campaigns/:id/app-key", (req, p) => {
+  const c = ownCampaign(p.id!);
+  if (!c.app || (req.body as { replace?: boolean }).replace) {
+    c.app = { key: `proba_testnet_${liveRandomHex(32)}`, madeAt: new Date().toISOString(), tests: c.status === "live" ? (c.app?.tests ?? {}) : {}, calls: c.app?.calls ?? [] };
+    emitCampaign(c);
+    // The builder pastes the code and tries each event.
+    if (!config.appSilent) untested(c).forEach((event, i) => setTimeout(() => appCalled(c, event, "TEST00", "test_received"), APP_TAKES_MS + i * 4000));
+  }
+  return { key: c.app.key };
 });
 
 const uploads = new Map<string, { sha256: string; bytes: number; durationS: number | null; url: string; claimId: string; mime: string; width?: number; height?: number }>();
@@ -906,6 +968,10 @@ async function readProofs(claim: MClaimRow, step: StepDto, handed: SubmittedProo
       if (known.preimage !== paid.preimage) throw bad("payment_not_verified", "The payment proof does not match the app's invoice.", { proof: p.id });
       parts.push({ id: p.id, type: p.type, ...paid });
       stored.push({ ...base, payment: { ...paid, paymentHash: known.paymentHash, amountShannons: known.amountShannons, description: `Order 12 ${claim.sessionCode}` }, checks: [{ ok: true, note: "Paid to the app's node" }, { ok: true, note: "Made for this tester's claim" }] });
+    } else if (p.type === "confirm") {
+      if (!claim.confirmation) throw bad("not_confirmed", `${p.label}: the app has not told Proba yet. Finish it in the app, opened from this step.`, { proof: p.id });
+      parts.push({ id: p.id, type: "confirm", ...claim.confirmation });
+      stored.push({ ...base, confirm: { event: p.event, at: claim.confirmation.at, note: null }, checks: [{ ok: true, note: "Your app confirmed it with a signed message" }] });
     } else {
       const value = h?.text?.trim() ?? "";
       if (!value) throw missing();
@@ -941,7 +1007,11 @@ route("POST", "/api/claims/:id/submit", async (req, p) => {
     const inv = proof ? db().appInvoices[proof.invoice] : undefined;
     if (!proof || !inv || inv.preimage !== proof.preimage) throw bad("invalid_proof", "The payment proof does not match the app's invoice.");
   }
-  const duplicate = db().submissions.some((s) => s.evidenceSha256 === body.evidenceSha256);
+  return withPayout(handedIn(claim, c, step, { evidenceSha256: body.evidenceSha256, proofs: handed?.stored ?? null, url, durationS: handed?.durationS ?? body.durationS ?? null, form: body.form ?? {} }));
+});
+function handedIn(claim: MClaimRow, c: MCampaign, step: StepDto, e: { evidenceSha256: string; proofs: SubmittedProofDto[] | null; url: string | null; durationS: number | null; form: Record<string, unknown> }): MSubmission {
+  const a = db().accounts.find((x) => x.id === claim.testerId)!;
+  const duplicate = db().submissions.some((s) => s.evidenceSha256 === e.evidenceSha256);
   const automatic = step.reviewer === "automatic";
   const timeout = step.timeoutS;
   const s: MSubmission = {
@@ -957,18 +1027,18 @@ route("POST", "/api/claims/:id/submit", async (req, p) => {
     status: "pending_review",
     decidedBy: null,
     reasonCode: null,
-    evidenceSha256: body.evidenceSha256,
-    evidenceUrl: url,
+    evidenceSha256: e.evidenceSha256,
+    evidenceUrl: e.url,
     evidenceDeleted: null,
-    durationS: handed?.durationS ?? body.durationS ?? null,
-    form: body.form ?? {},
+    durationS: e.durationS,
+    form: e.form,
     sessionCode: claim.sessionCode,
     reviewDueAt: timeout ? new Date(Date.now() + (timeout * 1000) / Math.max(1, c.clockSpeed)).toISOString() : null,
     createdAt: new Date().toISOString(),
     decidedAt: null,
     payout: null,
     appeal: null,
-    proofs: handed?.stored ?? null,
+    proofs: e.proofs,
     doneRule: step.doneRule ?? null,
     rules: rulesOfStep(step),
     countryDeclared: a.country,
@@ -979,8 +1049,8 @@ route("POST", "/api/claims/:id/submit", async (req, p) => {
   publish({ type: "submission.created", campaignId: c.id, submissionId: s.id, testerId: a.id, status: s.status });
   if (duplicate) decide(s, c, "rejected", "automatic", "duplicate_evidence");
   else if (automatic) decide(s, c, "approved", "automatic");
-  return withPayout(s);
-});
+  return s;
+}
 route("POST", "/api/claims/:id/payment-invoice", async (_r, p) => {
   const a = account();
   const claim = db().claims.find((c) => c.id === p.id && c.testerId === a.id);

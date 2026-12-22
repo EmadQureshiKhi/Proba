@@ -42,7 +42,7 @@ export function handedInFiles(s: Pick<SubmissionDto, "proofs" | "evidenceUrl" | 
 /** What a step is, in a word or two beside its title. */
 export function stepLabel(step: Pick<StepDto, "kind" | "proofs">): string {
   if (step.kind !== "custom") return STEP_RULES[step.kind].label;
-  const names = { recording: "Recording", screenshot: "Screenshots", text: "Answer", link: "Link", payment: "Payment" } as const;
+  const names = { recording: "Recording", screenshot: "Screenshots", text: "Answer", link: "Link", payment: "Payment", confirm: "Confirmed by the app" } as const;
   return listOf([...new Set((step.proofs ?? []).map((p) => names[p.type]))]);
 }
 

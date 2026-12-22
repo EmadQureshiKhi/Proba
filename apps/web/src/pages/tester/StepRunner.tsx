@@ -1,4 +1,4 @@
-import { CLAIM_WINDOW_S, MAX_WRONG_ANSWERS, STEP_RULES, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskFeedDetailDto } from "@proba/shared";
+import { CLAIM_WINDOW_S, MAX_WRONG_ANSWERS, STEP_RULES, appFinishes, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskFeedDetailDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { me as meApi, tester } from "../../api/endpoints";
@@ -106,11 +106,13 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<SubmissionDto | null>(null);
   const pendingSubmit = useRef(false);
+  /** The app's message is all this step needs, so there is nothing to submit here. */
+  const appAlone = appFinishes(step.proofs);
 
   const custom = step.kind === "custom" ? (step.proofs ?? []) : null;
   const needsRecording = Boolean(rule.recording);
   const missing = custom
-    ? missingText(custom, values)
+    ? missingText(custom, values, claim?.confirmation)
     : step.kind === "make_payment"
       ? proof ? null : "Pay the app first."
       : step.kind === "daily_open"
@@ -144,6 +146,41 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
     setClaimError("Your time for this step ran out, and its pay went back to the campaign. Start it again to get a new reservation.");
   }
 
+  /** The step was handed in without this page: by the app's message, now or while the tester was away. */
+  async function showHandedIn(done: ClaimDto) {
+    const { submissions } = await meApi.submissions();
+    const sub = submissions.find((x) => x.stepId === step.id && x.occurrenceKey === done.occurrenceKey);
+    if (!sub) return;
+    clearClaimDraft(done.id);
+    setSubmitted(sub);
+  }
+
+  // The app can confirm while this page is in the background or its live stream is down, so it is also asked for.
+  const awaiting = claim && !submitted && step.proofs?.some((p) => p.type === "confirm") && (appAlone || !claim.confirmation) ? claim.id : null;
+  const checkApp = useRef(async () => {});
+  checkApp.current = async () => {
+    if (!awaiting) return;
+    const now = await tester.claimById(awaiting).catch(() => null);
+    if (!now || now.id !== awaiting) return;
+    if (now.status === "submitted") await showHandedIn(now).catch(() => undefined);
+    else if (now.confirmation) setClaim((c) => (c?.id === now.id ? { ...c, confirmation: now.confirmation } : c));
+  };
+  useStreamEvents(["claim.confirmed", "submission.created"], (e) => {
+    if (e.campaignId === c.id) void checkApp.current();
+  });
+  useEffect(() => {
+    if (!awaiting) return;
+    const look = () => {
+      if (document.visibilityState === "visible") void checkApp.current();
+    };
+    const t = setInterval(look, 10_000);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [awaiting]);
+
   async function startClaim() {
     setClaiming(true);
     setClaimError(null);
@@ -151,6 +188,8 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
       // Reproductions claim the chosen bug (its submission id is the occurrence key).
       const key = step.kind === "reproduction" ? (targetId ?? undefined) : (s.nextOccurrenceKey ?? undefined);
       const next = await tester.claim(step.id, key, deviceKind());
+      // What the app confirmed before this step was started counts at once.
+      if (next.status === "submitted") return await showHandedIn(next);
       setClaim(next);
       setValues(loadClaimDraft(next));
       setSubmitError(null);
@@ -167,7 +206,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
 
   async function evidence(claimId: string): Promise<{ sha: string; durationS?: number; proofs?: SubmittedProof[] } | null> {
     if (custom) {
-      const h = await handIn(claimId, custom, values);
+      const h = await handIn(claimId, custom, values, claim?.confirmation);
       return { sha: h.evidenceSha256, proofs: h.proofs };
     }
     if (step.kind === "make_payment") return proof ? { sha: proof.evidenceSha256 } : null;
@@ -286,7 +325,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
           <section className="card">
             <div className="card-head">
               <h2 className="section-title">What to do</h2>
-              {step.proofs && !claim ? null : (
+              {step.proofs && (!claim || appAlone) ? null : (
                 <a className="btn btn-sm" href={appUrl} target="_blank" rel="noreferrer">
                   Open the app
                   <Icon name="external" size={15} />
@@ -417,7 +456,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                 </section>
               ) : null}
               {step.kind === "reproduction" ? <TargetCard target={targets.find((t) => t.submissionId === claim.occurrenceKey) ?? null} /> : null}
-              {step.kind === "first_run" || step.kind === "think_aloud" || (custom && step.reviewer !== "automatic") ? (
+              {step.kind === "first_run" || step.kind === "think_aloud" || (custom && !appAlone && step.reviewer !== "automatic") ? (
                 <section className="card card-pad">
                   <Field label="Note for the builder" optional hint={custom ? "Anything the reviewer should know. Only the builder sees it." : "Anything the recording does not show. Only the builder sees it."}>
                     <textarea className="textarea" rows={2} value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} />
@@ -443,27 +482,41 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                 </section>
               ) : null}
 
-              <section className="card card-pad stack stack-4 submit-card">
-                <div className="row row-between">
-                  <h2 className="h-card">Submit</h2>
-                  <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline />
-                </div>
-                {custom ? <p className="small ink-2">Reserved for you until {fmtDateTime(claim.expiresAt)}.</p> : null}
-                <p className="small ink-2">
-                  Your wallet signs a payout invoice for this step. Its description carries your evidence hash, so the payment proves which evidence it paid for.
-                </p>
-                {submitError ? <Banner tone="danger">{submitError}</Banner> : null}
-                {phase === "waiting_wallet" ? (
-                  <Banner tone="info" icon="wallet" title="Waiting for your wallet to start">
-                    It signs the payout invoice. This submits on its own in a moment.
-                  </Banner>
-                ) : null}
-                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void submit()} disabled={missing !== null || phase !== "idle"}>
-                  {phase !== "idle" ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={18} />}
-                  {phase === "signing" ? "Signing your payout invoice" : phase === "submitting" ? "Submitting" : phase === "waiting_wallet" ? "Waiting for your wallet" : "Submit step"}
-                </button>
-                {missing ? <p className="xsmall muted center-text">{missing}</p> : null}
-              </section>
+              {appAlone ? (
+                <section className="card card-pad stack stack-3 submit-card">
+                  <div className="row row-between">
+                    <h2 className="h-card">Nothing to submit</h2>
+                    <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline />
+                  </div>
+                  <p className="small ink-2">
+                    {claim.confirmation
+                      ? "The app confirmed your step. It is handed in as soon as your wallet is ready."
+                      : `Reserved for you until ${fmtDateTime(claim.expiresAt)}. When the app confirms, ${step.reviewer === "automatic" ? "Proba pays you" : `${c.builderName} looks at it`} without another click. Your wallet collects the pay the next time Proba is open.`}
+                  </p>
+                </section>
+              ) : (
+                <section className="card card-pad stack stack-4 submit-card">
+                  <div className="row row-between">
+                    <h2 className="h-card">Submit</h2>
+                    <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline />
+                  </div>
+                  {custom ? <p className="small ink-2">Reserved for you until {fmtDateTime(claim.expiresAt)}.</p> : null}
+                  <p className="small ink-2">
+                    Your wallet signs a payout invoice for this step. Its description carries your evidence hash, so the payment proves which evidence it paid for.
+                  </p>
+                  {submitError ? <Banner tone="danger">{submitError}</Banner> : null}
+                  {phase === "waiting_wallet" ? (
+                    <Banner tone="info" icon="wallet" title="Waiting for your wallet to start">
+                      It signs the payout invoice. This submits on its own in a moment.
+                    </Banner>
+                  ) : null}
+                  <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void submit()} disabled={missing !== null || phase !== "idle"}>
+                    {phase !== "idle" ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={18} />}
+                    {phase === "signing" ? "Signing your payout invoice" : phase === "submitting" ? "Submitting" : phase === "waiting_wallet" ? "Waiting for your wallet" : "Submit step"}
+                  </button>
+                  {missing ? <p className="xsmall muted center-text">{missing}</p> : null}
+                </section>
+              )}
             </>
           )}
         </div>

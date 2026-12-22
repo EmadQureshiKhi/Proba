@@ -16,6 +16,11 @@ export default tseslint.config(
     },
   },
   {
+    // The sample app is plain JavaScript for Node, so nothing else tells the linter what Node has.
+    files: ["examples/**/*.mjs"],
+    languageOptions: { globals: { process: "readonly", console: "readonly", fetch: "readonly", URL: "readonly", AbortSignal: "readonly", setTimeout: "readonly" } },
+  },
+  {
     // No em dash anywhere in source: project writing rule.
     files: ["**/*.{ts,tsx}"],
     rules: { "no-restricted-syntax": ["error", { selector: "Literal[value=/—/]", message: "Do not use the em dash; use a plain dash." }, { selector: "TemplateElement[value.raw=/—/]", message: "Do not use the em dash; use a plain dash." }] },

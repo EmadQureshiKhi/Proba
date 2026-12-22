@@ -18,6 +18,16 @@ describe("handing in several proofs", () => {
     expect(missingText(proofs, { p1: { upload }, p2: { text: "12" }, p3: { payment } })).toBeNull();
   });
 
+  it("waits for the app's own word, and hashes it as the server does", async () => {
+    const mixed: ProofConfig[] = [{ id: "p1", type: "confirm", label: "The app sees it", event: "level_3" }, proofs[0]!];
+    const said = { event: "level_3", at: "2026-12-22T10:00:00.000Z", signature: "cd".repeat(32) };
+    expect(missingText(mixed, { p2: { text: "3" } })).toBe("Still missing: the app's confirmation.");
+    expect(missingText(mixed, { p2: { text: "3" } }, said)).toBeNull();
+    const h = await handIn(claim, mixed, { p2: { text: "3" } }, said);
+    expect(h.proofs).toEqual([{ id: "p1" }, { id: "p2", text: "3" }]);
+    expect(h.evidenceSha256).toBe(await customEvidenceSha256(claim, [{ id: "p1", type: "confirm", ...said }, { id: "p2", type: "text", value: "3" }]));
+  });
+
   it("does not count an answer of the wrong form as ready", () => {
     expect(proofReady(proofs[0]!, { text: "twelve" })).toBe(false);
     expect(proofReady({ id: "p1", type: "link", label: "Page", host: "a.example" }, { text: "https://b.example/x" })).toBe(false);

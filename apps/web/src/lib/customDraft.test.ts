@@ -1,7 +1,7 @@
 import { CreateCampaignBody, stepTerms } from "@proba/shared";
 import { describe, expect, it } from "vitest";
 import { draftFromCampaign, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, maxDays, needsAppNode, validateDraft, type Draft } from "./campaignDraft";
-import { addProof, canBeAutomatic, customErrors, customFrom, newCustom, newProof, toCustomStep, type DraftCustom } from "./customDraft";
+import { addProof, canBeAutomatic, customErrors, customFrom, eventName, newCustom, newProof, toCustomStep, type DraftCustom } from "./customDraft";
 
 const ctx = { testers: 10, times: 1, hasAppNode: true, sampleShop: false };
 const done = (patch: Partial<DraftCustom> = {}) => newCustom({ doneRule: "The score screen is visible.", ...patch });
@@ -68,7 +68,26 @@ describe("custom step draft", () => {
     expect(canBeAutomatic([payment, newProof("p2", "link")], false)).toBe(false);
     expect(canBeAutomatic([newProof("p1", "text", { format: "codes" })], false)).toBe(true);
     expect(canBeAutomatic([newProof("p1", "text", { format: "list" })], false)).toBe(false);
+    expect(canBeAutomatic([newProof("p1", "confirm"), payment], false)).toBe(true);
+    expect(canBeAutomatic([newProof("p1", "confirm"), newProof("p2", "text")], false)).toBe(false);
     expect(canBeAutomatic([], false)).toBe(false);
+  });
+
+  it("names what the app confirms, once per step and once per campaign", () => {
+    expect(eventName("Level 3 done!")).toBe("level_3_done");
+    const confirm = (event: string, id = "p1") => newProof(id, "confirm", { event });
+    expect(customErrors(done({ proofs: [confirm("")] }), ctx)["proofs.0.event"]).toMatch(/short name/);
+    expect(customErrors(done({ proofs: [confirm("_x")] }), ctx)["proofs.0.event"]).toBeDefined();
+    expect(customErrors(done({ proofs: [confirm("a"), confirm("b", "p2")] }), ctx).proofs).toMatch(/one thing per step/);
+    expect(toCustomStep(done({ proofs: [confirm("level_3")] })).proofs[0]).toEqual({ id: "p1", type: "confirm", label: "The app sees that you finished", event: "level_3" });
+
+    const one = own(done({ proofs: [confirm("level_3")], review: "automatic" }));
+    expect(validateDraft(one)).toEqual({});
+    const two: Draft = { ...one, steps: [one.steps[0]!, { ...one.steps[0]!, key: "other" }] };
+    expect(validateDraft(two)["steps.other.custom.proofs.0.event"]).toMatch(/already waits for level_3/);
+    expect(hasPolicyErrors(validateDraft(own(done({ proofs: [confirm("left_a_review")] }))))).toBe(true);
+    // Words that only look like it are fine.
+    for (const ok of ["previewed", "generated", "operated", "started"]) expect(validateDraft(own(done({ proofs: [confirm(ok)] }))), ok).toEqual({});
   });
 
   it("gives a new proof the first free id, and stops at three", () => {

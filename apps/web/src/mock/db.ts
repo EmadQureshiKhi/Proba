@@ -9,6 +9,7 @@ import {
   payoutDescription,
   stepTerms,
   usdToShannons,
+  type AppCallDto,
   type BudgetDto,
   type BuilderCampaignDto,
   type ClaimDto,
@@ -52,6 +53,8 @@ export interface MCampaign {
   builderName: string;
   tranches: TrancheDto[];
   enrolled: string[];
+  /** The app's connection, for steps the app confirms. */
+  app?: { key: string; madeAt: string; tests: Record<string, string>; calls: AppCallDto[] };
 }
 export interface MClaim extends ClaimDto {
   campaignId: string;
@@ -78,7 +81,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 7;
+export const DB_VERSION = 8;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -475,6 +478,14 @@ async function seed(): Promise<MDB> {
         daily: false,
       },
     },
+    {
+      kind: "custom",
+      title: "Reach level three",
+      instructions: "Open Lantern from here and play on until level three opens.",
+      priceUsd: 0.6,
+      maxPerTester: 1,
+      custom: { doneRule: "Level three opened for you.", proofs: [{ id: "p1", type: "confirm", label: "Lantern sees that you reached level three", event: "level_3" }], review: "automatic", claimWindowS: 21_600, reviewWindowS: 43_200, device: "any", daily: false },
+    },
   ];
   const c7: MCampaign = {
     id: uuid(r),
@@ -497,8 +508,72 @@ async function seed(): Promise<MDB> {
     builderName: "Harbor Labs",
     tranches: [makeTranche(0, usd(11), "received", now, r), makeTranche(1, usd(11), "received", now, r), makeTranche(2, usd(11), "received", now, r)],
     enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J.", "Grace W."].map(tid)],
+    app: {
+      key: `proba_testnet_${hex(32, r)}`,
+      madeAt: isoAgo(8.6 * 3600, now),
+      tests: { level_3: isoAgo(8.5 * 3600, now) },
+      calls: [
+        { at: isoAgo(700, now), ok: true, result: "confirmed", message: "Counted.", code: "M7QK4D", event: "level_3" },
+        { at: isoAgo(2600, now), ok: true, result: "already_confirmed", message: "Already counted, so nothing changed.", code: "H2VXN9", event: "level_3" },
+        { at: isoAgo(2604, now), ok: true, result: "confirmed", message: "Counted.", code: "H2VXN9", event: "level_3" },
+        { at: isoAgo(8.5 * 3600, now), ok: true, result: "test_received", message: "The test arrived and its signature is right.", code: "TEST00", event: "level_3" },
+        { at: isoAgo(8.55 * 3600, now), ok: false, result: "signature_wrong", message: "The signature does not match. Sign the time, a dot and the exact body you send, with this campaign's current key.", code: null, event: null },
+      ],
+    },
   };
-  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7);
+  // c8: funded, and waiting for the first test from its app before it can go live.
+  const cometSteps: StepInput[] = [
+    {
+      kind: "custom",
+      title: "Finish the tutorial",
+      instructions: "Open Comet from here and finish the tutorial flight.",
+      priceUsd: 0.4,
+      maxPerTester: 1,
+      custom: { doneRule: "The tutorial flight landed.", proofs: [{ id: "p1", type: "confirm", label: "Comet sees that your tutorial flight landed", event: "tutorial_done" }], review: "automatic", claimWindowS: 7200, reviewWindowS: 43_200, device: "any", daily: false },
+    },
+    {
+      kind: "custom",
+      title: "Fly with a friend",
+      instructions: "Invite another player to a race and finish it. Then say how it went.",
+      priceUsd: 0.9,
+      maxPerTester: 1,
+      custom: {
+        doneRule: "The race counts two players who both finished, and the answer says something about it.",
+        proofs: [
+          { id: "p1", type: "confirm", label: "Comet sees that you finished a race together", event: "race_done" },
+          { id: "p2", type: "text", label: "What was confusing about inviting somebody?", format: "free" },
+        ],
+        review: "both",
+        claimWindowS: 21_600,
+        reviewWindowS: 86_400,
+        device: "any",
+        daily: false,
+      },
+    },
+  ];
+  const c8: MCampaign = {
+    id: uuid(r),
+    slug: "comet-races-w4j8",
+    template: "custom",
+    title: "Comet: first flight and a race",
+    appUrl: "https://comet.example/play",
+    appNodePubkey: null,
+    status: "funding",
+    ckbUsdRate: RATE,
+    testerCap: 10,
+    durationDays: 3,
+    clockSpeed: 1,
+    demo: false,
+    steps: cometSteps.map((s, i) => makeStepFrom(s, i, RATE, false, r)),
+    createdAt: isoAgo(1500, now),
+    publishedAt: null,
+    closedAt: null,
+    builderId: IDS.builder,
+    builderName: "Harbor Labs",
+    tranches: [0, 1].map((i) => makeTranche(i, usd(6.5), "received", now, r)),
+    enrolled: [],
+  };
+  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8);
 
   // ---------- Submissions and payouts ----------
   type Spec = {

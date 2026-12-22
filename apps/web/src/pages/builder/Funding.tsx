@@ -1,4 +1,4 @@
-import type { BuilderCampaignDto, TrancheDto } from "@proba/shared";
+import { campaignEvents, type BuilderCampaignDto, type TrancheDto } from "@proba/shared";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -63,6 +63,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
   const payoutBudget = c.steps.reduce((a, s) => a + toBig(s.payoutShannons) * BigInt(s.maxPerTester), 0n) * BigInt(c.testerCap);
   const lockedTotal = c.tranches.filter((t) => t.status !== "cancelled" && t.status !== "expired" && t.status !== "failed").reduce((a, t) => a + toBig(t.amountShannons), 0n);
   const isLive = c.status === "live";
+  const untested = c.untestedEvents ?? [];
   // Published once: a closing or closed campaign has nothing left to publish, only its budget to show.
   const published = isLive || c.status === "closing" || c.status === "closed";
 
@@ -287,7 +288,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                   <p className="small ink-2">Lock at least one tranche to publish. Testers can only claim steps the locked budget can pay.</p>
                 ) : (
                   <p className="small ink-2">
-                    {received.length} tranche{received.length === 1 ? "" : "s"} locked. {requested.length > 0 ? "You can publish now; the rest lock in the background." : "Ready to publish."}
+                    {received.length} tranche{received.length === 1 ? "" : "s"} locked. {untested.length ? "One thing is left." : requested.length > 0 ? "You can publish now; the rest lock in the background." : "Ready to publish."}
                   </p>
                 )}
                 <label className="check">
@@ -310,8 +311,23 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                     <span>Confirm the policy line to publish.</span>
                   </div>
                 ) : null}
+                {untested.length ? (
+                  <div className="publish-first stack stack-3">
+                    <p className="small">
+                      <strong>Connect your app first.</strong> Your steps wait for it to confirm <code>{untested.join(", ")}</code>. Send one test for each, so testers are never left waiting.
+                    </p>
+                    <Link to={`/build/${c.id}/connect`} className="btn btn-block">
+                      <Icon name="link" size={16} />
+                      Connect your app
+                    </Link>
+                  </div>
+                ) : campaignEvents(c.steps).length ? (
+                  <p className="small ink-2">
+                    Your app reaches Proba. <Link to={`/build/${c.id}/connect`}>See its messages</Link>
+                  </p>
+                ) : null}
                 {publishError ? <div className="form-error">{publishError}</div> : null}
-                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void publish()} disabled={received.length === 0 || publishing}>
+                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void publish()} disabled={received.length === 0 || untested.length > 0 || publishing}>
                   {publishing ? <span className="spinner" aria-hidden="true" /> : null}
                   Publish campaign
                 </button>

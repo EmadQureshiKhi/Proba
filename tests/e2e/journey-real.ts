@@ -10,13 +10,14 @@
  *   budget-change: npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>   (too big a budget, change it, reword, delete)
  *   partner-pay: npx tsx tests/e2e/journey-real.ts partner-pay   (an app with its own node: paste its invoice, pay both ways; local stack)
  *   custom: npx tsx tests/e2e/journey-real.ts custom   (a campaign from scratch: own steps, proofs, codes, reviews and an appeal; local stack)
+ *   app-confirm: npx tsx tests/e2e/journey-real.ts app-confirm   (the sample partner app confirms steps while Proba is closed; local stack)
  *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
  */
 import { chromium, devices, expect, type BrowserContext, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -989,20 +990,24 @@ async function partnerPay() {
   });
   const { ctx, page } = await joinCampaign(c.slug, "partner", "Partner Tester");
   const field = page.getByLabel("The app's invoice");
+  /** Starts the step and returns the code the app finds in its own address. */
   const start = async () => {
     await nav(page, "Tasks");
     await page.getByRole("link", { name: "Start: Buy one play" }).click();
     await page.getByRole("button", { name: "Start this step" }).click();
     await expect(field).toBeVisible();
     await expect(page.getByRole("button", { name: "Get the app's invoice" })).toHaveCount(0);
+    return new URL((await page.getByRole("link", { name: "Open the app" }).first().getAttribute("href"))!).searchParams.get("proba")!;
   };
-  await start();
+  let code = await start();
   await field.fill("not an invoice");
   await expect(page.getByText(/That is not a Fiber invoice/)).toBeVisible();
   await field.fill(await appInvoice("merchant", 3));
   await expect(page.getByText(/not issued by the app under test/)).toBeVisible();
-  await snap(page, "pp-wrong-app");
   await field.fill(await appInvoice("partner", 3));
+  await expect(page.getByText(/does not carry your code/)).toBeVisible();
+  await snap(page, "pp-wrong-app");
+  await field.fill(await appInvoice("partner", 3, `One play, ${code}`));
   await expect(page.getByText("3 testnet CKB")).toBeVisible();
   await snap(page, "pp-invoice-checked");
   await page.getByRole("button", { name: "Pay with my wallet" }).click();
@@ -1012,8 +1017,8 @@ async function partnerPay() {
   await snap(page, "pp-paid-from-wallet");
   console.log("  invoice pasted and paid from the Proba wallet");
 
-  await start();
-  const invoice = await appInvoice("partner", 2);
+  code = await start();
+  const invoice = await appInvoice("partner", 2, `One play, ${code}`);
   await field.fill(invoice);
   await expect(page.getByText("2 testnet CKB")).toBeVisible();
   const preimage = await payFrom("builder", invoice);
@@ -1211,6 +1216,171 @@ async function custom() {
   await b.ctx.close();
 }
 
+/** The sample app a builder can copy from (examples/partner-app), run as its own server with the campaign's key. */
+async function partnerApp(env: Record<string, string>): Promise<{ url: string; stop: () => void }> {
+  const url = "http://localhost:42095";
+  const app = spawn(process.execPath, ["server.mjs"], { cwd: path.join(ROOT, "examples/partner-app"), env: { PATH: process.env.PATH, PORT: "42095", ...env }, stdio: "inherit" });
+  for (let i = 0; ; i++) {
+    if (app.exitCode !== null) throw new Error("the sample app did not start");
+    if (await fetch(url).then((r) => r.ok, () => false)) return { url, stop: () => void app.kill() };
+    if (i > 50) throw new Error("the sample app does not answer");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
+ * "Your app confirms it", with the sample app from this repository. The builder makes the key, sees a badly signed message
+ * refused, tests both events and only then can publish. One tester finishes a step in the app with Proba closed and is paid
+ * on return; then buys a minute from their balance in the app, which ticks itself, and hands in an answer the builder reads.
+ */
+async function appConfirms() {
+  const lab = await LabUser.login("builder");
+  const b = await labPage(lab, "app-builder");
+  const page = b.page;
+  await page.goto(`${BASE}/build/new/custom`);
+  await page.getByLabel("Campaign title").fill("Journey: the arcade confirms it");
+  await page.getByLabel("App address").fill("http://localhost:42095/");
+  await page.getByLabel("How many testers").fill("1");
+  const step = (n: number) => page.locator("article.step-card").nth(n);
+  const write = async (n: number, title: string, instructions: string, done: string, event: string) => {
+    await step(n).getByLabel("Step title").fill(title);
+    await step(n).getByLabel("Instructions for testers").fill(instructions);
+    await step(n).getByLabel("What counts as done").fill(done);
+    await step(n).getByLabel("Pay per approved step").fill("0.10");
+    await step(n).getByLabel("Proof 1", { exact: true }).selectOption("confirm");
+    await step(n).getByLabel("Event name").fill(event);
+  };
+  await write(0, "Reach level three", "Score points until the arcade shows level 3.", "The arcade counts level 3 for you.", "Level 3");
+  await expect(step(0).getByLabel("Event name")).toHaveValue("level_3");
+  await step(0).getByText("Proba alone").click();
+  await page.getByLabel("Step type to add").selectOption("custom");
+  await page.getByRole("button", { name: "Add step" }).click();
+  await write(1, "Buy a minute", "Buy one minute from your arcade balance and say how it went.", "The arcade counts one bought minute, and the answer says something about buying it.", "level_3");
+  await step(1).getByRole("button", { name: "Add another proof" }).click();
+  await step(1).getByLabel("Proof 2", { exact: true }).selectOption("text");
+  await step(1).getByLabel("What to ask for").last().fill("What was unclear while buying?");
+  await step(1).getByText("Proba, then you").click();
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByText("Another step already waits for level_3.")).toBeVisible();
+  await step(1).getByLabel("Event name").fill("paid_minute");
+  await snap(page, "ac-b-editor");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: /Create \d+ hold invoices?/ }).click();
+  await expect(page.getByText("Waiting for payment").first()).toBeVisible({ timeout: 30_000 });
+  const id = new URL(page.url()).pathname.split("/")[2]!;
+  await fundHolds(lab, id);
+  await expect(page.getByText("Locked, not sent").first()).toBeVisible({ timeout: 60_000 });
+  const publish = page.getByRole("button", { name: "Publish campaign" });
+  await expect(publish).toBeDisabled();
+  await page.locator("main").getByRole("link", { name: "Connect your app" }).click();
+  await expect(page.getByText("2 events still to test")).toBeVisible();
+
+  // The first key is replaced, as after a leak; a message signed with it is refused in front of the builder.
+  const key = async () => (await page.getByLabel("Signing key", { exact: true }).innerText()).trim();
+  await page.getByRole("button", { name: "Make the key" }).click();
+  const leaked = await key();
+  await page.getByRole("button", { name: "Replace it" }).click();
+  await page.getByRole("button", { name: "Make a new key" }).click();
+  await expect.poll(key).not.toBe(leaked);
+  const PROBA_APP_KEY = await key();
+  const PROBA_CONFIRM_URL = `${BASE}/api/app/confirm/${id}`;
+  const badApp = await partnerApp({ PROBA_APP_KEY: leaked, PROBA_CONFIRM_URL });
+  let app = badApp;
+  const play = async (p: Page) => {
+    for (let i = 0; i < 3; i++) await p.getByRole("button", { name: "Score a point" }).click();
+    await expect(p.locator("#level")).toHaveText("Level 3 of 3");
+  };
+  const testApp = async () => {
+    const [tab] = await Promise.all([b.ctx.waitForEvent("page"), page.getByRole("link", { name: "Open your app as a test tester" }).click()]);
+    await expect(tab.locator("#code")).toHaveText("TEST00");
+    await play(tab);
+    return tab;
+  };
+  try {
+    const first = await testApp();
+    await expect(first.locator("#said")).toContainText("The signature does not match");
+    await first.close();
+    await expect(page.getByText("Not signed right")).toBeVisible();
+    await expect(page.getByText("2 events still to test")).toBeVisible();
+    console.log("  a message signed with the old key is refused, and the builder sees why");
+    badApp.stop();
+    app = await partnerApp({ PROBA_APP_KEY, PROBA_CONFIRM_URL, FIBER_RPC_URL: "http://127.0.0.1:42026" });
+    const second = await testApp();
+    await expect(second.locator("#said")).toContainText("The test arrived and its signature is right.");
+    await expect(page.getByText("1 event still to test")).toBeVisible();
+    await second.getByRole("button", { name: /Buy a minute/ }).click();
+    await second.close();
+    await expect(page.getByText("Your app reaches Proba")).toBeVisible();
+    await snap(page, "ac-b-connected");
+    await page.getByRole("link", { name: "Back to the budget" }).click();
+    await page.getByRole("checkbox").check();
+    await publish.click();
+    await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible({ timeout: 30_000 });
+    const slug = (await page.locator(".share-url").innerText()).replace(/^.*\/c\//, "").trim();
+    console.log(`  both events tested, campaign live: /c/${slug}`);
+
+    const { ctx, page: tp } = await joinCampaign(slug, "app-tester", "Arcade Tester");
+    const start = async (title: string) => {
+      await nav(tp, "Tasks");
+      await tp.getByRole("link", { name: `Start: ${title}` }).click();
+      await tp.getByRole("button", { name: "Start this step" }).click();
+      const code = (await tp.locator(".code-strip .session-code").innerText()).trim();
+      const [tab] = await Promise.all([ctx.waitForEvent("page"), tp.getByRole("link", { name: "Open the app" }).click()]);
+      await expect(tab.locator("#code")).toHaveText(code);
+      return tab;
+    };
+    const receipt = (title: string) => tp.locator("article.receipt-card").filter({ hasText: title });
+
+    // Proba is closed while the tester plays; the app's message hands the step in, and the pay waits for the wallet.
+    const arcade = await start("Reach level three");
+    await expect(tp.getByText("Waiting for the app")).toBeVisible();
+    await snap(tp, "ac-t-waiting");
+    await tp.goto("about:blank");
+    await play(arcade);
+    await expect(arcade.locator("#said")).toContainText("Counted.");
+    await snap(arcade, "ac-t-arcade");
+    const queue = () => lab.call<{ counts: { approved: number; paid: number } }>("GET", `/api/campaigns/${id}`);
+    expect((await queue()).counts).toMatchObject({ approved: 1, paid: 0 });
+    const t0 = Date.now();
+    await tp.goto(`${BASE}/earnings`);
+    await waitWalletReady(tp);
+    await expect(receipt("Reach level three")).toBeVisible({ timeout: 60_000 });
+    console.log(`  confirmed with Proba closed, paid ${((Date.now() - t0) / 1000).toFixed(1)} s after opening it again`);
+    await snap(tp, "ac-t-paid-on-return");
+
+    // With the page open the proof ticks itself; the rest is handed in by the tester.
+    const shop = await start("Buy a minute");
+    const submit = tp.getByRole("button", { name: "Submit step" });
+    await tp.getByRole("textbox", { name: "Your answer" }).fill("The price shows only on the button.");
+    await expect(submit).toBeDisabled();
+    await expect(tp.getByText("Still missing: the app's confirmation.")).toBeVisible();
+    await shop.getByRole("button", { name: /Buy a minute/ }).click();
+    await expect(shop.locator("#balance")).toHaveText("Arcade balance: 3 CKB. Minutes bought: 1.");
+    await expect(tp.getByText(/The app confirmed it/)).toBeVisible({ timeout: 5_000 });
+    await snap(tp, "ac-t-confirmed");
+    await submit.click();
+    await expect(tp.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+    await page.goto(`${BASE}/build/${id}/review`);
+    await page.locator("button.review-item").first().click();
+    await expect(page.getByText("Paid 2 CKB from the arcade balance")).toBeVisible();
+    await expect(page.getByText("The price shows only on the button.")).toBeVisible();
+    await snap(page, "ac-b-review");
+    await page.getByRole("button", { name: "Approve and pay" }).click();
+    await nav(tp, "My payouts");
+    await expect(receipt("Buy a minute")).toBeVisible({ timeout: 60_000 });
+    console.log("  bought from the balance in the app, confirmed live, reviewed and paid");
+    await page.goto(`${BASE}/build/${id}/connect`);
+    await expect(page.getByText("Counted.")).toHaveCount(2);
+    await snap(page, "ac-b-messages");
+    await ctx.close();
+  } finally {
+    app.stop();
+  }
+  await lab.call("POST", `/api/campaigns/${id}/close`, {});
+  await b.ctx.close();
+}
+
 /** An iPhone's screen recording: HEVC in a MOV file, large enough to go up in parts, and different every run. */
 function phoneRecording(): string {
   const out = path.join(OUT, `phone-${randomUUID()}.mov`);
@@ -1349,6 +1519,7 @@ async function media() {
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
 else if (mode === "media") await media();
+else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);
 else if (mode === "playpass") await playPass(arg!);

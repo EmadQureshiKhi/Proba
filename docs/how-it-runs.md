@@ -11,6 +11,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Passkeys are real WebAuthn credentials verified by the server.
 - Evidence is uploaded, hashed (SHA-256) and stored; duplicates are rejected; the hash is bound into the payout invoice.
 - Recordings are measured with `ffprobe`, and those that not every browser plays get a copy that does; the original stays as the evidence.
+- An app can confirm a step itself with a signed message from its server; the step is then handed in and approved without the tester being there ([how to connect an app](builders.md#your-app-confirms-it)).
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)

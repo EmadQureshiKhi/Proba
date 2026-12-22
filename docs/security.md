@@ -72,6 +72,10 @@ What each side trusts Proba to do, and how it is checked:
 - Uploads stop before the disk is full: past a reserve new files are refused with a clear message, and an operator alert opens well before that. A tester can upload 3 GB a day and 5 files per proof.
 - No step may reward a rating, a review, a follow or a public install, or ask for a password, a seed phrase, a private key, a card number or an identity document; the policy checker reads every title, instruction, rule and proof on both client and server.
 - Proba never opens a link a tester hands in; it checks the address and shows it to the reviewer, who opens it in a tab that is told nothing about where it came from.
+- An app confirms a step only with a message signed (HMAC-SHA256) by its campaign's own key, over the exact bytes sent and the time.
+  A message older than five minutes is refused, a repeated one changes nothing, and one tester is never confirmed twice for the same go at a step.
+- That key is random, one per campaign, stored encrypted, and shown only to the campaign's builder: not to Proba's operators, testers or the agents' interface.
+  Replacing it ends the old one at once.
 - A builder's list of accepted answers or single-use codes is never sent to a tester's page, and five wrong answers end the try.
 
 ## Abuse limits

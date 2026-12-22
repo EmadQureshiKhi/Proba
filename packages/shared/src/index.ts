@@ -2,6 +2,7 @@ export * from "./money.js";
 export * from "./invoice.js";
 export * from "./policy.js";
 export * from "./steps.js";
+export * from "./app-confirm.js";
 export * from "./custom.js";
 export * from "./templates.js";
 export * from "./api.js";

@@ -23,6 +23,7 @@ export async function installMock(): Promise<void> {
   config.wrongNetwork = settings.wrongNetwork;
   config.holdQueue = settings.holdQueue;
   config.payeeOffline = settings.payeeOffline;
+  config.appSilent = settings.appSilent;
 
   (globalThis as { __probaSampleMerchant?: string }).__probaSampleMerchant = SAMPLE_MERCHANT_PUBKEY;
   // Simulate a device without WebAssembly threads, where only the custodial fallback works.

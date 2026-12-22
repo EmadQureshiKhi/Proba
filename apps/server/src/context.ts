@@ -9,6 +9,7 @@ import type { SponsorPool } from "./ckb/sponsor-pool.js";
 import type { HubFunds } from "./services/hub-funds.js";
 import type { RpcStats } from "./fiber/rpc.js";
 import type { MediaTool } from "./services/media.js";
+import type { SecretBox } from "./services/secrets.js";
 import type { CampaignFunding, PaymentSteps } from "./services/funding.js";
 
 export interface HubIdentity {
@@ -33,6 +34,8 @@ export interface Ctx {
   /** The hub's on-chain funds for new channels; null where the hub's key is not on this host. */
   hubFunds?: HubFunds | null;
   rpcStats?: () => RpcStats;
+  /** Seals what the database must not hold in the clear: tranche preimages and the keys apps sign with. */
+  box: SecretBox;
   /** Tranche lifecycle at campaign close (cancel, settle, refund). */
   funding: CampaignFunding;
   /** Reads and converts recordings; absent where ffmpeg is not installed. */

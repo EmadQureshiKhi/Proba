@@ -26,6 +26,7 @@ import type { Ctx } from "../context.js";
 import type { Db, Tx } from "../db/index.js";
 import type { Campaign, Claim, ClaimStatus, EvidenceUpload, StepDef, StoredProof } from "../db/types.js";
 import { ApiError, badRequest, conflict } from "../http/errors.js";
+import { claimConfirmation } from "./confirmations.js";
 import type { PaymentRules } from "./funding.js";
 import { sameLook } from "./media.js";
 import { isSampleMerchant } from "./sample-merchant.js";
@@ -189,6 +190,15 @@ export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, cl
         checks.push({ ok: true, note: `A full web address${p.host ? ` on ${p.host}` : ""}; Proba did not open it` });
         parts.push({ id: p.id, type: "link", value });
         out.stored.push({ id: p.id, type: p.type, label: p.label, text: value, checks });
+        break;
+      }
+      case "confirm": {
+        const said = await claimConfirmation(ctx.db, claim.id);
+        if (!said) throw badRequest("not_confirmed", `${p.label}: the app has not told Proba yet. Finish it in the app, opened from this step.`, { proof: p.id });
+        const at = said.signed_at.toISOString();
+        parts.push({ id: p.id, type: "confirm", event: said.event, at, signature: said.signature });
+        checks.push({ ok: true, note: "Your app confirmed it with a signed message" });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, confirm: { event: said.event, at, note: said.note }, checks });
         break;
       }
       case "payment": {

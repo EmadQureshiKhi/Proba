@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useMatch, useNavigate, useRouteError } from "react-router";
-import type { BuilderCampaignDto } from "@proba/shared";
+import { campaignEvents, type BuilderCampaignDto } from "@proba/shared";
 import { useOnline, useStreamEvents, useStreamStatus } from "../api/stream";
 import { campaigns as campaignsApi } from "../api/endpoints";
 import { useResource } from "../api/useResource";
@@ -134,7 +134,7 @@ function useBuilderCampaign(enabled: boolean) {
   const id = urlId ?? localStorage.getItem(LAST_CAMPAIGN);
   const found = list.find((c) => c.id === id) ?? list[0] ?? null;
   const known = urlId ? (found?.id === urlId ? found : null) : found;
-  const current = urlId || found ? { id: urlId ?? found!.id, slug: known && known.status !== "draft" ? known.slug : null, pendingReview: known?.counts.pendingReview ?? 0 } : null;
+  const current = urlId || found ? { id: urlId ?? found!.id, slug: known && known.status !== "draft" ? known.slug : null, pendingReview: known?.counts.pendingReview ?? 0, connects: known ? campaignEvents(known.steps).length > 0 : false } : null;
   return { list, current };
 }
 

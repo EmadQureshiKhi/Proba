@@ -4,10 +4,11 @@
  * Built-in steps keep their own rules (STEP_RULES); a step without a proof list behaves exactly as it always has.
  */
 import { z } from "zod";
+import { EventName, type ConfirmationDto } from "./app-confirm.js";
 import { sha256Hex } from "./invoice.js";
 import { STEP_RULES, type StepKind } from "./steps.js";
 
-export const PROOF_TYPES = ["recording", "screenshot", "text", "link", "payment"] as const;
+export const PROOF_TYPES = ["recording", "screenshot", "text", "link", "payment", "confirm"] as const;
 export type ProofType = (typeof PROOF_TYPES)[number];
 
 export const TEXT_FORMATS = ["free", "number", "email", "pattern", "list", "codes"] as const;
@@ -83,8 +84,15 @@ const PaymentProof = z.object({
   requireCode: z.boolean(),
   minCkb: z.number().min(0).max(1_000_000).optional(),
 });
+const ConfirmProof = z.object({
+  id: Id,
+  type: z.literal("confirm"),
+  label: Label,
+  /** What the app's server calls it when it tells Proba. */
+  event: EventName,
+});
 
-export const ProofConfig = z.discriminatedUnion("type", [RecordingProof, ScreenshotProof, TextProof, LinkProof, PaymentProof]);
+export const ProofConfig = z.discriminatedUnion("type", [RecordingProof, ScreenshotProof, TextProof, LinkProof, PaymentProof, ConfirmProof]);
 export type ProofConfig = z.infer<typeof ProofConfig>;
 export type ProofOf<T extends ProofType> = Extract<ProofConfig, { type: T }>;
 
@@ -121,7 +129,10 @@ export const PROOF_LABELS: Record<ProofType, string> = {
   text: "Written answer",
   link: "Link",
   payment: "Payment in the app",
+  confirm: "Your app confirms it",
 };
+/** The same names as testers and readers of a campaign see them. */
+export const PROOF_NAMES: Record<ProofType, string> = { ...PROOF_LABELS, confirm: "Confirmed by the app" };
 export const TEXT_FORMAT_LABELS: Record<TextFormat, string> = {
   free: "Any text",
   number: "A number",
@@ -147,11 +158,12 @@ export function reviewModeOf(reviewer: string): ReviewMode {
 
 /**
  * Whether a machine can tell a true proof from a false one, with no person looking. A payment counts only when it is
- * tied to this tester: by the code in the app's invoice, or because Proba's own sample shop issued it for the claim.
+ * tied to this tester: by the code in the app's invoice, or because Proba's own sample shop issued it for the claim. An
+ * app's confirmation is signed and names the tester's code.
  */
 export function machineCheckable(p: ProofConfig, sampleShop: boolean): boolean {
   if (p.type === "payment") return p.requireCode || sampleShop;
-  return p.type === "text" && p.format === "codes";
+  return p.type === "confirm" || (p.type === "text" && p.format === "codes");
 }
 
 export interface CustomProblem {
@@ -195,10 +207,11 @@ export function customProblems(c: CustomStep, ctx: { testers: number; times: num
     }
   });
   if (c.proofs.filter((p) => p.type === "payment").length > 1) add("proofs", "One payment proof per step is enough: ask for a second payment as its own step.");
+  if (c.proofs.filter((p) => p.type === "confirm").length > 1) add("proofs", "Your app confirms one thing per step: make the second one a step of its own.");
   if (recorded && c.claimWindowS < recorded + HANDS_ON_MARGIN_S) add("claimWindowS", "Give testers more time: the recording alone nearly fills it.");
   if (c.review === "automatic") {
     const byHand = c.proofs.find((p) => !machineCheckable(p, ctx.sampleShop));
-    if (byHand) add("review", `Proba cannot check "${byHand.label}" by itself. Review it yourself, or use proofs a machine can check: a payment with the tester's code, or single-use codes.`);
+    if (byHand) add("review", `Proba cannot check "${byHand.label}" by itself. Review it yourself, or use proofs a machine can check: a message from your app, a payment with the tester's code, or single-use codes.`);
   }
   return out;
 }
@@ -389,7 +402,8 @@ export type SubmittedProof = z.infer<typeof SubmittedProof>;
 export type EvidencePart =
   | { id: string; type: "recording" | "screenshot"; sha256: string[] }
   | { id: string; type: "text" | "link"; value: string }
-  | { id: string; type: "payment"; invoice: string; preimage: string };
+  | { id: string; type: "payment"; invoice: string; preimage: string }
+  | ({ id: string; type: "confirm" } & ConfirmationDto);
 
 /**
  * Evidence hash of a custom step: SHA-256 of the UTF-8 JSON {"v":1,"claim":"<claim id>","proofs":[...]} with the proofs
@@ -402,6 +416,7 @@ export function customEvidenceSha256(claimId: string, parts: EvidencePart[]): Pr
     .map((p) => {
       if ("sha256" in p) return { id: p.id, type: p.type, sha256: p.sha256 };
       if (p.type === "payment") return { id: p.id, type: p.type, invoice: p.invoice, preimage: p.preimage };
+      if (p.type === "confirm") return { id: p.id, type: p.type, event: p.event, at: p.at, signature: p.signature };
       return { id: p.id, type: p.type, value: p.value.trim() };
     });
   return sha256Hex(new TextEncoder().encode(JSON.stringify({ v: 1, claim: claimId, proofs })));
@@ -420,6 +435,8 @@ export function proofSummary(p: ProofConfig): string {
       return p.host ? `A link on ${p.host}` : "A link";
     case "payment":
       return p.minCkb ? `Proof of a payment of ${p.minCkb} CKB or more in the app` : "Proof of a payment made in the app";
+    case "confirm":
+      return "Nothing to hand in: the app tells Proba";
   }
 }
 

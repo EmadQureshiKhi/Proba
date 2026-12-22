@@ -17,6 +17,7 @@ import { conflict, forbidden, notFound } from "../http/errors.js";
 import { campaignBudget } from "./budget.js";
 import { campaignSteps, isUuid, publicCampaignDto } from "./campaigns.js";
 import { campaignDay, campaignDayEnd, claimExpiry } from "./clock.js";
+import { attachEarly } from "./confirmations.js";
 import { claimDto, stepDto } from "./dto.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
@@ -278,6 +279,7 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
       ? await tx.updateTable("claim").set(values).where("id", "=", previous.id).returningAll().executeTakeFirstOrThrow()
       : await tx.insertInto("claim").values({ enrollment_id: enrollment.id, step_def_id: step.id, occurrence_key: key, ...values }).returningAll().executeTakeFirstOrThrow();
     // A revived claim was never submitted, so its earlier uploads are abandoned: the new attempt starts clean.
+    if (!previous) await attachEarly(tx, claim);
     const staleUploads = previous
       ? (await tx.selectFrom("evidence_upload").select("id").where("claim_id", "=", previous.id).where("deleted_at", "is", null).execute()).map((u) => u.id)
       : [];
@@ -314,9 +316,10 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
   const campaigns = await Promise.all(
     enrollments.map(async (e) => {
       const c = await ctx.db.selectFrom("campaign").selectAll().where("id", "=", e.campaign_id).executeTakeFirstOrThrow();
-      const [steps, claims, approved, budget, card] = await Promise.all([
+      const [steps, claims, confirmed, approved, budget, card] = await Promise.all([
         campaignSteps(ctx.db, c.id),
         ctx.db.selectFrom("claim").selectAll().where("enrollment_id", "=", e.id).execute(),
+        ctx.db.selectFrom("app_confirmation").selectAll().where("enrollment_id", "=", e.id).execute(),
         ctx.db
           .selectFrom("submission")
           .select(["step_def_id", (eb) => eb.fn.countAll<string>().as("n")])
@@ -357,7 +360,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           step: stepDto(step),
           completed: Number(approved.find((a) => a.step_def_id === step.id)?.n ?? 0),
           remaining,
-          activeClaim: active ? claimDto(active) : null,
+          activeClaim: active ? claimDto(active, confirmed.find((a) => a.claim_id === active.id)) : null,
           blocked,
           nextOccurrenceKey: blocked ? null : next,
           targets,

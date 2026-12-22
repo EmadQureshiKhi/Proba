@@ -101,6 +101,14 @@ What a tester hands in is hashed as one list, SHA-256 over the JSON `{"v":1,"cla
 The server checks each proof before it stores anything: a file has to belong to this claim and this proof, a single-use code is taken in the same transaction as the submission, and a wrong answer to a listed one counts towards the five tries.
 Days plus the longest review and appeal time have to fit in the 8 days a budget hold is pinned to.
 
+## When the app confirms a step
+
+The app's server posts the tester's one-time code and an event name to `/api/app/confirm/<campaign id>`, signed with the campaign's key over the raw bytes and the time.
+The code names the tester and the event names the step, so an app that still holds the code of an earlier step means the same person.
+One row per tester, step and go is written under a lock on the enrollment, so a message that arrives twice, early or late neither pays twice nor gets lost.
+If the confirmation is all the step asks for, the server hands the step in and approves it itself; the payout waits as `needs_invoice` until the tester's wallet is next open and issues the invoice, which binds the app's signature through the evidence hash.
+A job every 15 seconds finishes confirmed steps the server could not hand in at once, for example because it was restarting.
+
 ## Mainnet rules
 
 - Each network is its own deployment with its own hub, keys and database; `PROBA_POLICY=mainnet` runs the same rules on testnet for rehearsal.

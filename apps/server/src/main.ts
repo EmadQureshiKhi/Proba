@@ -14,6 +14,7 @@ import { retryChannelCloses } from "./services/recovery.js";
 import { buildApp } from "./http/app.js";
 import { JobRunner } from "./workers/runner.js";
 import { TrancheService } from "./services/tranches.js";
+import { finishAllConfirmed } from "./services/app-confirm.js";
 import { SecretBox } from "./services/secrets.js";
 import { fundingRoutes } from "./http/routes/funding.js";
 import { SampleMerchant } from "./services/merchant.js";
@@ -22,6 +23,7 @@ import { CustodyService, RpcCustodyNode } from "./services/custody.js";
 import { custodyRoutes } from "./http/routes/custody.js";
 import { DemoFunder } from "./services/demo-funder.js";
 import { setSampleMerchantPubkey } from "./services/sample-merchant.js";
+import { appRoutes } from "./http/routes/app.js";
 import { campaignRoutes } from "./http/routes/campaigns.js";
 import { testerRoutes } from "./http/routes/tester.js";
 import { evidenceRoutes } from "./http/routes/evidence.js";
@@ -80,7 +82,8 @@ const builderPubkey = await builderRpc
   .catch(() => null);
 const payouts = new PayoutService(db, hub, bus);
 const demoFunder = builderPubkey ? new DemoFunder(db, builderRpc, builderPubkey, payouts, env.PROBA_NETWORK) : null;
-const tranches = new TrancheService(db, hub, bus, SecretBox.fromEnvOrFile(), payouts);
+const box = SecretBox.fromEnvOrFile();
+const tranches = new TrancheService(db, hub, bus, box, payouts);
 payouts.setGuard(tranches);
 const ctx: Ctx = {
   env,
@@ -95,12 +98,13 @@ const ctx: Ctx = {
   ckb,
   hubFunds,
   rpcStats: () => rpc.stats,
+  box,
   funding: tranches,
   media: await Ffmpeg.detect(),
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
-const app = await buildApp(ctx, [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
+const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
 if (!ctx.media) app.log.warn("ffmpeg is not installed: recording lengths come from the browser and iPhone recordings are not converted");
 await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
@@ -115,6 +119,7 @@ if (env.PROBA_WORKERS === "1") {
     { name: "channel-closes", everyMs: 60_000, run: () => retryChannelCloses(db, hub, (msg, err) => app.log.error({ err }, msg)) },
     reviewTimeoutsJob(ctx),
     claimExpiryJob(ctx),
+    { name: "confirmed-steps", everyMs: 15_000, run: () => finishAllConfirmed(ctx, new Date()) },
     campaignCloserJob(ctx),
     evidenceRetentionJob(ctx),
     mediaCopiesJob(ctx),

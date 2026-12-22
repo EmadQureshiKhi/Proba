@@ -131,6 +131,38 @@ export interface CampaignTable {
   deleted_at: NullableTimestamp;
   /** 020: days the campaign runs, for the custom template; null means the template's own. */
   duration_days: number | null;
+  /** 022: the key the app signs its confirmations with, sealed; null until the builder asks for it. */
+  app_key_sealed: Buffer | null;
+  app_key_made_at: NullableTimestamp;
+  /** Event name to the time a signed test for it arrived. */
+  app_tests: Json<Record<string, string>>;
+  /** The app's last calls, newest first. */
+  app_calls: Json<AppCall[]>;
+}
+
+export interface AppCall {
+  at: string;
+  ok: boolean;
+  /** What came of it, as a word for the program and a sentence for the builder. */
+  result: string;
+  message: string;
+  code: string | null;
+  event: string | null;
+}
+
+export interface AppConfirmationTable {
+  id: Generated<string>;
+  campaign_id: string;
+  enrollment_id: string;
+  step_def_id: string;
+  /** Null while the tester has not started the step yet. */
+  claim_id: string | null;
+  code: string;
+  event: string;
+  note: string | null;
+  signature: string;
+  signed_at: Date;
+  created_at: Generated<Date>;
 }
 
 export interface StepDefTable {
@@ -278,6 +310,7 @@ export interface StoredProof {
   uploadIds?: string[];
   text?: string;
   payment?: { invoice: string; preimage: string; paymentHash: string; amountShannons: string | null; description: string | null };
+  confirm?: { event: string; at: string; note: string | null };
   checks: ProofCheck[];
 }
 
@@ -423,6 +456,7 @@ export interface DB {
   claim: ClaimTable;
   evidence_upload: EvidenceUploadTable;
   upload_session: UploadSessionTable;
+  app_confirmation: AppConfirmationTable;
   submission: SubmissionTable;
   evidence_hash_seen: EvidenceHashSeenTable;
   step_code_used: StepCodeUsedTable;
@@ -445,6 +479,7 @@ export type Submission = Selectable<SubmissionTable>;
 export type Claim = Selectable<ClaimTable>;
 export type EvidenceUpload = Selectable<EvidenceUploadTable>;
 export type UploadSession = Selectable<UploadSessionTable>;
+export type AppConfirmation = Selectable<AppConfirmationTable>;
 export type Account = Selectable<AccountTable>;
 export type FiberNode = Selectable<FiberNodeTable>;
 export type Enrollment = Selectable<EnrollmentTable>;

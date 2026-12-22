@@ -16,8 +16,10 @@ export const STREAM_EVENT_TYPES = [
   "payout.waiting",
   "payout.updated",
   "payout.invoice_needed",
+  "claim.confirmed",
   "campaign.updated",
   "campaign.closed",
+  "campaign.app_called",
   "node.presence",
 ] as const;
 export type StreamEventType = (typeof STREAM_EVENT_TYPES)[number];
@@ -27,6 +29,7 @@ export interface StreamEvent {
   campaignId?: string | null;
   trancheId?: string;
   submissionId?: string;
+  claimId?: string;
   payoutId?: string;
   testerId?: string;
   payeeAccountId?: string | null;

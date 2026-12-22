@@ -33,6 +33,8 @@ export interface DraftProof {
   host: string;
   requireCode: boolean;
   minCkb: string;
+  /** What the app calls it when it confirms. */
+  event: string;
 }
 
 export interface DraftCustom {
@@ -51,10 +53,11 @@ export const DEFAULT_LABEL: Record<ProofType, string> = {
   text: "Your answer",
   link: "The link to your result",
   payment: "Your payment in the app",
+  confirm: "The app sees that you finished",
 };
 
 export function newProof(id: string, type: ProofType, patch: Partial<DraftProof> = {}): DraftProof {
-  return { id, type, label: DEFAULT_LABEL[type], minS: "30", maxS: "180", voice: false, min: "1", max: "3", showCode: true, format: "free", mask: "", answers: "", host: "", requireCode: true, minCkb: "", ...patch };
+  return { id, type, label: DEFAULT_LABEL[type], minS: "30", maxS: "180", voice: false, min: "1", max: "3", showCode: true, format: "free", mask: "", answers: "", host: "", requireCode: true, minCkb: "", event: "", ...patch };
 }
 
 export function newCustom(patch: Partial<DraftCustom> = {}): DraftCustom {
@@ -101,6 +104,7 @@ export function customFromStep(s: StepDto): DraftCustom {
         ...(p.type === "text" ? { format: p.format, mask: p.mask ?? "", answers: (p.answers ?? []).join("\n") } : {}),
         ...(p.type === "link" ? { host: p.host ?? "" } : {}),
         ...(p.type === "payment" ? { requireCode: p.requireCode, minCkb: p.minCkb ? String(p.minCkb) : "" } : {}),
+        ...(p.type === "confirm" ? { event: p.event } : {}),
       }),
     ),
     review: s.reviewer === "automatic" ? "automatic" : s.reviewer === "automatic_then_builder" ? "both" : "builder",
@@ -135,6 +139,8 @@ function toProof(p: DraftProof): Record<string, unknown> {
       return { ...base, ...(p.host.trim() ? { host: siteName(p.host) } : {}) };
     case "payment":
       return { ...base, requireCode: p.requireCode, ...(p.minCkb.trim() ? { minCkb: num(p.minCkb) } : {}) };
+    case "confirm":
+      return { ...base, event: p.event.trim() };
   }
 }
 
@@ -175,8 +181,17 @@ const SHAPE: Record<string, string> = {
   max: "Between 1 and 6.",
   minCkb: "Write a number of CKB, or leave it empty.",
   mask: "Between 2 and 40 characters.",
+  event: "Give it a short name of letters, digits, dots, dashes or underscores, for example level_3.",
   answers: "Up to 5,000 entries of 80 characters each.",
 };
+
+/** "Level 3 done" becomes level_3_done while it is typed. */
+export const eventName = (v: string): string =>
+  v
+    .toLowerCase()
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9_.-]/g, "")
+    .slice(0, 40);
 
 /** Problems keyed like "proofs.0.mask", in the words the form shows. */
 export function customErrors(c: DraftCustom, ctx: CustomContext): Record<string, string> {
@@ -196,7 +211,7 @@ export function customErrors(c: DraftCustom, ctx: CustomContext): Record<string,
 
 /** Whether Proba could check every proof by itself, so "Automatic" can be offered. */
 export function canBeAutomatic(proofs: DraftProof[], sampleShop: boolean): boolean {
-  return proofs.length > 0 && proofs.every((p) => (p.type === "payment" ? p.requireCode || sampleShop : p.type === "text" && p.format === "codes"));
+  return proofs.length > 0 && proofs.every((p) => p.type === "confirm" || (p.type === "payment" ? p.requireCode || sampleShop : p.type === "text" && p.format === "codes"));
 }
 
 export function proofConfigs(c: DraftCustom): ProofConfig[] | null {

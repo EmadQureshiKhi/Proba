@@ -4,6 +4,8 @@
  *   tester:  campaign link -> sign up -> join -> pay the app step -> paid receipt -> earnings
  *   custom:  a built-in step made the builder's own, a campaign from scratch refused by the policy, then live;
  *            a tester runs out of tries on one step and is paid on another
+ *   app:     a campaign whose steps the app confirms opens for publishing only once each event was tested; a tester is
+ *            paid without submitting anything, also with Proba closed in between
  * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts
  */
 import { chromium, expect, type Page } from "@playwright/test";
@@ -87,6 +89,12 @@ async function custom(page: Page) {
   await expect(step(0).getByLabel("Proof 1", { exact: true })).toHaveValue("recording");
 
   await page.goto(`${BASE}/build/new/custom`);
+  // The error that appears on leaving a field must not move the button being pressed from under the pointer.
+  await step(0).getByLabel("What counts as done").focus();
+  await step(0).getByRole("button", { name: "Add another proof" }).click({ delay: 120 });
+  await expect(step(0).getByLabel("Proof 2", { exact: true })).toBeVisible();
+  await expect(step(0).locator(".field-error").first()).toBeVisible();
+  await step(0).getByRole("button", { name: "Remove proof 2" }).click();
   await page.getByLabel("Campaign title").fill("Lantern: one number");
   await page.getByLabel("App address").fill("https://lantern.example");
   await page.getByLabel("How many testers").fill("1");
@@ -141,6 +149,53 @@ async function custom(page: Page) {
   console.log("custom: payment, link and answer handed in");
 }
 
+async function app(page: Page) {
+  await page.goto(`${BASE}/build?mock-reset=1&mock-as=builder&mock-speed=fast`);
+  await page.getByRole("link", { name: /Comet: first flight/ }).first().click();
+  const publish = page.getByRole("button", { name: "Publish campaign" });
+  await expect(publish).toBeDisabled();
+  await page.getByRole("main").getByRole("link", { name: "Connect your app" }).click();
+  await expect(page.getByText("2 events still to test")).toBeVisible();
+  const key = page.getByLabel("Signing key", { exact: true });
+  await page.getByRole("button", { name: "Make the key" }).click();
+  await expect(key).toHaveText(/^proba_testnet_[0-9a-f]{64}$/);
+  await page.getByRole("button", { name: "Hide" }).click();
+  await expect(key).toHaveText(/^proba_testnet_•+$/);
+  await expect(page.getByText("1 event still to test")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Your app reaches Proba")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("link", { name: "Back to the budget" }).click();
+  await page.getByRole("checkbox").check();
+  await publish.click();
+  await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible();
+  const slug = (await page.locator(".share-url").innerText()).replace(/^.*\/c\//, "");
+  console.log("app: both events tested, then published");
+
+  await page.goto(`${BASE}/c/${slug}?mock-as=guest&mock-speed=fast`);
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("Nia T.");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 10_000 });
+  const start = async (title: string) => {
+    await page.goto(`${BASE}/tasks`);
+    await page.getByRole("link", { name: `Start: ${title}` }).click();
+    await page.getByRole("button", { name: "Start this step" }).click();
+    await expect(page.getByText("Waiting for the app")).toBeVisible();
+  };
+  await start("Finish the tutorial");
+  await expect(page.getByRole("button", { name: "Submit step" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 40_000 });
+  console.log("app: confirmed and paid with nothing to submit");
+
+  await start("Fly with a friend");
+  const submit = page.getByRole("button", { name: "Submit step" });
+  await page.getByRole("textbox", { name: "Your answer" }).fill("The invite link was hard to find.");
+  await expect(submit).toBeDisabled();
+  await expect(page.getByText(/The app confirmed it/)).toBeVisible({ timeout: 15_000 });
+  await submit.click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 10_000 });
+  console.log("app: confirmed, answered and handed in for review");
+}
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -149,6 +204,7 @@ try {
   await tester(page, slug);
   await review(page);
   await custom(page);
+  await app(page);
   console.log("journeys passed");
 } finally {
   await browser.close();

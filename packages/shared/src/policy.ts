@@ -44,6 +44,15 @@ const WARNING = /\b(?:do\s+not|don'?t|never|without|hide|cover|blur)\b[^.\n]*$/i
 /** Phrases that make an install legitimate: the closed-test opt-in route, never the public listing. */
 const CLOSED_TEST = /\b(closed[- ]test(ing)?|opt[- ]in\s+link|testing\s+link|internal\s+test(ing)?|testflight|test\s+track)\b/i;
 
+const EVENT_WORDS = /(?:^|[_.-])(ratings?|rated?|reviews?|reviewed|stars?|starred|upvoted?|retweet(?:ed)?|repost(?:ed)?|follow(?:ed)?|subscribed?)(?=$|[_.-])/;
+
+/** The same line for the name of what an app confirms, such as "left_a_review": a name has no sentence to read. */
+export function checkEventPolicy(field: string, event: string): PolicyViolation[] {
+  const word = EVENT_WORDS.exec(event.toLowerCase())?.[1];
+  if (!word) return [];
+  return [{ field, term: word, message: `This step is not allowed on Proba: no step may reward a rating, a review or a follow. If your event is something else, name it without "${word}".` }];
+}
+
 export function checkStepPolicy(fields: Record<string, string | undefined | null>): PolicyViolation[] {
   const out: PolicyViolation[] = [];
   for (const [field, value] of Object.entries(fields)) {

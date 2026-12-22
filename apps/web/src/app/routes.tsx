@@ -16,6 +16,7 @@ const TemplatePicker = named(() => import("../pages/builder/TemplatePicker"), "T
 const CampaignEditor = named(() => import("../pages/builder/CampaignEditor"), "CampaignEditor");
 const Funding = named(() => import("../pages/builder/Funding"), "Funding");
 const Dashboard = named(() => import("../pages/builder/Dashboard"), "Dashboard");
+const ConnectApp = named(() => import("../pages/builder/ConnectApp"), "ConnectApp");
 const ReviewQueue = named(() => import("../pages/builder/ReviewQueue"), "ReviewQueue");
 const Payouts = named(() => import("../pages/builder/Payouts"), "Payouts");
 const Testers = named(() => import("../pages/builder/Testers"), "Testers");
@@ -59,6 +60,7 @@ export const routes: RouteObject[] = [
       { path: "build/new/:template", element: builder(<CampaignEditor />) },
       { path: "build/:id/edit", element: builder(<CampaignEditor />) },
       { path: "build/:id/fund", element: builder(<Funding />) },
+      { path: "build/:id/connect", element: builder(<ConnectApp />) },
       { path: "build/:id/review", element: builder(<ReviewQueue />) },
       { path: "build/:id/payouts", element: builder(<Payouts />) },
       { path: "build/:id/testers", element: builder(<Testers />) },

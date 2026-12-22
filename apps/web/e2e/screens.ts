@@ -86,7 +86,8 @@ const SHOTS: Shot[] = [
     persona: "builder",
     path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review`,
     after: async (p) => {
-      await p.getByRole("button", { name: /Linh T\./ }).click();
+      // The last one to be approved by the demo clock.
+      await p.getByRole("button", { name: /Grace W\./ }).click();
       await p.getByRole("combobox").first().selectOption("url_or_code_not_visible");
       await p.waitForTimeout(300);
     },
@@ -213,6 +214,64 @@ const SHOTS: Shot[] = [
     after: async (p) => {
       await p.getByRole("button", { name: /Mai N\./ }).click();
       await p.waitForTimeout(600);
+    },
+  },
+  {
+    name: "builder-app-editor",
+    persona: "builder",
+    path: "/build/new/custom",
+    after: async (p) => {
+      await p.getByLabel("Step title").fill("Reach level three");
+      await p.getByLabel("Proof 1", { exact: true }).selectOption("confirm");
+      await p.getByLabel("Event name").fill("Left a Review!");
+      await p.getByLabel("Event name").blur();
+      await p.getByRole("radio", { name: /Proba alone/ }).check();
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "builder-app-connect", persona: "builder", path: (ids) => `/build/${ids.c["comet-races-w4j8"]}/connect` },
+  {
+    name: "builder-app-connect-key",
+    persona: "builder",
+    params: "mock-app=silent",
+    path: (ids) => `/build/${ids.c["comet-races-w4j8"]}/connect`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Make the key" }).click();
+      await p.getByRole("button", { name: "Python" }).click();
+      await p.waitForTimeout(500);
+    },
+  },
+  {
+    name: "builder-app-replace-key",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/connect`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Replace it" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  { name: "builder-app-connect-live", persona: "builder", path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/connect` },
+  { name: "builder-app-funding", persona: "builder", path: (ids) => `/build/${ids.c["comet-races-w4j8"]}/fund` },
+  { name: "builder-app-connect-none", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/connect` },
+  {
+    name: "tester-app-waiting",
+    persona: "tester",
+    params: "mock-app=silent&mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![4]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByText("Waiting for the app").waitFor();
+    },
+  },
+  {
+    name: "tester-app-confirmed",
+    persona: "tester",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![4]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByText("Paid to your wallet").waitFor({ timeout: 30_000 });
     },
   },
   { name: "card-custom", persona: "guest", path: "/c/lantern-levels-t5n7" },
@@ -444,7 +503,8 @@ const SHOTS: Shot[] = [
   },
   { name: "tester-wallet", persona: "tester", path: "/wallet", wait: 3500 },
   { name: "tester-wallet-other-tab", persona: "tester", path: "/tasks", params: "mock-wallet=other_tab" },
-  // Mainnet rules: run these against a mock server started with VITE_PROBA_NETWORK=mainnet VITE_PROBA_RULES=mainnet.
+  // Mainnet rules: only with PROBA_SHOTS=mainnet, against a mock server started with VITE_PROBA_NETWORK=mainnet
+  // VITE_PROBA_RULES=mainnet.
   { name: "mainnet-landing", persona: "guest", path: "/" },
   { name: "mainnet-tester-earn-first", persona: "tester", path: "/wallet", params: "mock-wallet=awaiting_approval" },
   { name: "mainnet-tester-deposit", persona: "tester", path: "/wallet", params: "mock-wallet=awaiting_deposit" },
@@ -627,6 +687,7 @@ async function run(browser: Browser) {
     for (const shot of SHOTS) {
       if (filters.length && !filters.some((f) => shot.name.includes(f))) continue;
       if (shot.desktopOnly && vp.mobile) continue;
+      if (shot.name.startsWith("mainnet-") !== (process.env.PROBA_SHOTS === "mainnet")) continue;
       const ctx = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
         deviceScaleFactor: vp.mobile ? 2 : 1,
