@@ -100,6 +100,32 @@ describe("custodial wallet", () => {
     expect(await custody.balance(tester)).toBe(50n * CKB);
   });
 
+  it("tells an operator once when their shared channel has no room, and pays when there is", async () => {
+    const account = (await h.login("tester")).accountId;
+    await custody.enable(account);
+    h.hub.addPayee(CUSTODY, 10n * CKB);
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const description = `proba:v1:probe:${randomUUID()}:${randomUUID()}:${"e".repeat(64)}`;
+      const inv = await custody.issueInvoice(account, 50n * CKB, description);
+      const row = await h.db
+        .insertInto("payout")
+        .values({ payee_account_id: account, payee_pubkey: CUSTODY, kind: "probe", amount_shannons: 50n * CKB, description, invoice: inv.invoice, payment_hash: inv.paymentHash, status: "ready", next_attempt_at: new Date(), invoice_expires_at: new Date(Date.now() + 86_400_000) })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      ids.push(row.id);
+    }
+    await h.payouts.settle();
+    const states = async () => (await h.db.selectFrom("payout").select("status").where("id", "in", ids).execute()).map((p) => p.status);
+    expect(await states()).toEqual(["needs_capacity", "needs_capacity"]);
+    expect(await h.db.selectFrom("ops_alert").select("message").where("kind", "=", "custody_full").execute()).toEqual([{ message: expect.stringMatching(/no room for a payout/) as string }]);
+    h.hub.addPayee(CUSTODY);
+    await h.db.updateTable("payout").set({ next_attempt_at: new Date() }).where("id", "in", ids).execute();
+    await h.payouts.settle();
+    expect(await states()).toEqual(["paid", "paid"]);
+    expect((await h.db.selectFrom("ops_alert").select("resolved_at").where("kind", "=", "custody_full").executeTakeFirstOrThrow()).resolved_at).not.toBeNull();
+  });
+
   it("spends a payout that has just arrived, before the periodic credit check has run", async () => {
     const account = (await h.login("tester")).accountId;
     await custody.enable(account);

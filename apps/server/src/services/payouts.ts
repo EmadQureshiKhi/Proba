@@ -382,6 +382,7 @@ export class PayoutService {
       if (!sendable) {
         await this.update(p, { status: "needs_capacity", last_error: "no ready channel with enough outbound to payee", next_attempt_at: this.later(this.opts.waitingPayeeRetryMs) });
         this.publish(p, "payout.waiting", "needs_capacity");
+        await this.custodyFull(p);
         return;
       }
       // 3. Campaign exposure check and the move to `sending` happen under one per-campaign lock, so concurrent
@@ -500,6 +501,7 @@ export class PayoutService {
     const backoff = capacity ? this.opts.waitingPayeeRetryMs : offline ? (p.attempts <= 5 ? quick : this.opts.waitingPayeeRetryMs) : Math.min(5 * 60_000, 2000 * 2 ** p.attempts);
     await this.update(p, { status, last_error: message, next_attempt_at: this.later(backoff) });
     this.publish(p, "payout.waiting", status);
+    if (capacity) await this.custodyFull(p);
   }
 
   private async markPaid(p: Payout, state: PaymentState): Promise<void> {
@@ -538,6 +540,7 @@ export class PayoutService {
     });
     if (!paid) return;
     this.publish(paid, "payout.paid", "paid");
+    await sql`UPDATE ops_alert SET resolved_at = now() WHERE kind = 'custody_full' AND resolved_at IS NULL AND EXISTS (SELECT 1 FROM fiber_node WHERE pubkey = ${p.payee_pubkey} AND custodial)`.execute(this.db);
     if (this.guard && paid.campaign_id) await this.guard.afterPaid(paid);
   }
 
@@ -579,8 +582,20 @@ export class PayoutService {
     if (set.status && set.status !== p.status && set.status !== "sending") this.publish(p, "payout.updated", set.status);
   }
 
-  private async alert(kind: string, message: string, data: Record<string, unknown>): Promise<void> {
-    await this.db.insertInto("ops_alert").values({ kind, message, data: JSON.stringify(data) }).execute();
+  /** The custodial wallets share one channel. When it can take no more, only an operator can make room. */
+  private async custodyFull(p: Payout): Promise<void> {
+    const node = await this.db.selectFrom("fiber_node").select("custodial").where("pubkey", "=", p.payee_pubkey).where("custodial", "=", true).limit(1).executeTakeFirst();
+    if (!node) return;
+    await this.db.transaction().execute(async (tx) => {
+      // Several payouts can find the channel full at the same moment.
+      await sql`SELECT pg_advisory_xact_lock(hashtext('alert:custody_full'))`.execute(tx);
+      const open = await tx.selectFrom("ops_alert").select("id").where("kind", "=", "custody_full").where("resolved_at", "is", null).executeTakeFirst();
+      if (!open) await this.alert("custody_full", "The custodial wallets' channel has no room for a payout. Move CKB from the custody node to the hub over Fiber.", { payoutId: p.id }, tx);
+    });
+  }
+
+  private async alert(kind: string, message: string, data: Record<string, unknown>, db: Db | Tx = this.db): Promise<void> {
+    await db.insertInto("ops_alert").values({ kind, message, data: JSON.stringify(data) }).execute();
   }
 
   private publish(p: Payout, type: "payout.paid" | "payout.waiting" | "payout.updated" | "payout.invoice_needed", status: string): void {

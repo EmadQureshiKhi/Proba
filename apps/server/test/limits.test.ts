@@ -529,6 +529,9 @@ describe("a blocked tester", () => {
     await block(c, t);
     expect(await free()).toBe(0);
     expect((await call(env.h, "POST", `/api/submissions/${s.id}/reject`, { user: builder, body: { reason: "step_not_completed" } })).status).toBe(200);
+    // The place waits for an appeal as long as the money does.
+    expect(await free()).toBe(0);
+    await db().updateTable("submission").set({ appeal_until: ago(MIN) }).where("id", "=", s.id).execute();
     expect(await free()).toBe(1);
     // A daily step they began goes on to its last day.
     const d = await db().insertInto("claim").values({ enrollment_id: (await place(c, t)).id, step_def_id: daily.id, occurrence_key: "d1", reserved_shannons: 0n, session_code: "ABCDEF", status: "expired", expires_at: ago(30 * HOUR), started_at: ago(32 * HOUR), created_at: ago(32 * HOUR), starts: 1 }).returning("id").executeTakeFirstOrThrow();

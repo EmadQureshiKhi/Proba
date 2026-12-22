@@ -221,6 +221,7 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
   if (d.template === "custom" && (!Number.isInteger(days) || days < 1 || days > most)) {
     e.durationDays = `Choose between 1 and ${most} days. A locked budget is held for 8 days at most, and the time you have to review counts too.`;
   }
+  if (d.demoClock && d.steps.some((s) => s.custom?.daily)) e.demoClock = "A step done once a day needs the real clock: on the demo clock a day is over in 24 seconds.";
   const events = new Set<string>();
   for (const s of d.steps) {
     const k = `steps.${s.key}`;

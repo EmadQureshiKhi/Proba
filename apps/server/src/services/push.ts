@@ -76,8 +76,9 @@ export class WebPushSender implements PushSender {
 // ---------- Subscriptions ----------
 
 const MAX_BROWSERS = 10;
-/** A browser whose push service never answers is given up after this many tries. */
-const MAX_FAILURES = 20;
+/** A browser whose push service has not taken anything for a week, over several tries, is given up. */
+const MAX_FAILURES = 5;
+const GIVE_UP_MS = 7 * 86_400_000;
 
 export async function subscribe(ctx: Ctx, accountId: string, body: PushSubscribeBody): Promise<void> {
   if (!ctx.push) throw new ApiError(503, "push_unavailable", "This server sends no notifications.");
@@ -88,7 +89,7 @@ export async function subscribe(ctx: Ctx, accountId: string, body: PushSubscribe
     const others = await tx.selectFrom("push_subscription").select((eb) => eb.fn.countAll<string>().as("n")).where("account_id", "=", accountId).where("endpoint", "<>", body.endpoint).executeTakeFirstOrThrow();
     if (Number(others.n) >= MAX_BROWSERS) throw conflict("too_many_browsers", `Reminders are on in ${MAX_BROWSERS} browsers already. Turn them off in one of them first.`);
     // The same browser under another account: the reminders are for whoever is signed in now.
-    await tx.insertInto("push_subscription").values(values).onConflict((oc) => oc.column("endpoint").doUpdateSet({ ...values, failures: 0 })).execute();
+    await tx.insertInto("push_subscription").values(values).onConflict((oc) => oc.column("endpoint").doUpdateSet({ ...values, failures: 0, failing_since: null })).execute();
   });
 }
 
@@ -96,17 +97,18 @@ export async function unsubscribe(ctx: Ctx, accountId: string, endpoint: string)
   await ctx.db.deleteFrom("push_subscription").where("account_id", "=", accountId).where("endpoint", "=", endpoint).execute();
 }
 
-/** Send to every browser of an account. True when at least one push service took it. */
-export async function notify(ctx: Ctx, accountId: string, message: PushMessage, ttlS: number): Promise<boolean> {
-  if (!ctx.push) return false;
+/** Send to every browser of an account: "delivered" when at least one push service took it, "later" when one may yet. */
+export async function notify(ctx: Ctx, accountId: string, message: PushMessage, ttlS: number): Promise<PushOutcome> {
+  if (!ctx.push) return "gone";
   const subs = await ctx.db.selectFrom("push_subscription").selectAll().where("account_id", "=", accountId).execute();
   const outcomes = await Promise.all(
     subs.map(async (s) => {
       const outcome = await ctx.push!.send(s, message, ttlS);
-      if (outcome === "gone" || (outcome === "later" && s.failures + 1 >= MAX_FAILURES)) await ctx.db.deleteFrom("push_subscription").where("id", "=", s.id).execute();
-      else await ctx.db.updateTable("push_subscription").set(outcome === "delivered" ? { last_ok_at: new Date(), failures: 0 } : { failures: s.failures + 1 }).where("id", "=", s.id).execute();
+      const since = s.failing_since ?? new Date();
+      if (outcome === "gone" || (outcome === "later" && Date.now() - since.getTime() > GIVE_UP_MS && s.failures + 1 >= MAX_FAILURES)) await ctx.db.deleteFrom("push_subscription").where("id", "=", s.id).execute();
+      else await ctx.db.updateTable("push_subscription").set(outcome === "delivered" ? { last_ok_at: new Date(), failures: 0, failing_since: null } : { failures: s.failures + 1, failing_since: since }).where("id", "=", s.id).execute();
       return outcome;
     }),
   );
-  return outcomes.includes("delivered");
+  return (["delivered", "later"] as const).find((o) => outcomes.includes(o)) ?? "gone";
 }

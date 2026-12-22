@@ -20,7 +20,9 @@ import type { Ctx } from "../context.js";
 import type { Tx } from "../db/index.js";
 import type { Appeal, Campaign, Claim, DecidedBy, StepDef, Submission } from "../db/types.js";
 import { conflict, notFound } from "../http/errors.js";
-import { afterCampaignSeconds } from "./clock.js";
+import { campaignBudget } from "./budget.js";
+import { afterCampaignSeconds, appealEnd } from "./clock.js";
+import { expireOverdue } from "./late.js";
 import { appendLedger } from "./ledger.js";
 import { isDaily } from "./proofs.js";
 import { testerRef } from "./pseudonym.js";
@@ -80,7 +82,7 @@ export async function approveInTx(ctx: Ctx, tx: Tx, submissionId: string, by: De
   const { claim, step, campaign } = await context(tx, s);
   const updated = await tx
     .updateTable("submission")
-    .set({ status: "approved", decided_by: by, decided_at: now, reason_code: null, review_due_at: null })
+    .set({ status: "approved", decided_by: by, decided_at: now, reason_code: null, review_due_at: null, appeal_until: null })
     .where("id", "=", s.id)
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -180,9 +182,11 @@ export async function rejectInTx(ctx: Ctx, tx: Tx, submissionId: string, reason:
   }
   if (s.status === "approved") throw conflict("already_decided", "This submission was already approved.");
   if (s.status === "appealed") throw conflict("under_appeal", "This submission is under appeal and is decided there.");
+  const { step, campaign } = await context(tx, s);
+  const appealable = by !== "automatic" && appealRoute(disputeRuleOf(step.dispute_rule, s.late_by_s)) !== null;
   const updated = await tx
     .updateTable("submission")
-    .set({ status: "rejected", reason_code: reason, decision_note: note, decided_by: by, decided_at: now, review_due_at: null })
+    .set({ status: "rejected", reason_code: reason, decision_note: note, decided_by: by, decided_at: now, review_due_at: null, appeal_until: appealable ? appealEnd(now, campaign.clock_speed) : null })
     .where("id", "=", s.id)
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -229,7 +233,10 @@ export function disputeRuleOf(rule: string, lateByS: number | null): string {
   return lateByS !== null && !appealRoute(rule) ? "one_appeal_operator" : rule;
 }
 
-/** A tester appeals a rejected submission, once, where the step's dispute rule allows it. */
+/**
+ * A tester appeals a rejected submission, once, where the step's dispute rule allows it. For a day its money is set aside
+ * for that; later it needs money the campaign has free, so a won appeal can always be paid.
+ */
 export async function openAppeal(ctx: Ctx, testerId: string, submissionId: string, note: string, now: Date): Promise<{ submission: Submission; appeal: Appeal }> {
   const pre = await ctx.db.selectFrom("submission").selectAll().where("id", "=", submissionId).executeTakeFirst();
   if (!pre || pre.tester_id !== testerId) throw notFound("Submission not found");
@@ -244,6 +251,7 @@ export async function openAppeal(ctx: Ctx, testerId: string, submissionId: strin
     // only refer to the campaign, like a decision's ledger row, do not wait for it.
     const c = await tx.selectFrom("campaign").selectAll().where("id", "=", pre.campaign_id).forNoKeyUpdate().executeTakeFirstOrThrow();
     if (c.status === "closed" || c.finalizing_at) throw conflict("campaign_closed", "This campaign is closed.");
+    await expireOverdue(tx, c.id, now);
     const s = await lockSubmission(tx, submissionId);
     const existing = await tx.selectFrom("appeal").select("id").where("submission_id", "=", s.id).executeTakeFirst();
     if (existing) throw conflict("already_appealed", "You already appealed this step.");
@@ -254,9 +262,12 @@ export async function openAppeal(ctx: Ctx, testerId: string, submissionId: strin
       const gone = await tx.selectFrom("evidence_upload").select("id").where("submission_id", "=", s.id).where("deleted_at", "is not", null).executeTakeFirst();
       if (gone) throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
     }
+    if (!s.appeal_until && (await campaignBudget(tx, c.id)).available < s.payout_amount_shannons!) {
+      throw conflict("budget_exhausted", "The time to appeal is over, and the money for this step went on to other testers.");
+    }
     const dueAt = afterCampaignSeconds(now, c.clock_speed, APPEAL_WINDOW_S);
     const appeal = await tx.insertInto("appeal").values({ submission_id: s.id, note, route, due_at: dueAt }).returningAll().executeTakeFirstOrThrow();
-    const updated = await tx.updateTable("submission").set({ status: "appealed" }).where("id", "=", s.id).returningAll().executeTakeFirstOrThrow();
+    const updated = await tx.updateTable("submission").set({ status: "appealed", appeal_until: null }).where("id", "=", s.id).returningAll().executeTakeFirstOrThrow();
     await appendLedger(tx, { campaignId: s.campaign_id, type: "appeal.opened", refId: s.id, data: { route, dueAt: dueAt.toISOString(), reason: s.reason_code } });
     return { submission: updated, appeal };
   });

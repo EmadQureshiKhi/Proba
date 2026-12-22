@@ -64,6 +64,7 @@ export interface CampaignDraft {
   steps: StepInput[];
   testers: number;
   durationDays: number | null;
+  demo: boolean;
 }
 
 /** Template default steps, minus Fiber-app-only steps when the builder gave no app node. */
@@ -168,6 +169,7 @@ export function buildStepRows(campaignId: string, d: CampaignDraft, rate: number
     if (s.kind === "daily_open" && s.maxPerTester > MAX_DAILY_DAYS) {
       throw badRequest("too_many_days", `A daily step runs for at most ${MAX_DAILY_DAYS} days.`);
     }
+    if (s.custom?.daily && d.demo) throw badRequest("daily_on_demo_clock", `"${s.title}" is done once a day, and on the demo clock a day is over in seconds. Turn the demo clock off, or let testers do the step without waiting a day.`);
     if (s.custom?.daily && s.maxPerTester > days) throw badRequest("too_many_days", `"${s.title}" is done once a day, and this campaign runs for ${days} days.`);
     const t = all[i]!;
     const price = roundPrice(s.priceUsd);
@@ -226,12 +228,13 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
     steps: body.steps ?? templateSteps(body.template, appNodePubkey, ctx.env.PROBA_POLICY),
     testers: body.testers,
     durationDays: body.template === "custom" ? (body.durationDays ?? TEMPLATES.custom.durationDays) : null,
+    demo: body.demoClock,
   };
   assertRealProof(ctx, draft.steps);
   const { rate } = await currentCkbUsdRate();
   // Validate before any write so a breach never leaves a half-created draft.
   buildStepRows("00000000-0000-0000-0000-000000000000", draft, rate);
-  const clockSpeed = body.demoClock ? ctx.env.PROBA_DEMO_CLOCK_SPEED : 1;
+  const clockSpeed = draft.demo ? ctx.env.PROBA_DEMO_CLOCK_SPEED : 1;
   for (let attempt = 0; ; attempt++) {
     try {
       return await ctx.db.transaction().execute(async (tx) => {
@@ -248,7 +251,7 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
             tester_cap: body.testers,
             duration_days: draft.durationDays,
             clock_speed: clockSpeed,
-            demo: body.demoClock,
+            demo: draft.demo,
             listed: body.listed ?? false,
           })
           .returningAll()
@@ -315,7 +318,8 @@ function stepInputs(steps: StepDef[]): StepInput[] {
 function lockedTerms(c: CustomStep | undefined): string {
   if (!c) return "";
   const { doneRule: _words, proofs, ...rest } = c;
-  const settings = proofs.map((p) => Object.entries({ ...p, label: undefined }).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)));
+  // No minimum and a minimum of 0 are the same rule.
+  const settings = proofs.map((p) => Object.entries({ ...p, label: undefined }).filter(([k, v]) => v !== undefined && !(k === "minCkb" && v === 0)).sort(([a], [b]) => (a < b ? -1 : 1)));
   // An automatic step stores no review time, so it cannot differ.
   return JSON.stringify([rest.review, rest.review === "automatic" ? null : rest.reviewWindowS, rest.claimWindowS, rest.device, rest.daily, settings]);
 }
@@ -347,10 +351,10 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
       steps: body.steps ?? stepInputs(current),
       testers: body.testers ?? c.tester_cap,
       durationDays: c.template === "custom" ? (body.durationDays ?? c.duration_days) : null,
+      demo: has("demoClock") ? Boolean(body.demoClock) : c.demo,
     };
     assertRealProof(ctx, draft.steps);
     const rows = buildStepRows(c.id, draft, Number(c.ckb_usd_rate));
-    const demo = has("demoClock") ? Boolean(body.demoClock) : c.demo;
     const updated = await tx
       .updateTable("campaign")
       .set({
@@ -359,8 +363,8 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
         app_node_pubkey: draft.appNodePubkey,
         tester_cap: draft.testers,
         duration_days: draft.durationDays,
-        demo,
-        clock_speed: demo ? ctx.env.PROBA_DEMO_CLOCK_SPEED : 1,
+        demo: draft.demo,
+        clock_speed: draft.demo ? ctx.env.PROBA_DEMO_CLOCK_SPEED : 1,
         updated_at: new Date(),
       })
       .where("id", "=", c.id)
@@ -474,7 +478,7 @@ export async function startClosingInTx(tx: Tx, c: Campaign, now: Date, reason: "
   await endPauseInTx(tx, c, now);
   const updated = await tx
     .updateTable("campaign")
-    .set({ status: "closing", updated_at: new Date() })
+    .set({ status: "closing", updated_at: new Date(), ended_itself_at: reason === "schedule" || reason === "pause" ? now : null })
     .where("id", "=", c.id)
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -531,7 +535,7 @@ function untestedEvents(c: Campaign, steps: StepDef[]): string[] {
 }
 
 export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()): Promise<BuilderCampaignDto> {
-  const [steps, tranches, budget, places, byStatus, paid, problems, { tags }] = await Promise.all([
+  const [steps, tranches, budget, places, byStatus, paid, problems, { tags }, appeals] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("tranche").selectAll().where("campaign_id", "=", c.id).orderBy("idx").execute(),
     campaignBudget(db, c.id),
@@ -556,6 +560,13 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
       .where("resolved_at", "is", null)
       .executeTakeFirstOrThrow(),
     campaignTags(db, c.id),
+    db
+      .selectFrom("submission")
+      .select((eb) => eb.fn.max("appeal_until").as("until"))
+      .where("campaign_id", "=", c.id)
+      .where("status", "=", "rejected")
+      .where("appeal_until", ">", now)
+      .executeTakeFirstOrThrow(),
   ]);
   const count = (s: string) => Number(byStatus.find((r) => r.status === s)?.n ?? 0);
   return {
@@ -575,6 +586,7 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
       rejected: count("rejected"),
       paid: Number(paid.n),
     },
+    appealsUntil: appeals.until?.toISOString() ?? null,
   };
 }
 

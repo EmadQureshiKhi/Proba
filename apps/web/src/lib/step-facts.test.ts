@@ -17,7 +17,7 @@ describe("stepFacts", () => {
   it("shows what a timeout takes on a demo campaign's fast clock", () => {
     const f = stepFacts({ kind: "think_aloud", reviewer: "builder", disputeRule: "one_appeal_operator", timeoutS: 172_800, minDurationS: 300, maxDurationS: 600 }, 3600);
     expect(value(f, "If nobody decides")).toBe("Approved automatically after 48 h (48 s on the demo clock)");
-    expect(value(f, "Appeal")).toBe("One appeal to Proba's operator; paid if undecided after 48 h (48 s on the demo clock)");
+    expect(value(f, "Appeal")).toBe("One appeal to Proba's operator, within a day; paid if undecided after 48 h (48 s on the demo clock)");
   });
 
   it("says a self-verifying step pays as soon as it verifies", () => {
@@ -30,7 +30,7 @@ describe("stepFacts", () => {
   it("names the reproduction appeal on a bug report", () => {
     const f = stepFacts({ kind: "bug_report", reviewer: "builder_plus_reproduction", disputeRule: "one_appeal_reproduction", timeoutS: 259_200, minDurationS: 3, maxDurationS: 60 }, 1);
     expect(value(f, "Evidence")).toBe("Bug report with a recording of 1 min or less");
-    expect(value(f, "Appeal")).toBe("One appeal, decided by a second tester's reproduction");
+    expect(value(f, "Appeal")).toBe("One appeal within a day, decided by a second tester's reproduction");
   });
 
   describe("custom steps", () => {

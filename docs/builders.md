@@ -19,10 +19,13 @@ Pick **Start from scratch**, or **Custom step** under "Add a step" in any campai
 | Pay and times per tester | $0.01 to $100 per approved step, once or several times, or once a day |
 
 A rejection always carries a reason, and the tester can appeal it once to Proba's operator.
+You can add a note that only the tester reads, for example what was missing.
+The money for the step stays set aside for a day, so an appeal can always be paid; after that it goes back into the campaign.
 An appeal nobody decides in 48 hours is paid.
 
 A campaign from scratch runs up to 7 days.
-Your review time and the 48 hours for an appeal come on top, and all of it has to fit in the 8 days a budget hold can last, so a longer review leaves fewer days.
+Your review time and one more day come on top, and all of it has to fit in the 8 days a budget hold can last, so a longer review leaves fewer days.
+A step done once a day needs the real clock: on the demo clock a day is over in 24 seconds.
 
 ## Kinds of proof
 
@@ -120,6 +123,7 @@ proba-signature: t=<unix time in seconds>,v1=<signature>
 | 404 `unknown_campaign`, `unknown_code` | No such campaign, or no tester of it has this code |
 | 409 `unknown_event` | No step waits for this event; the message lists the ones that do |
 | 409 `not_started` | The step can be done more than once, and this code belongs to another step; the tester opens your app from the step itself |
+| 409 `day_over` | The step is done once a day and the day of this code is over; the next day has its own code |
 | 409 `campaign_over` | The campaign has ended |
 | 429 | More than 300 messages in a minute |
 
@@ -219,6 +223,7 @@ Your note about it is for you alone. You can unblock them at any time.
 
 A campaign ends by itself on the day shown at the top of its page.
 Steps in progress get up to two more hours, everything handed in is still decided, and the unused budget goes back to your wallet.
+If you rejected a step on the last day, the campaign waits until its tester can no longer appeal, a day at most.
 Testers of a Play 12-tester pass finish the days they began.
 A campaign on the demo clock stays open until you close it.
 

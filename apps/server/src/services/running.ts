@@ -18,7 +18,7 @@ import { isDaily } from "./proofs.js";
 import { testerLabels } from "./pseudonym.js";
 
 /** Words a builder sends to testers follow the same line as the steps. */
-function assertWords(note: string | null): void {
+export function assertWords(note: string | null): void {
   const v = checkStepPolicy({ note });
   if (v.length) throw badRequest("policy_breach", v[0]!.message, { violations: v });
 }

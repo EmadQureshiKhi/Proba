@@ -62,7 +62,7 @@ export function stepSummary(step: FactStep): string {
         ? "Proba checks what it can on submission and turns away what does not fit; the builder reviews the rest."
         : "The builder reviews what is handed in.";
   const late = step.timeoutS ? ` If the builder does not decide within ${hoursLabel(step.timeoutS)}, it is approved and paid.` : "";
-  const appeal = step.disputeRule === "one_appeal_operator" ? " A rejection comes with a reason and can be appealed once to Proba's operator." : "";
+  const appeal = step.disputeRule === "one_appeal_operator" ? " A rejection comes with a reason and can be appealed once to Proba's operator, within a day." : "";
   return `${who}${late}${appeal}`;
 }
 
@@ -102,9 +102,9 @@ export function stepFacts(step: FactStep, clockSpeed: number): StepFact[] {
     step.reviewer === "automatic" ? "Paid as soon as it verifies" : step.timeoutS != null ? `Approved automatically after ${campaignTime(step.timeoutS, clockSpeed)}` : "Waits for the builder";
   const appeal =
     step.disputeRule === "one_appeal_operator"
-      ? `One appeal to Proba's operator; paid if undecided after ${campaignTime(APPEAL_WINDOW_S, clockSpeed)}`
+      ? `One appeal to Proba's operator, within a day; paid if undecided after ${campaignTime(APPEAL_WINDOW_S, clockSpeed)}`
       : step.disputeRule === "one_appeal_reproduction"
-        ? "One appeal, decided by a second tester's reproduction"
+        ? "One appeal within a day, decided by a second tester's reproduction"
         : "No appeal";
   return [
     { label: "Evidence", value: evidence },

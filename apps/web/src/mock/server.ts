@@ -6,6 +6,7 @@ import { NETWORK, RULES } from "../lib/network";
 import {
   CreateCampaignBody,
   LATE_REVIEW_S,
+  APPEAL_FILE_S,
   LATE_WINDOW_S,
   MarketQuery,
   OperatorCampaignBody,
@@ -189,8 +190,9 @@ function baseDto(c: MCampaign): CampaignDto {
   };
 }
 function builderDto(c: MCampaign): BuilderCampaignDto {
-  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c), listed: Boolean(c.listed), hidden: c.hidden ?? null, openProblems: (c.problems ?? []).filter((x) => !x.resolvedAt).length };
+  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c), listed: Boolean(c.listed), hidden: c.hidden ?? null, openProblems: (c.problems ?? []).filter((x) => !x.resolvedAt).length, appealsUntil: appealsUntil(c) };
 }
+const appealsUntil = (c: MCampaign): string | null => db().submissions.flatMap((s) => (s.campaignId === c.id && s.appealUntil ? [s.appealUntil] : [])).sort().at(-1) ?? null;
 const untested = (c: MCampaign): string[] => campaignEvents(c.steps).flatMap((e) => (c.app?.tests[e.event] ? [] : [e.event]));
 function publicDto(c: MCampaign): PublicCampaignDto {
   const me = db().accounts.find((a) => a.id === db().sessionId);
@@ -212,7 +214,10 @@ function publicStep(s: StepDto): StepDto {
 function withPayout(s: MSubmission): SubmissionDto {
   const p = db().payouts.find((x) => x.submissionId === s.id && x.kind === "base") ?? null;
   const { claimId: _c, countryDeclared: _d, countryByIp: _i, ...dto } = s;
-  return { ...dto, payout: p ? stripPayout(p) : null };
+  const rule = s.rules.disputeRule;
+  const c = campaignById(s.campaignId);
+  const canAppeal = s.status === "rejected" && s.decidedBy !== "automatic" && rule !== "none" && !s.appeal && c.status !== "closed" && !(rule === "one_appeal_operator" && s.evidenceDeleted);
+  return { ...dto, campaignTitle: c.title, payout: p ? stripPayout(p) : null, canAppeal };
 }
 function stripPayout(p: MPayout) {
   const { payeeAccountId: _p, ...dto } = p;
@@ -307,6 +312,7 @@ function decide(s: MSubmission, c: MCampaign, status: "approved" | "rejected", b
   s.reasonCode = reason;
   s.decidedAt = new Date().toISOString();
   s.reviewDueAt = null;
+  s.appealUntil = status === "rejected" && by !== "automatic" && !s.appeal && s.rules.disputeRule !== "none" ? isoIn(Math.max(600, APPEAL_FILE_S / c.clockSpeed)) : null;
   // As on the server: approving an appealed submission overturns the rejection; rejecting it upholds it.
   if (s.appeal) s.appeal = { ...s.appeal, status: status === "approved" ? "overturned" : "upheld" };
   if (status === "approved") processPayout(createPayout(s, c));
@@ -325,8 +331,15 @@ export function tickTimeouts(): void {
   }
   if (changed) save();
   for (const s of db().submissions) {
+    if (s.appealUntil && Date.parse(s.appealUntil) <= now) {
+      s.appealUntil = null;
+    }
     if (s.status !== "pending_review" || !s.reviewDueAt) continue;
     if (Date.parse(s.reviewDueAt) <= now) decide(s, campaignById(s.campaignId), "approved", "timeout");
+  }
+  // One that waited for an appeal ends when the time for it is over, or when the appeal is decided.
+  for (const c of db().campaigns) {
+    if (c.status === "closing" && !appealsUntil(c) && !db().submissions.some((s) => s.campaignId === c.id && s.status === "appealed")) closeCampaign(c);
   }
 }
 
@@ -467,6 +480,12 @@ function lateClaim(c: MCampaign, step: StepDto, testerId: string): MClaim | null
   if (mine.some((cl) => cl.status === "active")) return null;
   return mine.find((cl) => cl.status === "expired" && Date.now() < Date.parse(cl.expiresAt) + LATE_WINDOW_S * 1000) ?? null;
 }
+/** As on the server: null once the campaign ends as soon as nothing is open in it. */
+function lateEnd(c: MCampaign, expiresAt: string): string | null {
+  const end = c.closesAt ? Date.parse(c.closesAt) : Number.POSITIVE_INFINITY;
+  if (c.status !== "live" || end <= Date.now()) return null;
+  return new Date(Math.min(end, Date.parse(expiresAt) + LATE_WINDOW_S * 1000)).toISOString();
+}
 function claimDto(claim: MClaim) {
   const { campaignId: _c, testerId: _t, ...dto } = claim;
   return dto;
@@ -511,7 +530,7 @@ route("GET", "/api/me/tasks", (): TaskFeedDetailDto => {
             availableAt: blocked === "try_later" ? tries.again : null,
             startsLeft: tries.left,
             targets: step.kind === "reproduction" ? [] : null,
-            late: late ? { claim: claimDto(late), until: new Date(Date.parse(late.expiresAt) + LATE_WINDOW_S * 1000).toISOString() } : null,
+            late: late ? { claim: claimDto(late), until: lateEnd(c, late.expiresAt) } : null,
             problem,
           };
         }),
@@ -727,6 +746,7 @@ route("POST", "/api/submissions/:id/reject", (req, p) => {
   if (s.status !== "pending_review") throw bad("already_decided", "This submission was already decided.");
   const reason = (req.body as { reason?: string }).reason as SubmissionDto["reasonCode"];
   if (!reason) throw bad("invalid_request", "Pick a reason.");
+  s.decisionNote = notePolicy((req.body as { note?: string }).note);
   decide(s, c, "rejected", "builder", reason);
   return withPayout(s);
 });
@@ -806,8 +826,13 @@ route("POST", "/api/campaigns/:id/close", (_r, p) => {
 });
 function closeCampaign(c: MCampaign) {
   const pending = db().submissions.filter((s) => s.campaignId === c.id && (s.status === "pending_review" || s.status === "appealed")).length;
-  c.status = "closed";
+  // A rejection the tester can still appeal keeps the campaign open a little longer, as on the server.
+  c.status = pending === 0 && appealsUntil(c) ? "closing" : "closed";
   c.closedAt = new Date().toISOString();
+  if (c.status === "closing") {
+    save();
+    return emitCampaign(c);
+  }
   // Keep one received tranche while submissions are still in review; cancel the rest.
   let keep = pending > 0 ? 1 : 0;
   for (const t of c.tranches) {
@@ -1334,11 +1359,15 @@ route("POST", "/api/submissions/:id/appeal", (req, p) => {
   if (!s) throw notFound("Submission not found");
   if (s.status !== "rejected") throw bad("not_rejected", "Only rejected steps can be appealed.");
   if (s.appeal) throw bad("already_appealed", "This step was already appealed once.");
+  if (campaignById(s.campaignId).status === "closed") throw conflict("campaign_closed", "This campaign is closed.");
+  if (s.decidedBy === "automatic") throw conflict("appeal_not_allowed", "Duplicate evidence cannot be appealed.");
   const { disputeRule } = s.rules;
   if (s.evidenceDeleted && disputeRule === "one_appeal_operator") throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
   if (disputeRule === "none") throw bad("no_appeal", "This step has no appeal.");
   const route = disputeRule === "one_appeal_reproduction" ? "reproduction" : "operator";
+  if (!s.appealUntil && BigInt(budgetOf(campaignById(s.campaignId)).availableShannons) < BigInt(campaignById(s.campaignId).steps.find((x) => x.id === s.stepId)!.payoutShannons)) throw conflict("budget_exhausted", "The time to appeal is over, and the money for this step went on to other testers.");
   s.status = "appealed";
+  s.appealUntil = null;
   s.appeal = { status: "open", dueAt: isoIn(48 * 3600), route, note: (req.body as { note: string }).note };
   publish({ type: "submission.decided", campaignId: s.campaignId, submissionId: s.id, testerId: a.id, status: s.status });
   return withPayout(s);
@@ -1358,7 +1387,7 @@ function opsAppeal(s: MSubmission): OpsAppealDto {
     resolvedAt: a.status === "open" ? null : (s.decidedAt ?? null),
     campaignId: s.campaignId,
     campaignTitle: campaignById(s.campaignId).title,
-    submission: { ...withPayout(s), decisionNote: null, reproducesSubmissionId: null },
+    submission: { ...withPayout(s), decisionNote: s.decisionNote ?? null, reproducesSubmissionId: null },
   };
 }
 route("GET", "/api/ops/appeals", async (req) => {
@@ -1384,7 +1413,7 @@ route("POST", "/api/ops/appeals/:id/decide", (req, p) => {
   }
   s.appeal = { ...s.appeal!, decisionNote: body.note ?? null };
   save();
-  return { ...withPayout(s), decisionNote: null, reproducesSubmissionId: null };
+  return { ...withPayout(s), decisionNote: s.decisionNote ?? null, reproducesSubmissionId: null };
 });
 // Recordings: the mock has one upload per submission, so a submission's id doubles as its upload id.
 const hasRecording = (s: MSubmission) => Boolean(s.evidenceUrl || s.evidenceDeleted);
@@ -1441,7 +1470,7 @@ route("DELETE", "/api/me/submissions/:id/recording", (_r, p) => {
   if (s.status === "pending_review") throw conflict("in_review", "This step is still in review. You can delete the recording once it is decided.");
   if (s.status === "appealed" || s.appeal?.status === "open") throw conflict("appeal_open", "Your appeal is still open and its reviewer needs the recording. You can delete it once the appeal is decided.");
   const deleted = deleteRecording(s);
-  return { deleted, submission: { ...withPayout(s), decisionNote: null, reproducesSubmissionId: null } };
+  return { deleted, submission: { ...withPayout(s), decisionNote: s.decisionNote ?? null, reproducesSubmissionId: null } };
 });
 
 route("GET", "/api/ops/overview", (): OpsOverviewDto => {

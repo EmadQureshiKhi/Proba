@@ -6,7 +6,7 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 576 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Server: 595 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 138 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -29,6 +29,20 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## A second look at everything new (22 Dec)
+
+- Two independent reviews of pausing, late work, limits, reminders, custom steps, uploads and app confirmations looked for ways to lose money, work or time, and a third one read the fixes.
+- They confirmed that holds, payouts, payment proofs, app signatures, lock order and resumed uploads hold up, and led to 22 fixes, each with a test.
+- An appeal that is won can always be paid: a rejected step keeps its money and place for a day, and a closing campaign waits for it.
+- Late work is no longer refused because of the tester's own reservation, and the page never promises more time than the campaign has.
+- A top-up whose answer is lost is looked up on the chain, never sent again.
+- A server restart in the middle of checking a recording keeps the file, and pressing Upload again is enough.
+- Listed answers have five tries, also when many are sent at the same moment.
+- Work that was handed in can no longer be deleted before it is decided, also when both happen at once.
+- A reminder that could not be delivered is sent again when the notification service is back.
+- `journey-real.ts running` now ends with it on local testnet: a step rejected on the last day, a campaign that ended by itself and waited, an appeal after the end that the operator granted, and the payout on the tester's screen.
+- Looking at those screens showed that a builder's note with a rejection never reached the tester; it now stands under the reason.
 
 ## The public list (22 Dec)
 

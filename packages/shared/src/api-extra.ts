@@ -71,7 +71,6 @@ export type DecideAppealBody = z.infer<typeof DecideAppealBody>;
 
 /** A submission as its builder, its tester or an operator sees it. */
 export interface SubmissionDetailDto extends SubmissionDto {
-  /** Private note from the reviewer to the tester. */
   decisionNote: string | null;
   /** reproduction submissions: the bug submission reproduced. */
   reproducesSubmissionId: string | null;
@@ -109,7 +108,8 @@ export interface TaskFeedStepDto {
   /** reproduction steps only: bugs open for reproduction. */
   targets: ReproductionTargetDto[] | null;
   /** The last try, whose time ran out: finished work can still be handed in for the builder to look at. */
-  late: { claim: ClaimDto; until: string } | null;
+  /** until is null once the campaign is ending: it counts only while something else is still open there. */
+  late: { claim: ClaimDto; until: string | null } | null;
   /** What this tester told the builder about the app, on this step. */
   problem: OwnProblemDto | null;
 }

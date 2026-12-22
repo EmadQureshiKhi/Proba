@@ -23,7 +23,8 @@ export function keptUntil(c: MCampaign, testerId: string): string | null {
       return first.length > 0 && Math.min(...first) + (s.maxPerTester * 86_400_000) / c.clockSpeed > Date.now();
     });
     if (running || begun || submitted(c, testerId).some((s) => s.status === "pending_review" || s.status === "appealed")) return null;
-    return ended.length ? after(latest(...ended)) : new Date(0).toISOString();
+    const appeals = submitted(c, testerId).flatMap((s) => (s.appealUntil ? [s.appealUntil] : []));
+    return latest(new Date(0).toISOString(), ...(ended.length ? [after(latest(...ended))] : []), ...appeals);
   }
   if (submitted(c, testerId).length || running || (c.problems ?? []).some((p) => p.testerId === testerId && !p.resolvedAt)) return null;
   return after(latest(joinedAt(c, testerId), ...ended));

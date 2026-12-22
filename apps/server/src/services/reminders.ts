@@ -156,17 +156,16 @@ async function endings(ctx: Ctx, now: Date): Promise<Candidate[]> {
   const rows = await ctx.db
     .selectFrom("campaign as c")
     .innerJoin("account as a", "a.id", "c.builder_id")
-    .select(["c.id", "c.builder_id", "c.title", "c.status", "c.closes_at", "c.paused_at"])
-    .where("c.auto_end", "=", true)
-    .where((eb) => eb.or([eb.and([eb("c.status", "=", "live"), eb("c.paused_at", "is", null), eb("c.closes_at", "<=", new Date(now.getTime() + DAY))]), eb("c.paused_at", "<=", ago(now, 2 * DAY)), eb.and([eb("c.status", "in", ["closing", "closed"]), eb("c.closes_at", "<=", now), eb("c.closes_at", ">", ago(now, DAY))])]))
+    .select(["c.id", "c.builder_id", "c.title", "c.closes_at", "c.paused_at", "c.ended_itself_at"])
+    // A long pause ends any campaign, also one without an end of its own.
+    .where((eb) => eb.or([eb.and([eb("c.auto_end", "=", true), eb("c.status", "=", "live"), eb("c.paused_at", "is", null), eb("c.closes_at", "<=", new Date(now.getTime() + DAY))]), eb.and([eb("c.status", "=", "live"), eb("c.paused_at", "<=", ago(now, 2 * DAY))]), eb("c.ended_itself_at", ">", ago(now, DAY))]))
     .where(subscribed)
     .execute();
   return rows.map((r) => {
-    const over = r.status !== "live";
-    const at = r.closes_at!;
     const base = { accountId: r.builder_id, ref: r.id, gapMs: DAY, ttlS: 43_200 };
-    if (over) return { ...base, kind: "ended", since: at, message: { title: "Your campaign has ended", body: `${r.title}. What nobody used goes back to your wallet. Open Proba to receive it.`, url: `/build/${r.id}` } };
+    if (r.ended_itself_at) return { ...base, kind: "ended", since: r.ended_itself_at, message: { title: "Your campaign has ended", body: `${r.title}. What nobody used goes back to your wallet. Open Proba to receive it.`, url: `/build/${r.id}` } };
     if (r.paused_at) return { ...base, kind: "pause_ending", since: new Date(r.paused_at.getTime() + 2 * DAY), message: { title: "Your paused campaign ends tomorrow", body: `${r.title}. Let it go on if the app works again.`, url: `/build/${r.id}` } };
+    const at = r.closes_at!;
     return { ...base, kind: "ending", since: ago(at, DAY), message: { title: at <= now ? "Your campaign is ending" : `Your campaign ends in ${inWords(at.getTime() - now.getTime())}`, body: `${r.title}. Steps in progress get two more hours, and what nobody used comes back to you.`, url: `/build/${r.id}` } };
   });
 }
@@ -259,7 +258,7 @@ async function rejections(ctx: Ctx, now: Date): Promise<Candidate[]> {
       since: r.decided_at!,
       gapMs: DAY,
       ttlS: 86_400,
-      message: { title: `"${r.title}" was not approved`, body: `Reason: ${reason}.${canAppeal ? " You can appeal once." : ""}`, url: "/submissions" },
+      message: { title: `"${r.title}" was not approved`, body: `Reason: ${reason}.${canAppeal ? " You can appeal once, best within a day." : ""}`, url: "/submissions" },
     };
   });
 }
@@ -424,14 +423,26 @@ async function first(ctx: Ctx, c: Candidate, now: Date): Promise<boolean> {
   return row !== undefined;
 }
 
+/** Accounts whose push service did not answer, and when to try again, so one that is down does not hold up the others. */
+const unreachable = new Map<string, number>();
+const TRY_AGAIN_MS = 10 * MIN;
+
 export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
+  for (const [id, at] of unreachable) if (at <= now.getTime()) unreachable.delete(id);
   const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), takenDown(ctx, now), operators(ctx)])).flat();
   let sent = 0;
   for (const c of found) {
+    if ((unreachable.get(c.accountId) ?? 0) > now.getTime()) continue;
     if (!(await first(ctx, c, now))) continue;
-    if (await notify(ctx, c.accountId, { ...c.message, tag: `${c.kind}:${c.ref}` }, c.ttlS)) sent++;
+    const outcome = await notify(ctx, c.accountId, { ...c.message, tag: `${c.kind}:${c.ref}` }, c.ttlS);
+    if (outcome === "delivered") sent++;
+    // Nothing got out, so nothing was said: a later round tries again while it still matters.
+    else if (outcome === "later") {
+      unreachable.set(c.accountId, now.getTime() + TRY_AGAIN_MS);
+      await ctx.db.deleteFrom("reminder").where("account_id", "=", c.accountId).where("kind", "=", c.kind).where("ref", "=", c.ref).execute();
+    }
   }
   await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
   return sent;

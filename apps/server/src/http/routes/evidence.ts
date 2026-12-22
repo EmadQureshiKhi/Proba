@@ -11,7 +11,7 @@ import type { Ctx } from "../../context.js";
 import type { RouteModule } from "../app.js";
 import { ownedClaim } from "../../services/claims.js";
 import { UploadTooLarge, copyPath, parseRange, uploadDir, uploadPath, writeUpload } from "../../services/evidence.js";
-import { addPart, assertOpenClaim, assertRoom, finishUpload, startUpload, takeIn, tooLarge, uploadTarget, withdrawUpload, type UploadTarget } from "../../services/uploads.js";
+import { addPart, assertOpenClaim, assertRoom, finishUpload, needsParts, removeUnstored, startUpload, takeIn, tooLarge, uploadTarget, withdrawUpload, type UploadTarget } from "../../services/uploads.js";
 import { ApiError, badRequest, forbidden, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
 import { issueUploadTicket, verifyUploadTicket } from "../../services/upload-ticket.js";
@@ -102,19 +102,29 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
           const { account, claim, step } = await openClaim(req);
           const t: UploadTarget = uploadTarget(step, (req.query as { proof?: unknown }).proof, opts.maxBytes);
           const declaredS = declaredDuration(req);
-          await assertRoom(ctx, account, claim, t, Number(req.headers["content-length"] ?? 0));
+          // One request takes small files only: larger ones come in parts, which check the disk as they grow.
+          const maxBytes = Math.min(t.maxBytes, UPLOAD_PART_BYTES);
+          const refuse = () => (t.maxBytes > UPLOAD_PART_BYTES ? needsParts() : tooLarge(t));
+          const declared = Number(req.headers["content-length"] ?? 0);
+          if (declared > maxBytes) throw refuse();
+          await assertRoom(ctx, account, claim, t, declared || maxBytes);
           if (!(req.body instanceof Readable)) throw badRequest("no_body", "Send the file as the request body.");
           let stored;
           try {
-            stored = await writeUpload(req.body, uploadDir(ctx), t.maxBytes);
+            stored = await writeUpload(req.body, uploadDir(ctx), maxBytes);
           } catch (err) {
             if (!(err instanceof UploadTooLarge)) throw err;
             // The rest of the body is never read; close the connection after answering.
             reply.header("connection", "close");
-            throw tooLarge(t);
+            throw refuse();
           }
           if (stored.bytes === 0) throw badRequest("empty_upload", "The file is empty.");
-          const dto = await takeIn(ctx, claim, t, { ...stored, declaredS });
+          const { id } = stored;
+          const dto = await takeIn(ctx, claim, t, { ...stored, declaredS }).catch(async (err: unknown) => {
+            // The whole file comes again with the next try.
+            await removeUnstored(ctx, id).catch(() => undefined);
+            throw err;
+          });
           return reply.status(201).send(dto);
         },
       );

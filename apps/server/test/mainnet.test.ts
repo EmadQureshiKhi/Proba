@@ -5,9 +5,9 @@ import { ccc } from "@ckb-ccc/core";
 import { loadEnv } from "../src/config/env.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
 import type { SponsorPool } from "../src/ckb/sponsor-pool.js";
-import { MAINNET_TESTER_DEPOSIT_SHANNONS, testerDepositShannons } from "../src/ckb/sponsor-pool.js";
+import { MAINNET_TESTER_DEPOSIT_SHANNONS, SendOutcomeUnknown, testerDepositShannons } from "../src/ckb/sponsor-pool.js";
 import { CKB, call, enroll, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
-import { closeSponsorships, registerNode, sponsorNode } from "../src/services/nodes.js";
+import { closeSponsorships, registerNode, settleSponsorships, sponsorNode } from "../src/services/nodes.js";
 import { retryChannelCloses } from "../src/services/recovery.js";
 import { DemoFunder } from "../src/services/demo-funder.js";
 import { RpcTransportError, type FiberRpc } from "../src/fiber/rpc.js";
@@ -147,6 +147,31 @@ describe("mainnet deposits are paid from the tester's own earnings", () => {
     expect(sends.length).toBe(before + 2);
     expect((await env.h.db.selectFrom("payout").select("status").where("id", "=", p2.id).executeTakeFirstOrThrow()).status).toBe("paid");
     pool.amount = MAINNET_TESTER_DEPOSIT_SHANNONS;
+  });
+
+  it("marks the earnings paid once the chain shows a deposit whose answer was lost", async () => {
+    const t = await testerWithoutChannel();
+    const p = await approvedPayout(t, await liveCampaign(env.h, builder));
+    const txHash = `0x${randomBytes(32).toString("hex")}` as `0x${string}`;
+    const lost = {
+      amount: p.amount_shannons,
+      available: async () => 1,
+      sponsor: async (_to: string, beforeSend?: (h: `0x${string}`) => Promise<void>) => {
+        await beforeSend?.(txHash);
+        throw new SendOutcomeUnknown(new Error("timed out"));
+      },
+    } as unknown as SponsorPool;
+    const ask = () => sponsorNode(env.h.db, lost, t.accountId, null, { perIpPerDay: 100, perHour: 1000, fromEarnings: true });
+    expect(await ask()).toMatchObject({ status: "pending", txHash });
+    expect(await ask()).toMatchObject({ status: "pending", txHash });
+    const payout = () => env.h.db.selectFrom("payout").select(["status", "deposit_shannons"]).where("id", "=", p.id).executeTakeFirstOrThrow();
+    expect((await payout()).status).not.toBe("paid");
+    const chain = { getTransaction: async () => ({ status: "committed" }) };
+    const later = new Date(Date.now() + 60_000);
+    await Promise.all([settleSponsorships(env.h.db, chain, {}, later), settleSponsorships(env.h.db, chain, {}, later)]);
+    expect(await payout()).toEqual({ status: "paid", deposit_shannons: p.amount_shannons });
+    expect((await env.h.db.selectFrom("ledger_event").select("type").where("ref_id", "=", p.id).where("type", "=", "payout.paid_by_deposit").execute())).toHaveLength(1);
+    expect(await ask()).toMatchObject({ status: "sent", txHash });
   });
 
   it("pays a partly covered step's rest over Fiber, to an invoice for exactly the rest", async () => {

@@ -110,7 +110,18 @@ export async function writeUpload(body: Readable, dir: string, maxBytes: number)
  * ledger event. Returns false if it was already deleted. `requestedBy` says who asked, for "request" deletions.
  */
 export async function deleteUpload(ctx: Ctx, uploadId: string, reason: EvidenceDeletedReason, now: Date, requestedBy?: "tester" | "operator"): Promise<boolean> {
-  return ctx.db.transaction().execute((tx) => deleteUploadInTx(ctx, tx, uploadId, reason, now, requestedBy));
+  return ctx.db.transaction().execute(async (tx) => {
+    const used = await tx.selectFrom("submission as s").innerJoin("evidence_upload as u", "u.submission_id", "s.id").select(["s.id", "s.step_def_id"]).where("u.id", "=", uploadId).forUpdate("s").executeTakeFirst();
+    const deleted = await deleteUploadInTx(ctx, tx, uploadId, reason, now, requestedBy);
+    if (used) await nothingToAppealOn(tx, used);
+    return deleted;
+  });
+}
+
+/** An operator would have nothing to look at, so nothing waits for an appeal any more. Another tester can still reproduce a bug. */
+async function nothingToAppealOn(tx: Tx, s: { id: string; step_def_id: string }): Promise<void> {
+  const { dispute_rule } = await tx.selectFrom("step_def").select("dispute_rule").where("id", "=", s.step_def_id).executeTakeFirstOrThrow();
+  if (dispute_rule !== "one_appeal_reproduction") await tx.updateTable("submission").set({ appeal_until: null }).where("id", "=", s.id).execute();
 }
 
 /** deleteUpload inside the caller's transaction (lock order: submission, then upload, then ledger). */
@@ -140,7 +151,7 @@ export async function deleteUploadInTx(ctx: Ctx, tx: Tx, uploadId: string, reaso
  */
 export async function deleteOwnRecording(ctx: Ctx, testerId: string, submissionId: string, now: Date): Promise<boolean> {
   return ctx.db.transaction().execute(async (tx) => {
-    const s = await tx.selectFrom("submission").select(["id", "tester_id", "status"]).where("id", "=", submissionId).forUpdate().executeTakeFirst();
+    const s = await tx.selectFrom("submission").select(["id", "tester_id", "status", "step_def_id"]).where("id", "=", submissionId).forUpdate().executeTakeFirst();
     if (!s || s.tester_id !== testerId) throw notFound("Submission not found");
     const files = await tx.selectFrom("evidence_upload").select("id").where("submission_id", "=", s.id).orderBy("id").execute();
     if (!files.length) throw conflict("no_recording", "This step has no files to delete.");
@@ -151,6 +162,7 @@ export async function deleteOwnRecording(ctx: Ctx, testerId: string, submissionI
     }
     let deleted = false;
     for (const f of files) deleted = (await deleteUploadInTx(ctx, tx, f.id, "request", now, "tester")) || deleted;
+    await nothingToAppealOn(tx, s);
     return deleted;
   });
 }

@@ -28,6 +28,7 @@ Every number below was measured on CKB testnet with fnn v0.10.1 and fiber-js 0.1
    The PRF output never reaches the server.
 2. The browser node starts and connects to the hub over WebSocket.
 3. Proba sends a one-time testnet top-up (600 CKB for testers, 5,000 CKB for builders) from pre-split treasury cells.
+   Its transaction hash is stored before it is sent, so a lost answer is looked up on the chain and never answered with a second top-up.
 4. The node opens a private channel to the hub (500 CKB for testers); the hub auto-accepts and adds 6,000 CKB on its side, which is the tester's inbound liquidity.
 
 Measured: link to a ready receiving channel took 122 s for one fresh profile and about 186 s with three in parallel; most of it is waiting for the funding transaction to confirm.
@@ -89,10 +90,11 @@ With no Received tranche left, nothing is fronted.
 ## Time while a campaign runs
 
 A campaign is live from publishing to `closes_at`; a job then closes it, and the steps in progress get a closing grace of up to two hours.
-`closes_at` is set so that the last review and the last appeal still fit in the time the budget is held.
+`closes_at` is set so that the last review and a day more still fit in the time the budget is held; when an appeal takes longer, the hold it needs is settled in time and what is left of it is refunded.
 A pause keeps the campaign live but parks its running claims: each keeps the milliseconds it had left (`claim.frozen_left_ms`), and going on gives them back with at least 30 minutes.
 The pause moves `closes_at` as far as the holds' settle deadline allows, and does not count towards the days of a daily step.
 Review timeouts run on during a pause, so pausing never delays a tester's pay.
+A rejection keeps its money reserved and its tester's place taken for a day (`submission.appeal_until`), and a closing campaign waits for that, so an appeal that is won can always be paid.
 A claim whose time ran out takes late work for 24 hours while the budget covers it, always reviewed by the builder and with an appeal, whatever the step's own rule (`services/late.ts`).
 An unused place is freed only when somebody needs it: joining a full campaign takes the place that was idle longest, under the campaign's lock (`services/places.ts`), so no job has to run and nobody loses a place that nobody wants.
 The public list of campaigns is worked out from the same facts a join checks: a free place and unreserved money for a step (`services/market.ts`). It is shared by everybody, read at most every five seconds, and read again as soon as a campaign changes; the sample-data site filters and sorts with the same shared functions.
@@ -112,7 +114,7 @@ A step row stores its own rules: the proofs it asks for, the reviewer, the revie
 `stepTerms` in `packages/shared/src/custom.ts` turns a builder's choices into those columns for the server, the editor and the sample-data demo alike; a step with no proofs stored follows the built-in rules of its kind.
 What a tester hands in is hashed as one list, SHA-256 over the JSON `{"v":1,"claim":"<claim id>","proofs":[...]}` with the proofs in id order (`customEvidenceSha256`), so the payout invoice binds every file, answer, link and payment at once.
 The server checks each proof before it stores anything: a file has to belong to this claim and this proof, a single-use code is taken in the same transaction as the submission, and a wrong answer to a listed one counts towards the five tries.
-Days plus the longest review and appeal time have to fit in the 8 days a budget hold is pinned to.
+Days plus the longest review and one more day have to fit in the 8 days a budget hold is pinned to.
 
 ## When the app confirms a step
 

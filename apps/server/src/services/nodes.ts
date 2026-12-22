@@ -4,7 +4,7 @@ import { sql, type Db, type Tx } from "../db/index.js";
 import type { FiberNode, Payout, SponsorshipTable } from "../db/types.js";
 import type { Selectable } from "kysely";
 import { badRequest, conflict } from "../http/errors.js";
-import { BUILDER_SPONSOR_SHANNONS, SponsorPoolEmptyError, type SponsorPool } from "../ckb/sponsor-pool.js";
+import { BUILDER_SPONSOR_SHANNONS, SendOutcomeUnknown, SponsorPoolEmptyError, type SponsorPool } from "../ckb/sponsor-pool.js";
 import type { ccc } from "@ckb-ccc/core";
 import { appendLedger } from "./ledger.js";
 
@@ -157,7 +157,7 @@ export async function sponsorNode(
     }
     const inserted = await tx
       .insertInto("sponsorship")
-      .values({ node_id: node.id, account_id: accountId, amount_shannons: pool.amount, status: "pending", ip })
+      .values({ node_id: node.id, account_id: accountId, amount_shannons: pool.amount, status: "pending", ip, earned: Boolean(limits.fromEarnings) })
       .onConflict((oc) => oc.column("account_id").where(sql<boolean>`status NOT IN ('failed', 'closed')`).doNothing())
       .returning("id")
       .executeTakeFirst();
@@ -172,32 +172,66 @@ export async function sponsorNode(
     return { txHash: existing.tx_hash, status: existing.status, amountShannons: existing.amount_shannons };
   }
   const id = claimed.newId;
-  let coveredPaid: Payout[];
+  let signed: string | null = null;
   let sent: string;
   try {
-    const { txHash } = await pool.sponsor(node.ckb_address);
-    sent = txHash;
-    coveredPaid = await db.transaction().execute(async (tx) => {
-      await tx.updateTable("sponsorship").set({ status: "sent", tx_hash: txHash }).where("id", "=", id).execute();
-      await appendLedger(tx, { campaignId: null, type: "sponsorship.sent", refId: id, data: { node: node.pubkey, txHash, amountShannons: pool.amount.toString(), fromEarnings: Boolean(limits.fromEarnings) } });
-      return limits.fromEarnings ? applyDeposit(tx, accountId, id, pool.amount, txHash) : [];
+    const { txHash } = await pool.sponsor(node.ckb_address, async (hash) => {
+      await db.updateTable("sponsorship").set({ tx_hash: hash }).where("id", "=", id).execute();
+      signed = hash;
     });
+    sent = txHash;
   } catch (err) {
-    await db.updateTable("sponsorship").set({ status: "failed", error: (err as Error).message }).where("id", "=", id).execute();
+    // It may be on its way. The row stays pending with its hash, so nothing more is sent until the chain has answered.
+    if (err instanceof SendOutcomeUnknown) return { txHash: signed, status: "pending", amountShannons: pool.amount };
+    await db.updateTable("sponsorship").set({ status: "failed", error: (err as Error).message }).where("id", "=", id).where("status", "=", "pending").execute();
     if (err instanceof SponsorPoolEmptyError) {
       // Tell the operator once per hour, and the user what to do now.
       const recent = await db.selectFrom("ops_alert").select("id").where("kind", "=", "sponsor").where("resolved_at", "is", null).where("created_at", ">", new Date(Date.now() - 3_600_000)).executeTakeFirst();
       if (!recent) {
-        await db.insertInto("ops_alert").values({ kind: "sponsor", message: `The ${pool.amount === BUILDER_SPONSOR_SHANNONS ? "builder" : "tester"} top-up pool is empty; refill it with src/cli/sponsor-pool.ts.`, data: JSON.stringify({}) }).execute();
+        await db.insertInto("ops_alert").values({ kind: "sponsor", message: emptyPool(pool.amount), data: JSON.stringify({}) }).execute();
       }
       throw conflict("sponsor_pool_empty", "Proba's free testnet top-ups are used up for now. Try again later, or use the custodial wallet below.");
     }
     throw err;
   }
   // Outside the catch above: the money has left, so nothing after this may mark the top-up failed (a failed one is
-  // sent again). Settling the tranche these payouts used is also done by the deadline guard and at close.
-  for (const p of coveredPaid) await limits.onDepositPaid?.(p).catch((err: unknown) => console.error("after a deposit paid a payout", err));
-  return { txHash: sent, status: "sent", amountShannons: pool.amount };
+  // sent again). What cannot be written down now is written down by settleSponsorships.
+  const recorded = await recordSent(db, id, sent, limits).then(() => true).catch((err: unknown) => console.error("recording a sent deposit failed, will retry", err));
+  return { txHash: sent, status: recorded ? "sent" : "pending", amountShannons: pool.amount };
+}
+
+const emptyPool = (amount: bigint) => `The ${amount === BUILDER_SPONSOR_SHANNONS ? "builder" : "tester"} top-up pool is empty; refill it with src/cli/sponsor-pool.ts.`;
+
+/** Write a sent deposit down once: its ledger row, and on mainnet rules the payouts it paid. */
+async function recordSent(db: Db, id: string, txHash: string, opts: Pick<SponsorLimits, "onDepositPaid">): Promise<void> {
+  const coveredPaid = await db.transaction().execute(async (tx) => {
+    const s = await tx.selectFrom("sponsorship as s").innerJoin("fiber_node as n", "n.id", "s.node_id").select(["s.id", "s.status", "s.earned", "s.account_id", "s.amount_shannons", "n.pubkey"]).where("s.id", "=", id).forUpdate("s").executeTakeFirstOrThrow();
+    if (s.status !== "pending") return [];
+    await tx.updateTable("sponsorship").set({ status: "sent", tx_hash: txHash }).where("id", "=", id).execute();
+    // One got through, so somebody refilled the pool.
+    await tx.updateTable("ops_alert").set({ resolved_at: new Date() }).where("kind", "=", "sponsor").where("message", "=", emptyPool(s.amount_shannons)).where("resolved_at", "is", null).execute();
+    await appendLedger(tx, { campaignId: null, type: "sponsorship.sent", refId: id, data: { node: s.pubkey, txHash, amountShannons: s.amount_shannons.toString(), fromEarnings: s.earned } });
+    return s.earned ? applyDeposit(tx, s.account_id, id, s.amount_shannons, txHash) : [];
+  });
+  // Settling the tranche these payouts used is also done by the deadline guard and at close.
+  for (const p of coveredPaid) await opts.onDepositPaid?.(p).catch((err: unknown) => console.error("after a deposit paid a payout", err));
+}
+
+/** A send in progress answers within this. */
+const SEND_MS = 30_000;
+/** A transaction that is not on the chain or on its way after this never will be. One node saying no before means little. */
+const NEVER_SENT_MS = 10 * 60_000;
+
+/** Job: deposits whose sending or recording was interrupted. The chain says whether the money left. */
+export async function settleSponsorships(db: Db, chain: { getTransaction(hash: string): Promise<{ status: string; reason?: string } | undefined> }, opts: Pick<SponsorLimits, "onDepositPaid">, now = new Date()): Promise<void> {
+  const open = await db.selectFrom("sponsorship").select(["id", "tx_hash", "created_at"]).where("status", "=", "pending").where("created_at", "<", new Date(now.getTime() - SEND_MS)).execute();
+  for (const s of open) {
+    const found = s.tx_hash ? await chain.getTransaction(s.tx_hash) : undefined;
+    if (found && found.status !== "unknown" && found.status !== "rejected") await recordSent(db, s.id, s.tx_hash!, opts);
+    else if (now.getTime() - s.created_at.getTime() > NEVER_SENT_MS) {
+      await db.updateTable("sponsorship").set({ status: "failed", error: found?.reason ?? "never sent" }).where("id", "=", s.id).where("status", "=", "pending").execute();
+    }
+  }
 }
 
 /** Refresh a sent sponsorship's status from the chain. */
@@ -210,7 +244,7 @@ export async function refreshSponsorship(db: Db, client: ccc.Client, accountId: 
       await db.updateTable("sponsorship").set({ status: "committed" }).where("id", "=", s.id).execute();
       return { ...s, status: "committed" as const };
     }
-    if (res?.status === "rejected") {
+    if (res?.status === "rejected" && Date.now() - s.created_at.getTime() > NEVER_SENT_MS) {
       await db.updateTable("sponsorship").set({ status: "failed", error: res.reason ?? "rejected" }).where("id", "=", s.id).execute();
       return { ...s, status: "failed" as const };
     }
@@ -244,6 +278,7 @@ export async function claimDevice(db: Db, nodeId: string, deviceId: string, now:
 export async function applyDeposit(tx: Tx, accountId: string, sponsorshipId: string, amount: bigint, txHash: string): Promise<Payout[]> {
   let left = amount;
   const paid: Payout[] = [];
+  const entries: Array<Parameters<typeof appendLedger>[1]> = [];
   for (const p of await depositablePayouts(tx, accountId).forUpdate().execute()) {
     if (left === 0n) break;
     const take = left < p.amount_shannons - p.deposit_shannons ? left : p.amount_shannons - p.deposit_shannons;
@@ -260,7 +295,7 @@ export async function applyDeposit(tx: Tx, accountId: string, sponsorshipId: str
       .where("id", "=", p.id)
       .returningAll()
       .executeTakeFirstOrThrow();
-    await appendLedger(tx, {
+    entries.push({
       campaignId: p.campaign_id,
       type: full ? "payout.paid_by_deposit" : "payout.deposit_applied",
       refId: p.id,
@@ -268,6 +303,8 @@ export async function applyDeposit(tx: Tx, accountId: string, sponsorshipId: str
     });
     if (full) paid.push(row);
   }
+  // Always in the same order of campaigns, so two deposits cannot wait for each other's ledger.
+  for (const e of entries.sort((a, b) => ((a.campaignId ?? "") < (b.campaignId ?? "") ? -1 : 1))) await appendLedger(tx, e);
   if (left > 0n) {
     // Earnings were checked under the sponsorship lock; a payout paid or failed since then leaves this much uncovered.
     await tx.insertInto("ops_alert").values({ kind: "deposit_uncovered", message: `Deposit ${sponsorshipId} exceeded the payee's unpaid earnings by ${left} shannons`, data: JSON.stringify({ sponsorshipId, accountId, shannons: left.toString() }) }).execute();

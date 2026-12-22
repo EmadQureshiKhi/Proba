@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { BuilderCampaignDto, ClaimDto } from "@proba/shared";
+import type { BuilderCampaignDto, ClaimDto, SubmissionDto } from "@proba/shared";
 import { call, claim, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
 import type { ProbaEvent } from "../src/services/events.js";
 import { runCampaignCloser } from "../src/workers/campaign-closer.js";
@@ -108,11 +108,14 @@ describe("campaign closer", () => {
     const r = await recordAndSubmit(env.h, t, live, stepOf(live, "think_aloud"), { durationS: 400 });
     await call(env.h, "POST", `/api/submissions/${r.res.body.id}/reject`, { user: builder, body: { reason: "low_effort" } });
     await close(live.id);
+    // The tester has a day to appeal, and nothing is settled before that.
+    expect((await runCampaignCloser(env.h.ctx, new Date(Date.now() + 23 * 3600_000))).closed).not.toContain(live.id);
     const original = env.h.funding.finalize.bind(env.h.funding);
     env.h.funding.finalize = async () => {
       throw new Error("hub unreachable");
     };
-    await expect(runCampaignCloser(env.h.ctx, new Date())).rejects.toThrow(/campaign closes failed/);
+    const nextDay = new Date(Date.now() + 24 * 3600_000 + 60_000);
+    await expect(runCampaignCloser(env.h.ctx, nextDay)).rejects.toThrow(/campaign closes failed/);
     env.h.funding.finalize = original;
     const row = await campaignRow(live.id);
     expect(row.status).toBe("closing");
@@ -120,7 +123,8 @@ describe("campaign closer", () => {
     const late = await call(env.h, "POST", `/api/submissions/${r.res.body.id}/appeal`, { user: t, body: { note: "Please look again." } });
     expect(late.status).toBe(409);
     expect(errorCode(late)).toBe("campaign_closed");
-    await runCampaignCloser(env.h.ctx, new Date());
+    expect((await call<{ submissions: SubmissionDto[] }>(env.h, "GET", "/api/me/submissions", { user: t })).body.submissions[0]!.canAppeal).toBe(false);
+    await runCampaignCloser(env.h.ctx, nextDay);
     expect(finalizedCount(live.id)).toBe(1);
     expect((await campaignRow(live.id)).status).toBe("closed");
   });

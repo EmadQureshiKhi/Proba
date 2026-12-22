@@ -65,26 +65,33 @@ export interface HandedIn {
   durationS: number | null;
 }
 
-/** The last wrong answer also releases the claim, so its money goes back to the campaign at once. */
-async function countWrongAnswer(db: Db, claimId: string): Promise<number> {
-  const r = await db
+/**
+ * Take one try before an answer is compared, so answers sent at the same moment cannot all be compared on the same try. A
+ * right answer gives it back.
+ */
+export async function takeTry(db: Db, claimId: string): Promise<void> {
+  const r = await db.updateTable("claim").set({ wrong_answers: sql<number>`wrong_answers + 1` }).where("id", "=", claimId).where("wrong_answers", "<", MAX_WRONG_ANSWERS).executeTakeFirst();
+  if (r.numUpdatedRows !== 1n) throw noTriesLeft();
+}
+const giveTryBack = (db: Db, claimId: string) => db.updateTable("claim").set({ wrong_answers: sql<number>`wrong_answers - 1` }).where("id", "=", claimId).execute();
+
+/**
+ * A wrong answer to a checked question, its try already taken, with the tries left. The last one ends the step for this
+ * tester and releases the claim, so its money goes back to the campaign at once.
+ */
+export async function refuseAnswer(db: Db, claimId: string, proof: Pick<ProofConfig, "id" | "label">, why: string): Promise<never> {
+  const over = sql<boolean>`status = 'active' AND wrong_answers >= ${MAX_WRONG_ANSWERS}`;
+  const { wrong_answers } = await db
     .updateTable("claim")
     .set({
-      wrong_answers: sql<number>`wrong_answers + 1`,
-      status: sql<ClaimStatus>`CASE WHEN status = 'active' AND wrong_answers + 1 >= ${MAX_WRONG_ANSWERS} THEN 'released' ELSE status END`,
+      status: sql<ClaimStatus>`CASE WHEN ${over} THEN 'released' ELSE status END`,
       // Nothing runs any more, so nothing waits for its time to run out.
-      expires_at: sql<Date>`CASE WHEN status = 'active' AND wrong_answers + 1 >= ${MAX_WRONG_ANSWERS} THEN least(expires_at, now()) ELSE expires_at END`,
+      expires_at: sql<Date>`CASE WHEN ${over} THEN least(expires_at, now()) ELSE expires_at END`,
     })
     .where("id", "=", claimId)
     .returning("wrong_answers")
     .executeTakeFirstOrThrow();
-  return r.wrong_answers;
-}
-
-/** A wrong answer to a checked question, with the tries left; the last one ends the step for this tester. */
-export async function refuseAnswer(db: Db, claimId: string, proof: Pick<ProofConfig, "id" | "label">, why: string): Promise<never> {
-  const n = await countWrongAnswer(db, claimId);
-  const left = MAX_WRONG_ANSWERS - n;
+  const left = MAX_WRONG_ANSWERS - wrong_answers;
   if (left <= 0) throw noTriesLeft();
   throw badRequest("wrong_answer", `${proof.label}: ${why} You have ${left} ${left === 1 ? "try" : "tries"} left.`, { proof: proof.id, triesLeft: left });
 }
@@ -123,6 +130,21 @@ async function copiedPictures(db: Db, claim: Claim, files: Array<Pick<EvidenceUp
 
 /** Read and check every proof a custom step asks for. Remote calls only; the transaction re-checks what can race. */
 export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, claim: Claim, handed: SubmittedProof[]): Promise<HandedIn> {
+  const guessable = reviewModeOf(step.reviewer) !== "builder" && (step.proofs ?? []).some((p) => p.type === "text" && (p.format === "list" || p.format === "codes"));
+  if (!guessable) return checkProofs(ctx, step, campaign, claim, handed);
+  await takeTry(ctx.db, claim.id);
+  let used = false;
+  try {
+    return await checkProofs(ctx, step, campaign, claim, handed);
+  } catch (err) {
+    used = err instanceof ApiError && (err.code === "wrong_answer" || err.code === "no_tries");
+    throw err;
+  } finally {
+    if (!used) await giveTryBack(ctx.db, claim.id);
+  }
+}
+
+async function checkProofs(ctx: Ctx, step: StepDef, campaign: Campaign, claim: Claim, handed: SubmittedProof[]): Promise<HandedIn> {
   const checksFirst = reviewModeOf(step.reviewer) !== "builder";
   const configs = step.proofs ?? [];
   const extra = handed.find((h) => !configs.some((p) => p.id === h.id));

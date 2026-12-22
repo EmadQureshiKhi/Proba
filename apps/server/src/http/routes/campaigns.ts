@@ -15,7 +15,7 @@ import {
   updateCampaign,
 } from "../../services/campaigns.js";
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
-import { campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
+import { assertWords, campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
 import { submissionDetails } from "../../services/submission-view.js";
 import { blockTester, campaignTesters, unblockTester } from "../../services/testers.js";
 import { isSampleMerchant } from "../../services/sample-merchant.js";
@@ -186,7 +186,9 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const account = await requireAccount(ctx, req, "builder");
     const { submissionId, by } = await ownedSubmission(ctx, account, idParam(req, "Submission not found"));
     const body = RejectBody.parse(req.body);
-    await rejectSubmission(ctx, submissionId, body.reason as RejectReason, body.note?.trim() || null, by, new Date());
+    const note = body.note?.trim() || null;
+    assertWords(note);
+    await rejectSubmission(ctx, submissionId, body.reason as RejectReason, note, by, new Date());
     const [dto] = await submissionDetails(ctx.db, [submissionId]);
     return dto;
   });

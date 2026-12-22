@@ -158,6 +158,18 @@ const SHOTS: Shot[] = [
     },
     full: false,
   },
+  {
+    name: "builder-dashboard-waits-appeal",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        const c = db.campaigns.find((x) => x.slug === "lantern-levels-t5n7")!;
+        c.status = "closing";
+        for (const x of db.submissions) if (x.campaignId === c.id && (x.status === "pending_review" || x.status === "appealed")) x.status = "approved";
+      });
+    },
+  },
   { name: "builder-dashboard-closed", persona: "builder", path: (ids) => `/build/${ids.c["kettle-beta-m4t6"]}` },
   { name: "builder-dashboard-wallet-locked", persona: "builder", path: (ids) => `/build/${ids.c["tally-play-test-a71c"]}`, params: "mock-wallet=locked" },
   { name: "builder-review", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review` },
@@ -168,7 +180,7 @@ const SHOTS: Shot[] = [
     after: async (p) => {
       // The last one to be approved by the demo clock.
       await p.getByRole("button", { name: /Grace W\./ }).click();
-      await p.getByRole("combobox").first().selectOption("url_or_code_not_visible");
+      await p.getByLabel("Reject with a reason").selectOption("url_or_code_not_visible");
       await p.waitForTimeout(300);
     },
   },
@@ -251,6 +263,17 @@ const SHOTS: Shot[] = [
     path: "/build/new/custom",
     after: async (p) => {
       await p.getByRole("button", { name: "Save and fund" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "builder-custom-daily-demo-clock",
+    persona: "builder",
+    path: "/build/new/custom",
+    after: async (p) => {
+      await p.getByRole("switch", { name: /Demo clock/ }).check();
+      await p.getByText("How this step is checked").click();
+      await p.getByRole("switch", { name: /Once a day/ }).check();
       await p.waitForTimeout(300);
     },
   },
@@ -630,6 +653,19 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "tester-late-ending",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      await timeRunsOut(p);
+      await mockDb(p, (db) => {
+        db.campaigns.find((x) => x.slug === "lantern-levels-t5n7")!.status = "closing";
+      });
+      await p.reload();
+      await p.getByText("This campaign is ending, but").waitFor();
+    },
+  },
+  {
     name: "tester-tasks-late",
     persona: "tester",
     path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
@@ -795,9 +831,21 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "tester-submissions-can-appeal",
+    persona: "tester",
+    path: "/submissions",
+    before: justRejected,
+    after: async (p) => {
+      const card = p.locator("article", { hasText: "Low effort" });
+      await card.getByText(/kept for you until/).waitFor();
+      await card.scrollIntoViewIfNeeded();
+    },
+  },
+  {
     name: "tester-submissions-under-appeal",
     persona: "tester",
     path: "/submissions",
+    before: justRejected,
     after: async (p) => {
       const card = p.locator("article", { hasText: "Low effort" });
       await card.getByRole("button", { name: "Appeal this decision" }).click();
@@ -972,12 +1020,22 @@ async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: 
 
 interface MockState {
   accounts: Array<{ id: string; displayName: string }>;
-  campaigns: Array<{ slug: string; testerCap: number; gone?: Record<string, string>; listed?: boolean; status?: string; closedAt?: string | null; hidden?: { at: string; note: string }; stopped?: { at: string; note: string } }>;
+  submissions: Array<{ campaignId: string; status: string; appealUntil?: string | null }>;
+  campaigns: Array<{ id: string; slug: string; testerCap: number; gone?: Record<string, string>; listed?: boolean; status?: string; closedAt?: string | null; hidden?: { at: string; note: string }; stopped?: { at: string; note: string } }>;
   blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
 }
 /** Puts the mock's data in a state that takes a day to reach. */
 async function mockDb(page: Page, change: (d: MockState) => void) {
   await page.evaluate(`(() => { const m = window.probaMock; (${change.toString()})(m.db()); m.save(); })()`);
+}
+/** The tester's rejected think-aloud was decided a moment ago, in a campaign that still runs. */
+async function justRejected(page: Page) {
+  await mockDb(page, (d) => {
+    const c = d.campaigns.find((x) => x.slug === "kettle-beta-m4t6")!;
+    c.status = "live";
+    c.closedAt = null;
+    for (const s of d.submissions) if (s.campaignId === c.id && s.status === "rejected") s.appealUntil = new Date(Date.now() + 86_000_000).toISOString();
+  });
 }
 /** Both builders take no new steps from the signed-in tester. */
 const blockMe = (page: Page) =>

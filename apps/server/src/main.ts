@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { CKB, addressOf, balanceShannons, ckbClient, signerFor } from "./ckb/l1.js";
 import { keyPath, loadOrCreateKey, readKey } from "./ckb/keys.js";
 import { HubFunds } from "./services/hub-funds.js";
+import { settleSponsorships } from "./services/nodes.js";
 import { retryChannelCloses } from "./services/recovery.js";
 import { buildApp } from "./http/app.js";
 import { JobRunner } from "./workers/runner.js";
@@ -124,6 +125,7 @@ if (env.PROBA_WORKERS === "1") {
     { name: "tranche-deadline-guard", everyMs: 60_000, run: () => tranches.guardDeadlines() },
     { name: "late-settlements", everyMs: 5 * 60_000, run: () => tranches.recoverLate() },
     { name: "reconcile", everyMs: 5 * 60_000, run: () => reconcile(db, hub, payouts) },
+    { name: "sponsorships", everyMs: 15_000, run: () => settleSponsorships(db, ckb, { onDepositPaid: (p) => payouts.paidByDeposit(p) }) },
     { name: "channel-closes", everyMs: 60_000, run: () => retryChannelCloses(db, hub, (msg, err) => app.log.error({ err }, msg)) },
     reviewTimeoutsJob(ctx),
     claimExpiryJob(ctx),

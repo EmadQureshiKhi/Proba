@@ -24,7 +24,7 @@ import type { Ctx } from "../context.js";
 import type { Account, Claim, EvidenceUpload, StepDef, UploadSession } from "../db/types.js";
 import { ApiError, badRequest, conflict, notFound } from "../http/errors.js";
 import { claimOpen } from "./late.js";
-import { deleteUpload, partPath, removeFile, uploadDir, uploadPath } from "./evidence.js";
+import { deleteUploadInTx, partPath, removeFile, uploadDir, uploadPath } from "./evidence.js";
 import { CONTAINER_MIME, sniffFile } from "./media.js";
 import { stepProof } from "./proofs.js";
 import { assertDiskRoom } from "./storage.js";
@@ -46,6 +46,7 @@ export interface UploadTarget {
 }
 
 const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+export const needsParts = () => new ApiError(413, "too_large", `Files over ${mb(UPLOAD_PART_BYTES)} are sent in parts.`);
 export const tooLarge = (t: UploadTarget) => new ApiError(413, "too_large", `${t.kind === "recording" ? "Recordings" : "Pictures"} are limited to ${mb(t.kind === "recording" ? t.maxBytes : MAX_IMAGE_BYTES)}.`);
 
 /** Which proof of the step a file answers (`proof=p1` on custom steps); a built-in step has one recording. */
@@ -115,13 +116,24 @@ async function readPictureFile(ctx: Ctx, file: string): Promise<Facts> {
   if (!img) throw NOT_A_PICTURE();
   const wrong = imageProblem(img);
   if (wrong) throw new ApiError(422, "picture_unusable", wrong);
-  await writeFile(file, img.bytes, { mode: 0o600 });
-  const look = ctx.media ? await ctx.media.look(file, img.format) : null;
-  if (ctx.media && !look) throw NOT_A_PICTURE();
+  // Beside the file as it came, so an interrupted check can start again from that.
+  const clean = `${file}.clean`;
+  let look: Buffer | null;
+  try {
+    await writeFile(clean, img.bytes, { mode: 0o600 });
+    look = ctx.media ? await ctx.media.look(clean, img.format) : null;
+    if (ctx.media && !look) throw NOT_A_PICTURE();
+    await rename(clean, file);
+  } finally {
+    await removeFile(clean);
+  }
   return { sha256: createHash("sha256").update(img.bytes).digest("hex"), bytes: BigInt(img.bytes.length), mime: IMAGE_MIME[img.format], width: img.width, height: img.height, look };
 }
 
-/** Check a whole file already on disk under its id and store it, or delete it and say why. */
+/** The file itself is no good. Anything else, like a restart in the middle, is no reason to throw it away. */
+const refusal = (err: unknown): boolean => err instanceof ApiError && err.statusCode < 500;
+
+/** Check a whole file already on disk under its id and store it, or delete it and say why. When the check itself fails, the file stays. */
 export async function takeIn(ctx: Ctx, claim: Claim, t: UploadTarget, f: { id: string; sha256: string; bytes: number; declaredS: number | null }): Promise<EvidenceUploadDto> {
   const file = uploadPath(uploadDir(ctx), f.id);
   try {
@@ -136,13 +148,13 @@ export async function takeIn(ctx: Ctx, claim: Claim, t: UploadTarget, f: { id: s
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (same) {
-      await removeFile(file);
+      if (same.id !== f.id) await removeFile(file);
       return uploadDto(same);
     }
     const row = await ctx.db.insertInto("evidence_upload").values({ id: f.id, claim_id: claim.id, object_key: f.id, proof_id: t.proofId, ...facts }).returningAll().executeTakeFirstOrThrow();
     return uploadDto(row);
   } catch (err) {
-    await removeFile(file);
+    if (refusal(err)) await removeFile(file);
     throw err;
   }
 }
@@ -153,12 +165,16 @@ export async function withdrawUpload(ctx: Ctx, accountId: string, uploadId: stri
     .selectFrom("evidence_upload as u")
     .innerJoin("claim as c", "c.id", "u.claim_id")
     .innerJoin("enrollment as e", "e.id", "c.enrollment_id")
-    .select(["u.id", "u.submission_id", "e.tester_id"])
+    .select(["u.id", "e.tester_id"])
     .where("u.id", "=", uploadId)
     .executeTakeFirst();
   if (!u || u.tester_id !== accountId) throw notFound("File not found");
-  if (u.submission_id) throw conflict("submitted", "This file was already submitted. You can delete it from your submissions once the step is decided.");
-  await deleteUpload(ctx, u.id, "request", now);
+  await ctx.db.transaction().execute(async (tx) => {
+    // Under the lock a submission takes too: once handed in, it is the reviewer's evidence.
+    const { submission_id } = await tx.selectFrom("evidence_upload").select("submission_id").where("id", "=", u.id).forUpdate().executeTakeFirstOrThrow();
+    if (submission_id) throw conflict("submitted", "This file was already submitted. You can delete it from your submissions once the step is decided.");
+    await deleteUploadInTx(ctx, tx, u.id, "request", now);
+  });
 }
 
 // ---------- In parts ----------
@@ -184,7 +200,9 @@ export async function startUpload(ctx: Ctx, account: Account, claim: Claim, t: U
   const before = await find();
   if (before) {
     if (Number(before.bytes) !== f.bytes) throw badRequest("size_mismatch", "This file changed while it was uploading. Choose it again.");
-    const have = (await stat(partPath(uploadDir(ctx), before.id)).catch(() => null))?.size ?? 0;
+    // Whole, but the server stopped while checking it: then it lies under its final name, and only the check is left.
+    const size = (path: string) => stat(path).then((x) => x.size, () => 0);
+    const have = Math.max(await size(partPath(uploadDir(ctx), before.id)), await size(uploadPath(uploadDir(ctx), before.id)));
     if (have >= Number(before.received)) return partsDto(before);
     await ctx.db.updateTable("upload_session").set({ received: 0n }).where("id", "=", before.id).execute();
     return partsDto({ id: before.id, received: 0n });
@@ -243,16 +261,21 @@ function hashFile(file: string): Promise<string> {
 export function finishUpload(ctx: Ctx, claim: Claim, step: StepDef, id: string): Promise<EvidenceUploadDto> {
   return inOrder(id, async () => {
     const s = await sessionOf(ctx, claim, id);
-    if (!s) {
-      const done = await ctx.db.selectFrom("evidence_upload").selectAll().where("id", "=", id).where("claim_id", "=", claim.id).where("deleted_at", "is", null).executeTakeFirst();
-      if (done) return uploadDto(done);
-      throw gone();
-    }
+    const over = () => ctx.db.deleteFrom("upload_session").where("id", "=", id).execute();
+    // Stored already: the answer was lost, or the server stopped before it could close the upload.
+    const done = await ctx.db.selectFrom("evidence_upload").selectAll().where("id", "=", id).where("claim_id", "=", claim.id).executeTakeFirst();
+    if (done) await over();
+    if (done && !done.deleted_at) return uploadDto(done);
+    if (!s || done) throw gone();
     const bytes = Number(s.bytes);
     if (Number(s.received) !== bytes) throw new ApiError(409, "wrong_offset", "Continue from where the upload stopped.", { received: Number(s.received) });
     const dir = uploadDir(ctx);
     const part = partPath(dir, id);
-    if (!(await stat(part).catch(() => null))) {
+    const file = uploadPath(dir, id);
+    const isThere = (path: string) => stat(path).then(() => true, () => false);
+    // An earlier check of the whole file was interrupted. Nothing is stored for it (looked up above), so it starts again.
+    if (!(await isThere(part)) && (await isThere(file))) await rename(file, part);
+    if (!(await isThere(part))) {
       await ctx.db.updateTable("upload_session").set({ received: 0n }).where("id", "=", id).execute();
       throw new ApiError(409, "wrong_offset", "Continue from where the upload stopped.", { received: 0 });
     }
@@ -262,12 +285,15 @@ export function finishUpload(ctx: Ctx, claim: Claim, step: StepDef, id: string):
       await drop(ctx, id);
       throw badRequest("hash_mismatch", "The file did not arrive whole. Upload it again.");
     }
-    await rename(part, uploadPath(dir, id));
+    await rename(part, file);
     try {
-      return await takeIn(ctx, claim, uploadTarget(step, s.proof_id), { id, sha256: s.sha256, bytes, declaredS: s.duration_s === null ? null : Number(s.duration_s) });
-    } finally {
-      // Stored or refused: either way there is nothing left to continue.
-      await ctx.db.deleteFrom("upload_session").where("id", "=", id).execute();
+      const dto = await takeIn(ctx, claim, uploadTarget(step, s.proof_id), { id, sha256: s.sha256, bytes, declaredS: s.duration_s === null ? null : Number(s.duration_s) });
+      await over();
+      return dto;
+    } catch (err) {
+      // Otherwise everything stays as it is: it may even be stored already, and asking again finds out.
+      if (refusal(err)) await over();
+      throw err;
     }
   });
 }
@@ -275,5 +301,11 @@ export function finishUpload(ctx: Ctx, claim: Claim, step: StepDef, id: string):
 async function drop(ctx: Ctx, id: string): Promise<void> {
   await ctx.db.deleteFrom("upload_session").where("id", "=", id).execute();
   await removeFile(partPath(uploadDir(ctx), id));
+  // Whole but never stored: the server stopped while it was being checked, and nobody asked again.
+  await removeUnstored(ctx, id);
+}
+/** Delete a whole file, unless it is stored already and only the answer to that was lost. */
+export async function removeUnstored(ctx: Ctx, id: string): Promise<void> {
+  if (!(await ctx.db.selectFrom("evidence_upload").select("id").where("id", "=", id).executeTakeFirst())) await removeFile(uploadPath(uploadDir(ctx), id));
 }
 export const dropUpload = (ctx: Ctx, id: string): Promise<void> => inOrder(id, () => drop(ctx, id));

@@ -7,7 +7,7 @@ import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
-import { demoHours, fmtDateTime, fmtRelative, hoursLabel, occurrenceLabel } from "../../lib/format";
+import { demoHours, fmtDateTime, fmtRelative, fmtWhen, hoursLabel, occurrenceLabel } from "../../lib/format";
 import { Hash } from "../../ui/Copy";
 import { Dialog } from "../../ui/Dialog";
 import { RecordingDeleted } from "../../ui/EvidenceView";
@@ -99,9 +99,8 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
-  // The operator decides an appeal on the evidence, so a deleted recording cannot be appealed; a reproduction needs only the bug report.
   const operatorAppeal = disputeRule === "one_appeal_operator";
-  const canAppeal = s.status === "rejected" && disputeRule !== "none" && disputeRule !== "builder_flag_24h" && !s.appeal && !(operatorAppeal && s.evidenceDeleted);
+  const canAppeal = Boolean(s.canAppeal);
   const rate = c?.ckbUsdRate;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -151,13 +150,13 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
         <span className="task-icon" aria-hidden="true">
           <Icon name={STEP_ICON[s.stepKind]} size={18} />
         </span>
-        <div className="grow" style={{ minWidth: 0 }}>
+        <div className="sub-head-text">
           <h2 className="sub-title">
             {s.stepTitle}
             {s.occurrenceKey !== "once" ? <span className="muted"> · {occurrenceLabel(s.occurrenceKey)}</span> : null}
           </h2>
           <div className="xsmall muted truncate">
-            {c ? `${c.title} · ` : ""}
+            {s.campaignTitle ? `${s.campaignTitle} · ` : ""}
             {fmtDateTime(s.createdAt)}
             {s.lateByS ? " · handed in late" : ""}
           </div>
@@ -195,6 +194,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
           <div className="reason-box">
             <span className="xsmall muted">Reason</span>
             <span className="strong">{s.reasonCode ? REJECT_REASONS[s.reasonCode as RejectReason] : "Not given"}</span>
+            {s.decisionNote ? <span className="small ink-2">Builder's note: "{s.decisionNote}"</span> : null}
             {s.decidedBy === "automatic" ? <span className="xsmall ink-2">Decided automatically</span> : null}
           </div>
         ) : null}
@@ -240,6 +240,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
               Appeal this decision
             </button>
             <p className="xsmall muted" style={{ marginTop: 6 }}>
+              {s.appealUntil ? `The money for this step is kept for you until ${fmtWhen(s.appealUntil)}. ` : "You can still appeal while the campaign has money for this step. "}
               One appeal per step. {disputeRule === "one_appeal_reproduction" ? "A second tester's reproduction decides it." : "Proba's operator decides it within 48 hours."}
             </p>
           </div>

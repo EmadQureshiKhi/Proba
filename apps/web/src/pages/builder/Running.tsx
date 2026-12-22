@@ -158,7 +158,7 @@ export function ProblemsCard({ c, onPause, onResolved }: { c: BuilderCampaignDto
       <div className="panel-foot problem-foot">
         <span className="small ink-2 grow">
           {open.length > 5 ? `The newest 5 of ${open.length}. ` : ""}
-          {c.pause ? "The campaign is paused, so nobody loses time." : "Pause while you look, so nobody loses their time."}
+          {c.pause ? "The campaign is paused, so nobody loses time." : c.status === "live" ? "Pause while you look, so nobody loses their time." : "Testers read your answer on their step."}
         </span>
         <span className="row row-nowrap">
           {c.status === "live" && !c.pause ? (

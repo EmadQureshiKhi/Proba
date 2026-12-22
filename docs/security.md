@@ -63,13 +63,14 @@ What each side trusts Proba to do, and how it is checked:
 - A payment step passes only with an invoice the app's own node signed; an unsigned invoice, one signed by another key, or one that names the app as a second payee is refused.
   So is a receipt from before the tester started the step.
 - Each payout invoice is issued by the tester's own node and carries the evidence hash in its description, so the paid preimage proves which evidence was paid for.
+- An answer Proba checks by itself has five tries, and each is taken before the answer is compared, so sending many at once does not help.
 - The server re-checks evidence hashes and lengths, refuses evidence it has seen before, and keeps a hash-chained ledger anyone can verify from its export.
 - Recordings and pictures are personal data: testers can delete their own once the step is decided, operators can delete one on request, and every file is deleted 30 days after its campaign closes. The evidence hash stays on the public report.
 - Location, camera details and any other data hidden in a picture are removed in the tester's browser, and again on the server.
 - An uploaded file is judged by its first bytes, never by its name or the type the browser claims: only video containers and PNG, JPEG or WebP pictures are kept, and they are served with a fixed type and `nosniff`.
 - `ffprobe` and `ffmpeg` read recordings with a time limit, a memory limit and no network access or outside files, so a crafted file cannot make the server open anything else.
 - The server reads a recording's length from its last packet instead of trusting what the browser says.
-- Uploads stop before the disk is full: past a reserve new files are refused with a clear message, and an operator alert opens well before that. A tester can upload 3 GB a day and 5 files per proof.
+- Uploads stop before the disk is full: past a reserve new files are refused with a clear message, and an operator alert opens well before that. A tester can upload 3 GB a day and 5 files per proof, and anything over 4 MB comes in parts that are counted before they are written.
 - No step may reward a rating, a review, a follow or a public install, or ask for a password, a seed phrase, a private key, a card number or an identity document; the policy checker reads every title, instruction, rule and proof on both client and server.
 - Proba never opens a link a tester hands in; it checks the address and shows it to the reviewer, who opens it in a tab that is told nothing about where it came from.
 - An app confirms a step only with a message signed (HMAC-SHA256) by its campaign's own key, over the exact bytes sent and the time.

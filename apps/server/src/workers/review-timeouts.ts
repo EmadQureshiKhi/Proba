@@ -1,6 +1,7 @@
 /**
- * Review timeouts (every 5 s): auto-approve submissions past review_due_at, and resolve appeals past their
- * due time for the tester. Due times were set on the campaign's clock, so the demo clock applies here too.
+ * Review timeouts (every 5 s): auto-approve submissions past review_due_at, resolve appeals past their due time for the
+ * tester, and let go of what was set aside for appeals that never came. Due times were set on the campaign's clock, so
+ * the demo clock applies here too.
  */
 import type { Ctx } from "../context.js";
 import { systemNow, type Now } from "../services/clock.js";
@@ -40,6 +41,7 @@ export async function runReviewTimeouts(ctx: Ctx, now: Date): Promise<{ approved
       errors.push(err);
     }
   }
+  await ctx.db.updateTable("submission").set({ appeal_until: null }).where("appeal_until", "<=", now).execute();
   if (errors.length) throw new AggregateError(errors, `${errors.length} review timeouts failed`);
   return { approved, appealsExpired };
 }

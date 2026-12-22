@@ -3,7 +3,7 @@
  * clock_speed campaign seconds, so every timeout, window and day length divides by clock_speed.
  * Services take `now` as a parameter so tests drive time without sleeping.
  */
-import { CLAIM_WINDOW_S, TEMPLATES, type TemplateId } from "@proba/shared";
+import { APPEAL_FILE_S, CLAIM_WINDOW_S, TEMPLATES, type TemplateId } from "@proba/shared";
 
 export type Now = () => Date;
 export const systemNow: Now = () => new Date();
@@ -45,6 +45,11 @@ export const CLOSE_GRACE_S = 2 * 3600;
 
 export function closeGraceEnd(now: Date, clockSpeed: number): Date {
   return new Date(now.getTime() + Math.max(realMs(clockSpeed, CLOSE_GRACE_S), CLOSE_GRACE_REAL_FLOOR_MS));
+}
+
+/** Until when a rejected step's money and place wait for an appeal: a day, and never less than 10 real minutes. */
+export function appealEnd(now: Date, clockSpeed: number): Date {
+  return new Date(now.getTime() + Math.max(realMs(clockSpeed, APPEAL_FILE_S), CLOSE_GRACE_REAL_FLOOR_MS));
 }
 
 /** Recordings are deleted 30 real days after the campaign closes (never on the demo clock); hashes stay. */

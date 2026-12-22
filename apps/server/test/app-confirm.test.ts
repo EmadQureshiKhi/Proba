@@ -275,6 +275,19 @@ describe("messages that repeat, or come early, late or with another step's code"
     expect(await submissions(t)).toHaveLength(1);
     expect((await send(c.id, key, { code: two.sessionCode, event: "played" })).body.status).toBe("confirmed");
     expect(await submissions(t)).toHaveLength(2);
+    // The time for the step ran out but the day goes on: kept, and counted when the tester starts it again.
+    const v = await joined(c);
+    const slow = await claim(env.h, v, c.steps[1]!.id);
+    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 1000) }).where("id", "=", slow.id).execute();
+    expect((await send(c.id, key, { code: slow.sessionCode, event: "played" })).body.status).toBe("late");
+    expect((await claim(env.h, v, c.steps[1]!.id)).id).toBe(slow.id);
+    expect(await submissions(v)).toHaveLength(1);
+    // A day nobody confirmed in time is lost, and the app is told so instead of "late".
+    const u = await joined(c);
+    const missed = await claim(env.h, u, c.steps[1]!.id);
+    await env.h.db.updateTable("claim").set({ created_at: new Date(Date.now() - 25 * HOUR * 1000), expires_at: new Date(Date.now() - HOUR * 1000) }).where("id", "=", missed.id).execute();
+    const over = await send(c.id, key, { code: missed.sessionCode, event: "played" });
+    expect([over.status, errorCode(over)]).toEqual([409, "day_over"]);
   });
 
   it("a confirmation and the start of a step at the same moment never lose each other", async () => {

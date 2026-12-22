@@ -330,6 +330,7 @@ function Detail({ s, c, t, onTester, onBack, onDecided }: { s: SubmissionDto; c:
                 ) : s.status === "rejected" ? (
                   <>
                     <strong>Rejected: {s.reasonCode ? REJECT_REASONS[s.reasonCode as RejectReason] : "no reason"}</strong> {s.decidedBy === "automatic" ? "(automatic)" : ""}
+                    {s.decisionNote ? <span className="ink-2"> "{s.decisionNote}"</span> : null}
                   </>
                 ) : (
                   <strong>Approved {s.decidedBy === "automatic" ? "automatically" : "by you"}</strong>

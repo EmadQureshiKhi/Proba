@@ -111,7 +111,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 11;
+export const DB_VERSION = 13;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -213,7 +213,7 @@ export function budgetOf(c: MCampaign, d: MDB = getDb()): BudgetDto {
   const refunds = sum(payouts.filter((p) => p.status === "paid" && p.kind === "refund").map((p) => p.amountShannons));
   const refunding = sum(payouts.filter((p) => p.status !== "paid" && p.status !== "failed_final" && p.kind === "refund").map((p) => p.amountShannons));
   const stepPay = (stepId: string) => BigInt(c.steps.find((s) => s.id === stepId)?.payoutShannons ?? "0");
-  const pending = d.submissions.filter((s) => s.campaignId === c.id && (s.status === "pending_review" || s.status === "appealed")).reduce((a, s) => a + stepPay(s.stepId), 0n);
+  const pending = d.submissions.filter((s) => s.campaignId === c.id && (s.status === "pending_review" || s.status === "appealed" || s.appealUntil)).reduce((a, s) => a + stepPay(s.stepId), 0n);
   const claims = d.claims.filter((cl) => cl.campaignId === c.id && cl.status === "active").reduce((a, cl) => a + BigInt(cl.reservedShannons), 0n);
   const reserved = pending + claims + owed;
   const funded = locked + settled;
@@ -656,6 +656,7 @@ async function seed(): Promise<MDB> {
     status: SubmissionDto["status"];
     decidedBy?: SubmissionDto["decidedBy"];
     reason?: SubmissionDto["reasonCode"];
+    said?: string;
     payout?: PayoutDto["status"];
     latency?: number;
     dueIn?: number;
@@ -672,7 +673,7 @@ async function seed(): Promise<MDB> {
     // c1
     { c: c1, step: 0, who: "Chidi O.", ago: 3 * 3600, status: "approved", decidedBy: "builder", payout: "paid", latency: 1.1, duration: 94, deletedAgo: 1800 },
     { c: c1, step: 0, who: "Linh T.", ago: 2.8 * 3600, status: "approved", decidedBy: "builder", payout: "paid", latency: 0.9, duration: 81 },
-    { c: c1, step: 0, who: "Ayu P.", ago: 2.6 * 3600, status: "rejected", decidedBy: "builder", reason: "url_or_code_not_visible", duration: 72 },
+    { c: c1, step: 0, who: "Ayu P.", ago: 2.6 * 3600, status: "rejected", decidedBy: "builder", reason: "url_or_code_not_visible", said: "The address bar is hidden from the start.", duration: 72 },
     { c: c1, step: 0, who: "Wanjiru K.", ago: 2.2 * 3600, status: "approved", decidedBy: "builder", payout: "paid", latency: 1.2, duration: 103 },
     { c: c1, step: 1, who: "Kofi A.", ago: 2 * 3600, status: "approved", decidedBy: "automatic", payout: "paid", latency: 0.8 },
     { c: c1, step: 1, who: "Chidi O.", ago: 1.7 * 3600, status: "approved", decidedBy: "automatic", payout: "paid", latency: 1.0 },
@@ -690,7 +691,7 @@ async function seed(): Promise<MDB> {
     { c: c3, step: 0, who: "Bilal S.", ago: 500, status: "rejected", decidedBy: "builder", reason: "wrong_device", occurrence: "d3" },
     // c5 closed
     ...(["Chidi O.", "Linh T.", "Grace W.", "Mai N.", "Kofi A.", "Wanjiru K."] as const).map((who, i) => ({ c: c5, step: 0, who, ago: 3 * 86400 - i * 3000, status: "approved" as const, decidedBy: "builder" as const, payout: "paid" as const, latency: 0.9 + i * 0.15, duration: 70 + i * 7, deletedAgo: who === "Wanjiru K." ? 86400 : undefined })),
-    { c: c5, step: 1, who: "Wanjiru K.", ago: 2.5 * 86400, status: "rejected", decidedBy: "builder", reason: "low_effort", duration: 305 },
+    { c: c5, step: 1, who: "Wanjiru K.", ago: 2.5 * 86400, status: "rejected", decidedBy: "builder", reason: "low_effort", said: "Most of it is silent. Say what you think while you use the app.", duration: 305 },
     { c: c5, step: 1, who: "Chidi O.", ago: 3 * 3600, status: "pending_review", dueIn: 30 * 3600, duration: 488 },
     { c: c5, step: 1, who: "Mai N.", ago: 2.5 * 3600, status: "pending_review", dueIn: 31 * 3600, duration: 377 },
     // Appeals for the operator: one more open, one overturned and paid, one upheld.
@@ -776,6 +777,7 @@ async function seed(): Promise<MDB> {
       status: s.status,
       decidedBy: s.decidedBy ?? null,
       reasonCode: s.reason ?? null,
+      decisionNote: s.said ?? null,
       evidenceSha256,
       evidenceUrl: (STEP_RULES[step.kind].recording || s.proofs?.some((p) => p.files)) && s.deletedAgo === undefined ? "mock:clip" : null,
       evidenceDeleted: s.deletedAgo !== undefined ? { at: isoAgo(s.deletedAgo, now), reason: "request" } : null,
@@ -785,6 +787,7 @@ async function seed(): Promise<MDB> {
       reviewDueAt: s.status === "pending_review" ? isoIn(s.dueIn ?? 40, now) : null,
       createdAt,
       decidedAt,
+      appealUntil: s.status === "rejected" && s.decidedBy !== "automatic" && !s.appeal && s.deletedAgo === undefined && s.c.status === "live" && s.c.clockSpeed === 1 && s.ago < 86_400 ? isoIn(86_400 - s.ago, now) : null,
       payout: null,
       appeal: s.appeal ?? null,
       proofs: s.proofs ?? null,

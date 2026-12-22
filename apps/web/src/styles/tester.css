@@ -950,6 +950,10 @@
   gap: var(--s3);
   padding: var(--s4) var(--s5) 0;
 }
+.sub-head-text {
+  flex: 1 1 0%;
+  min-width: 0;
+}
 .sub-title {
   font-size: var(--text-md);
   font-weight: 600;
@@ -1027,6 +1031,13 @@
   .sub-head {
     padding: var(--s4) var(--s4) 0;
     flex-wrap: wrap;
+  }
+  /* The rest of the first line beside the icon; the status goes under it. */
+  .sub-head-text {
+    min-width: calc(100% - 36px - var(--s3));
+  }
+  .sub-head-text .truncate {
+    white-space: normal;
   }
   .sub-body {
     padding: var(--s3) var(--s4) var(--s4);

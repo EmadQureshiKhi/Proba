@@ -455,6 +455,33 @@ describe("late work", () => {
     expect((await campaignBudget(db(), c.id)).available).toBeGreaterThanOrEqual(0n);
   });
 
+  it("counts its own reservation as its own, also before the job has marked it as over", async () => {
+    const draft = await createDraft(env.h, builder);
+    const pay = BigInt(stepOf(draft, "first_run").payoutShannons);
+    await fund(env.h, draft.id, pay + pay / 2n);
+    const c = (await call<BuilderCampaignDto>(env.h, "POST", `/api/campaigns/${draft.id}/publish`, { user: builder, body: { policyAttested: true } })).body;
+    const { t, cl, step, submit } = await ready(c);
+    await setClaim(cl.id, new Date(Date.now() - 1000));
+    expect((await feedStep(t, c.id, step.id)).late).not.toBeNull();
+    // Nobody else is told the campaign is full because of it either.
+    const other = await ready(await liveCampaign(env.h, builder));
+    expect(other.cl.status).toBe("active");
+    expect((await submit()).status).toBe(201);
+  });
+
+  it("promises no more time than the campaign has", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const { t, cl, step } = await ready(c);
+    await setClaim(cl.id, new Date(Date.now() - 1000), "expired");
+    const end = new Date(Date.now() + 5 * HOUR);
+    await db().updateTable("campaign").set({ closes_at: end }).where("id", "=", c.id).execute();
+    expect((await feedStep(t, c.id, step.id)).late!.until).toBe(end.toISOString());
+    // Somebody else is still working when it ends, so it is open, and nobody can say for how long.
+    await ready(c);
+    expect((await close(c.id)).body.status).toBe("closing");
+    expect((await feedStep(t, c.id, step.id)).late).toMatchObject({ claim: { id: cl.id }, until: null });
+  });
+
   it("is still a person's decision on a step that checks itself, with an appeal, and paid if nobody decides", async () => {
     const steps: StepInput[] = [
       {

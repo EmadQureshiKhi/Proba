@@ -115,5 +115,7 @@ export const REJECT_REASON_CODES = Object.keys(REJECT_REASONS) as RejectReason[]
 
 /** Operator appeals are decided within 48 hours; an undecided appeal resolves for the tester. */
 export const APPEAL_WINDOW_S = 48 * HOUR;
+/** How long after a rejection its money and place stay set aside for an appeal. */
+export const APPEAL_FILE_S = 24 * HOUR;
 /** A claimed step stays reserved this long before its reservation is released. */
 export const CLAIM_WINDOW_S = 2 * HOUR;

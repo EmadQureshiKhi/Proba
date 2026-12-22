@@ -3,7 +3,8 @@
  *
  *   funded    = Received (locked) + Settled (or settling) tranches
  *   committed = step payouts that are not failed_final (paid or on their way)
- *   reserved  = claims in progress, and submitted claims whose submission is still undecided
+ *   reserved  = claims in progress, and submitted claims whose submission is undecided or was just rejected and can
+ *               still be appealed
  *   available = funded - committed - reserved      (what new claims may reserve)
  *   returned  = cancelled or expired tranches + refunds paid to the builder
  *   refunding = the builder's refund, queued but not paid yet
@@ -43,7 +44,7 @@ export async function campaignBudgets(db: Db | Tx, campaignIds: string[]): Promi
          JOIN enrollment e ON e.id = c.enrollment_id
          LEFT JOIN submission s ON s.claim_id = c.id
         WHERE e.campaign_id = k.id
-          AND (c.status = 'active' OR (c.status = 'submitted' AND s.status IN ('pending_review', 'appealed')))) AS reserved
+          AND (c.status = 'active' OR (c.status = 'submitted' AND (s.status IN ('pending_review', 'appealed') OR (s.status = 'rejected' AND s.appeal_until IS NOT NULL))))) AS reserved
       FROM campaign k WHERE k.id = ANY(${campaignIds}::uuid[])
   `.execute(db);
   return new Map(r.rows.map((row) => [row.id, budgetOf(row)]));

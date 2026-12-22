@@ -230,6 +230,11 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                   <span className="small ink-2" id="demo-clock-hint">
                     Review timeouts run 3,600 times faster so a demo fits in minutes. Every screen that shows this campaign says so.
                   </span>
+                  {errors.demoClock ? (
+                    <span className="field-error" role="alert">
+                      {errors.demoClock}
+                    </span>
+                  ) : null}
                 </span>
               </label>
             </div>

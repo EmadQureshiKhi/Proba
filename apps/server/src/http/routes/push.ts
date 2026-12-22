@@ -23,8 +23,8 @@ export function pushRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.post("/api/me/push/test", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (req, reply) => {
     const account = await requireAccount(ctx, req);
-    const sent = await notify(ctx, account.id, { title: "Reminders are on", body: "This is how Proba tells you when something waits for you.", url: "/settings", tag: "test" }, 300);
-    if (!sent) throw conflict("not_delivered", "Your browser's notification service did not take the message. Turn reminders off and on again.");
+    const outcome = await notify(ctx, account.id, { title: "Reminders are on", body: "This is how Proba tells you when something waits for you.", url: "/settings", tag: "test" }, 300);
+    if (outcome !== "delivered") throw conflict("not_delivered", "Your browser's notification service did not take the message. Turn reminders off and on again.");
     return reply.status(204).send();
   });
 }

@@ -139,7 +139,7 @@ function TaskRow({ s, campaignId, rate, isNext, late }: { s: StepEntry; campaign
         </div>
         <div className="task-meta">
           {kind !== s.step.title ? <span>{kind}</span> : null}
-          {late && s.late ? <span>Time ran out, accepted until {fmtWhen(s.late.until)}</span> : null}
+          {late && s.late ? <span>{s.late.until ? `Time ran out, accepted until ${fmtWhen(s.late.until)}` : "Time ran out, still accepted now"}</span> : null}
           {s.activeClaim?.frozenLeftS != null ? <span>{fmtDuration(s.activeClaim.frozenLeftS)} left, standing still</span> : null}
           {total > 1 ? (
             <span className="num">

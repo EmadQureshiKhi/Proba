@@ -260,6 +260,18 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
     setSubmitted(sub);
   }
 
+  /** Shows the step as handed in if it was, for a page that did not hear about it. */
+  async function wasHandedIn(claimId: string): Promise<boolean> {
+    try {
+      const now = await tester.claimById(claimId);
+      if (now.status !== "submitted") return false;
+      await showHandedIn(now);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // The app can confirm while this page is in the background or its live stream is down, so it is also asked for.
   const awaiting = claim && !submitted && step.proofs?.some((p) => p.type === "confirm") && (appAlone || !claim.confirmation) ? claim.id : null;
   const checkApp = useRef(async () => {});
@@ -375,6 +387,8 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
         setClaim(null);
       } else if (code === "claim_expired") {
         expire();
+      } else if (code === "claim_not_active" && (await wasHandedIn(claim.id))) {
+        // An earlier press got through and only its answer was lost.
       } else {
         const about = err instanceof ApiCallError ? (err.details as { proof?: string; triesLeft?: number } | undefined) : undefined;
         if (about?.proof) setProofErrors({ [about.proof]: errorMessage(err) });
@@ -396,7 +410,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
   if (submitted) return <Submitted c={c} step={step} sub={submitted} next={next} />;
 
   const canHandInLate = !claim && handsInLate(c, s);
-  const until = claim?.frozenLeftS != null ? `Your time stands still: ${fmtDuration(claim.frozenLeftS)} left` : late ? (s.late ? `Accepted until ${fmtWhen(s.late.until)}` : "This step takes no late work any more") : claim ? `Reserved for you until ${fmtWhen(claim.expiresAt)}` : "";
+  const until = claim?.frozenLeftS != null ? `Your time stands still: ${fmtDuration(claim.frozenLeftS)} left` : late ? (!s.late ? "This step takes no late work any more" : s.late.until ? `Accepted until ${fmtWhen(s.late.until)}` : "This campaign is ending, so hand it in now") : claim ? `Reserved for you until ${fmtWhen(claim.expiresAt)}` : "";
   const occurrence = s.nextOccurrenceKey && s.nextOccurrenceKey !== "once" ? occurrenceLabel(s.nextOccurrenceKey) : null;
   const facts = stepFacts(step, c.clockSpeed);
   const blockedNote = s.blocked ? stateNote(s.blocked, c, s) : null;
@@ -475,7 +489,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
               <div className="stack stack-1">
                 <h2 className="h-card">Did you finish? Hand it in late</h2>
                 <p className="small ink-2">
-                  Your time ran out {fmtRelative(s.late.claim.expiresAt)}. What you did still counts until {fmtWhen(s.late.until)}: {c.builderName} looks at it, and it pays the same while the campaign has money for it.
+                  Your time ran out {fmtRelative(s.late.claim.expiresAt)}. {s.late.until ? `What you did still counts until ${fmtWhen(s.late.until)}` : "This campaign is ending, but what you did can still count if you hand it in now"}: {c.builderName} looks at it, and it pays the same while the campaign has money for it.
                 </p>
               </div>
               <div>

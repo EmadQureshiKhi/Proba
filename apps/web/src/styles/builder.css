@@ -1307,6 +1307,7 @@ a.campaign-ref:hover {
   color: var(--ink-3);
 }
 .review-item-reason svg {
+  display: inline-block;
   margin-right: 4px;
   vertical-align: -1px;
 }

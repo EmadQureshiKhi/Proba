@@ -249,6 +249,28 @@ describe("written answers", () => {
     expect((await answer(await joined(c), c, " MAGENTA ")).status).toBe(201);
   });
 
+  it("sent at the same moment are compared one try each, never more than five", async () => {
+    const c = await live([step([text({ format: "list", answers: ["Magenta"] })], { review: "both" })]);
+    const t = await joined(c);
+    const cl = await claim(env.h, t, c.steps[0]!.id);
+    const res = await Promise.all(Array.from({ length: 12 }, (_, i) => submit(t, c, c.steps[0]!, cl.id, [{ id: "p1", text: `guess ${i}` }])));
+    const codes = res.map((r) => errorCode(r));
+    expect(codes.filter((x) => x === "wrong_answer").length).toBeLessThanOrEqual(MAX_WRONG_ANSWERS);
+    expect(codes.every((x) => x === "wrong_answer" || x === "no_tries")).toBe(true);
+    const row = await env.h.db.selectFrom("claim").select(["status", "wrong_answers"]).where("id", "=", cl.id).executeTakeFirstOrThrow();
+    expect(row).toEqual({ status: "released", wrong_answers: MAX_WRONG_ANSWERS });
+  });
+
+  it("cost no try when they are right but something else is missing", async () => {
+    const c = await live([step([text({ format: "list", answers: ["Magenta"] }), { id: "p2", type: "link", label: "Your public page", host: "example.com" }], { review: "both" })]);
+    const t = await joined(c);
+    const cl = await claim(env.h, t, c.steps[0]!.id);
+    const send = (link: string) => submit(t, c, c.steps[0]!, cl.id, [{ id: "p1", text: "magenta" }, { id: "p2", text: link }]);
+    for (let i = 0; i < MAX_WRONG_ANSWERS + 2; i++) expect(message(await send("https://evil.test/"))).toMatch(/on example.com/);
+    expect((await env.h.db.selectFrom("claim").select("wrong_answers").where("id", "=", cl.id).executeTakeFirstOrThrow()).wrong_answers).toBe(0);
+    expect((await send("https://me.example.com/a")).status).toBe(201);
+  });
+
   it("that miss the list are noted, not refused, when only the builder reviews", async () => {
     const c = await live([step([text({ format: "list", answers: ["Magenta"] })])]);
     const r = await answer(await joined(c), c, "teal");
@@ -479,6 +501,15 @@ describe("claiming", () => {
     const f = await feedStep(t, c.steps[0]!.id);
     expect(f).toMatchObject({ blocked: "wait_next_day", remaining: 2 });
     expect(errorCode(await call(env.h, "POST", "/api/claims", { user: t, body: { stepId: c.steps[0]!.id } }))).toBe("wait_next_day");
+  });
+
+  it("needs the real clock for that: a day on the demo clock is over before anybody could start", async () => {
+    const r = await draftRes({ ...own([step([text()], { daily: true }, { maxPerTester: 2 })]), demoClock: true });
+    expect([r.status, errorCode(r)]).toEqual([400, "daily_on_demo_clock"]);
+    const ok = await draftRes({ ...own([step([text()], { daily: true }, { maxPerTester: 2 })]) });
+    expect(ok.status).toBe(201);
+    // Nor can it be switched on later.
+    expect(errorCode(await call(env.h, "PATCH", `/api/campaigns/${ok.body.id}`, { user: builder, body: { demoClock: true } }))).toBe("daily_on_demo_clock");
   });
 
   it("lets a step be done several times", async () => {

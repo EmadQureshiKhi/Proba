@@ -646,7 +646,11 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       const a = await this.amounts(this.db, campaignId);
       if (a.settled + a.settling >= a.committedAll) break;
       const next = await this.nextReceived(this.db, a);
-      if (!next) break; // committed payouts beyond the funded budget cannot happen: claims reserve against funds
+      if (!next) {
+        // Every step reserves its money before anybody works on it, so this needs a person.
+        await this.db.insertInto("ops_alert").values({ kind: "budget_short", message: `Campaign ${campaignId} closed owing ${Number((a.committedAll - a.settled - a.settling) / 1_000_000n) / 100} CKB more than it had locked`, data: JSON.stringify({ campaignId }) }).execute();
+        break;
+      }
       const r = await this.settle(next, "close");
       if (r !== "settling" && r !== "settled") throw new Error(`could not settle tranche ${next.idx} at close`);
     }

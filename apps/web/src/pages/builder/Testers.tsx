@@ -47,6 +47,8 @@ function TestersView({ c, testers, error, reload }: { c: BuilderCampaignDto; tes
   const active = lines.filter((t) => t.submitted > 0);
   const paidTotal = lines.reduce((a, t) => a + toBig(t.paidShannons), 0n);
   const idle = lines.filter((t) => t.place === "idle").length;
+  /** Among those who hold a place: somebody whose place went on is not expected to. */
+  const notYet = lines.filter((t) => t.place !== "released" && !active.includes(t)).length;
   return (
     <div className="page builder">
       <PageHead title="Testers">
@@ -57,7 +59,7 @@ function TestersView({ c, testers, error, reload }: { c: BuilderCampaignDto; tes
       <div className="stack stack-5">
         <section className="kpis kpis-3" aria-label="Totals">
           <Kpi label="Places taken" value={c.counts.testers} sub={`of ${c.testerCap}${idle ? `, ${idle} unused for a day` : ""}`} />
-          <Kpi label="Handed in a step" value={testers ? active.length : "-"} sub={testers && lines.length > active.length ? `${lines.length - active.length} not yet` : undefined} />
+          <Kpi label="Handed in a step" value={testers ? active.length : "-"} sub={testers && notYet ? `${notYet} not yet` : undefined} />
           <Kpi label="Paid to testers" value={<Money shannons={paidTotal} rate={c.ckbUsdRate} />} />
         </section>
 

@@ -19,7 +19,7 @@ import { campaignSteps, isUuid, publicCampaignDto } from "./campaigns.js";
 import { campaignDay, campaignDayEnd, claimExpiry, closeGraceEnd, realMs } from "./clock.js";
 import { attachEarly } from "./confirmations.js";
 import { othersInBrowser } from "./devices.js";
-import { claimOpen, lateUntil } from "./late.js";
+import { claimOpen, expireOverdue, lateUntil } from "./late.js";
 import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
 import { freePlaces, makeRoomInTx, placesOf } from "./places.js";
@@ -142,25 +142,33 @@ async function openSteps(db: Db | Tx, testerId: string, now: Date): Promise<numb
 const isLive = (c: Claim, now: Date) => c.status === "active" && c.expires_at.getTime() > now.getTime();
 
 /**
- * Next occurrence for a non-reproduction step, from this tester's claims on it. A daily step's days run from
- * the tester's first open (their first claim on it): Play's rule is consecutive days per tester, so neither
- * joining late nor a slow wallet setup costs a day, and the time a campaign was paused does not count.
+ * When a tester's days of a daily step began: their first open (their first claim on it). Play's rule is consecutive days
+ * per tester, so neither joining late nor a slow wallet setup costs a day, and the time a campaign was paused does not count.
  */
+function dayOneOf(claims: Claim[], now: Date, pauses: Pause[]): Date {
+  const first = claims.reduce<Date | null>((m, c) => (m === null || c.created_at < m ? c.created_at : m), null);
+  return first ? new Date(first.getTime() + pausedMs(pauses, first, now)) : now;
+}
+const dayKey = (day: number) => `d${day}`;
+
+/** The occurrence of today, from this tester's claims on a daily step. */
+export const todayKey = (claims: Claim[], clockSpeed: number, now: Date, pauses: Pause[]): string => dayKey(campaignDay(dayOneOf(claims, now, pauses), clockSpeed, now));
+
+/** Next occurrence for a non-reproduction step, from this tester's claims on it. */
 export function planOccurrence(step: StepDef, campaign: Campaign, claims: Claim[], now: Date, requested?: string, pauses: Pause[] = []): OccurrencePlan {
   const submitted = new Set(claims.filter((c) => c.status === "submitted").map((c) => c.occurrence_key));
   const active = claims.find((c) => isLive(c, now));
   // Out of tries on a checked answer: that occurrence is closed to this tester.
   const spent = new Set(claims.filter((c) => c.status !== "submitted" && c.wrong_answers >= MAX_WRONG_ANSWERS).map((c) => c.occurrence_key));
   if (isDaily(step)) {
-    const first = claims.reduce<Date | null>((m, c) => (m === null || c.created_at < m ? c.created_at : m), null);
-    const dayOne = first ? new Date(first.getTime() + pausedMs(pauses, first, now)) : now;
+    const dayOne = dayOneOf(claims, now, pauses);
     const day = campaignDay(dayOne, campaign.clock_speed, now);
     // A tester who starts late in a campaign with an end gets the days that are left.
     const endsAt = campaign.auto_end && campaign.template !== "play_pass" ? campaign.closes_at : null;
     const times = endsAt ? Math.min(step.max_per_tester, campaignDay(dayOne, campaign.clock_speed, new Date(endsAt.getTime() - 1))) : step.max_per_tester;
     const dayEnd = campaignDayEnd(dayOne, campaign.clock_speed, day);
     if (day > times && !active) return { key: null, remaining: 0, blocked: submitted.size >= times ? "done" : "ended" };
-    const key = `d${day}`;
+    const key = dayKey(day);
     const doneToday = submitted.has(key);
     const remaining = times - day + (doneToday ? 0 : 1);
     if (active) return { key: active.occurrence_key, remaining, blocked: null, dayEnd };
@@ -274,14 +282,7 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
   }
   const res = await ctx.db.transaction().execute(async (tx) => {
     const c = await tx.selectFrom("campaign").selectAll().where("id", "=", step.campaign_id).forUpdate().executeTakeFirstOrThrow();
-    // Free reservations of claims that ran out before reading the budget.
-    await tx
-      .updateTable("claim")
-      .set({ status: "expired" })
-      .where("status", "=", "active")
-      .where("expires_at", "<=", now)
-      .where("enrollment_id", "in", (eb) => eb.selectFrom("enrollment").select("id").where("campaign_id", "=", c.id))
-      .execute();
+    await expireOverdue(tx, c.id, now);
     const place = await tx.selectFrom("enrollment").select("status").where("id", "=", enrollment.id).forUpdate().executeTakeFirstOrThrow();
     if (place.status !== "active") throw placeLost();
     const mine = await tx.selectFrom("claim").selectAll().where("enrollment_id", "=", enrollment.id).where("step_def_id", "=", step.id).execute();
@@ -458,7 +459,9 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           }
         }
         // Finished work whose time ran out, while there is still money for it.
-        const last = active || c.finalizing_at || (c.status !== "live" && c.status !== "closing") || budget.available < step.tester_payout_shannons ? undefined : mine.filter((x) => claimOpen(x, step, now) === "late").sort((a, b) => b.expires_at.getTime() - a.expires_at.getTime())[0];
+        const last = active || c.finalizing_at || (c.status !== "live" && c.status !== "closing") ? undefined : mine.filter((x) => claimOpen(x, step, now) === "late").sort((a, b) => b.expires_at.getTime() - a.expires_at.getTime())[0];
+        // Just run out, it is still counted as reserved, for this very step.
+        const free = budget.available + (last?.status === "active" ? last.reserved_shannons : 0n);
         const problem = problems.find((p) => p.step_def_id === step.id);
         out.push({
           step: stepDto(step),
@@ -470,7 +473,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           availableAt,
           startsLeft: tries.left,
           targets,
-          late: last ? { claim: claimDto(last), until: lateUntil(last).toISOString() } : null,
+          late: last && free >= step.tester_payout_shannons ? { claim: claimDto(last), until: lateEnd(c, last, now)?.toISOString() ?? null } : null,
           problem: problem ? { kind: problem.kind, note: problem.note, createdAt: problem.created_at.toISOString(), resolvedAt: problem.resolved_at?.toISOString() ?? null, answer: problem.answer } : null,
         });
       }
@@ -478,6 +481,13 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
     }),
   );
   return { campaigns, lost: await lostPlaces(ctx.db, account.id, now) };
+}
+
+/** Until when late work counts for sure; null once the campaign ends as soon as nothing is open in it. */
+function lateEnd(c: Campaign, claim: Claim, now: Date): Date | null {
+  if (c.status !== "live" || (c.auto_end && c.closes_at && c.closes_at <= now)) return null;
+  const until = lateUntil(claim);
+  return c.auto_end && c.closes_at && c.closes_at < until ? c.closes_at : until;
 }
 
 /** Places that went to somebody else in the past week, in campaigns that still run. */

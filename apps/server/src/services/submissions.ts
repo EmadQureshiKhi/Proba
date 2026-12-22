@@ -30,11 +30,11 @@ import { ATTESTATION_KIND, verifyAttestation } from "./attest.js";
 import { campaignBudget } from "./budget.js";
 import { ownedClaim, reproductionTargets } from "./claims.js";
 import { afterCampaignSeconds } from "./clock.js";
-import { claimOpen } from "./late.js";
+import { claimOpen, expireOverdue } from "./late.js";
 import { appendLedger } from "./ledger.js";
 import { activeNode } from "./nodes.js";
 import { InvoiceRejected } from "./payouts.js";
-import { noTriesLeft, paymentChecks, paymentDetails, paymentProofOf, paymentRules, readProofs, refuseAnswer, spendCodes, stepProof, type HandedIn } from "./proofs.js";
+import { noTriesLeft, paymentChecks, paymentDetails, paymentProofOf, paymentRules, readProofs, refuseAnswer, spendCodes, takeTry, stepProof, type HandedIn } from "./proofs.js";
 import { testerRef } from "./pseudonym.js";
 import { applyReproductionInTx, approveInTx, rejectInTx, type PostCommit } from "./review.js";
 import { isSampleMerchant } from "./sample-merchant.js";
@@ -206,7 +206,10 @@ export async function submitClaim(ctx: Ctx, account: Account, claimId: string, b
   try {
     return await recordSubmission(ctx, { account, claim, step, campaign, evidence, payoutInvoice, payeePubkey: node.pubkey, lateByS }, now);
   } catch (err) {
-    if (err instanceof CodeSpent) await refuseAnswer(ctx.db, claim.id, stepProof(step, err.proofId)!, CODE_USED);
+    if (err instanceof CodeSpent) {
+      await takeTry(ctx.db, claim.id);
+      await refuseAnswer(ctx.db, claim.id, stepProof(step, err.proofId)!, CODE_USED);
+    }
     throw err;
   }
 }
@@ -255,6 +258,8 @@ async function reserveAgain(tx: Tx, h: Handover, now: Date): Promise<void> {
   if (h.step.kind === "reproduction" && !(await reproductionTargets(tx, h.campaign.id, h.step.id, h.account.id, now)).some((t) => t.id === h.claim.occurrence_key)) {
     throw conflict("no_target", "This bug is no longer open for reproduction.");
   }
+  // This claim's own reservation too: until it is let go, it would stand in its own way.
+  await expireOverdue(tx, h.campaign.id, now);
   const { available } = await campaignBudget(tx, h.campaign.id);
   if (available < h.step.tester_payout_shannons) throw conflict("budget_exhausted", "The money for this step went to another tester after your time ran out.");
 }

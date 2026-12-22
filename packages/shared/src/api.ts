@@ -210,6 +210,8 @@ export interface BuilderCampaignDto extends CampaignDto {
   budget: BudgetDto;
   /** idle: testers who handed in nothing for a day; their places are free for others. */
   counts: { testers: number; idle?: number; pendingReview: number; approved: number; rejected: number; paid: number };
+  /** The last rejection a tester can still appeal; its money stays set aside, and a closing campaign waits for it. */
+  appealsUntil?: string | null;
   /** Events the app has sent no test for yet; a campaign with one cannot be published. */
   untestedEvents?: string[];
   /** Testers saying the app does not work, not answered yet. */
@@ -223,6 +225,7 @@ export interface BuilderCampaignDto extends CampaignDto {
 export interface SubmissionDto {
   id: string;
   campaignId: string;
+  campaignTitle?: string;
   stepId: string;
   stepKind: StepDto["kind"];
   stepTitle: string;
@@ -232,6 +235,8 @@ export interface SubmissionDto {
   status: "pending_review" | "approved" | "rejected" | "appealed";
   decidedBy: "builder" | "automatic" | "timeout" | "operator" | "reproduction" | null;
   reasonCode: (typeof REJECT_REASON_CODES)[number] | null;
+  /** What the builder wrote to the tester with a rejection. Never public. */
+  decisionNote?: string | null;
   evidenceSha256: string;
   /** Null when the step has no recording or the recording was deleted (see evidenceDeleted). */
   evidenceUrl: string | null;
@@ -250,6 +255,10 @@ export interface SubmissionDto {
   payout: PayoutDto | null;
   /** decisionNote: the operator's note to the tester when deciding an operator-route appeal. */
   appeal: { status: string; dueAt: string; route: string; note: string; decisionNote?: string | null } | null;
+  /** Rejected: its money and place are set aside for an appeal until then. */
+  appealUntil?: string | null;
+  /** Rejected, and an appeal can still be opened: never for evidence seen before, nor once the campaign is closed. */
+  canAppeal?: boolean;
   /** Custom steps, and payments to an app's own node: what was handed in and what Proba checked. */
   proofs?: SubmittedProofDto[] | null;
   /** Custom steps: what the builder said counts as done. */

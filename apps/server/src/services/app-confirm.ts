@@ -22,8 +22,11 @@ import { sql, type Db, type Tx } from "../db/index.js";
 import type { AppCall, Campaign, Claim, StepDef } from "../db/types.js";
 import { ApiError, badRequest, conflict } from "../http/errors.js";
 import { campaignSteps, findCampaign, isUuid } from "./campaigns.js";
+import { todayKey } from "./claims.js";
 import { claimConfirmation } from "./confirmations.js";
 import { appendLedger } from "./ledger.js";
+import { pausesOf } from "./pause.js";
+import { isDaily } from "./proofs.js";
 import { testerRef } from "./pseudonym.js";
 import { submitConfirmed } from "./submissions.js";
 
@@ -188,7 +191,7 @@ async function take(ctx: Ctx, c: Campaign, body: AppConfirmBody, sig: { signedAt
 
 async function recordInTx(tx: Tx, campaignId: string, step: StepDef, code: string, body: AppConfirmBody, sig: { signedAt: Date; signature: string }, now: Date): Promise<{ status: AppConfirmStatus; claim: Claim | null; testerId: string }> {
   // Claims lock the campaign, then the enrollment: the same order here, so the two cannot wait on each other.
-  const campaign = await tx.selectFrom("campaign").select("status").where("id", "=", campaignId).forKeyShare().executeTakeFirstOrThrow();
+  const campaign = await tx.selectFrom("campaign").select(["status", "clock_speed"]).where("id", "=", campaignId).forKeyShare().executeTakeFirstOrThrow();
   const found = await tx
     .selectFrom("claim")
     .innerJoin("enrollment", "enrollment.id", "claim.enrollment_id")
@@ -211,6 +214,8 @@ async function recordInTx(tx: Tx, campaignId: string, step: StepDef, code: strin
     .where((eb) => (claim ? eb("claim_id", "=", claim.id) : eb.and([eb("enrollment_id", "=", found.enrollment_id), eb("step_def_id", "=", step.id)])))
     .executeTakeFirst();
   if (before) return { status: "already_confirmed", claim: null, testerId };
+  // A daily step's proof is about its day. Within the day the tester can start again with the same code; after it, never.
+  if (claim && !active && isDaily(step) && !(await isToday(tx, claim, campaign.clock_speed, now))) throw conflict("day_over", "The tester's day for this step is over, so this does not count. Every day of the step has its own code.");
 
   await tx
     .insertInto("app_confirmation")
@@ -229,6 +234,12 @@ async function recordInTx(tx: Tx, campaignId: string, step: StepDef, code: strin
   const status: AppConfirmStatus = active ? "confirmed" : claim ? "late" : "early";
   await appendLedger(tx, { campaignId, type: "app.confirmed", refId: claim?.id ?? null, data: { event: body.event, step: step.position, tester: testerRef(campaignId, testerId), when: status } });
   return { status, claim, testerId };
+}
+
+async function isToday(tx: Tx, claim: Claim, clockSpeed: number, now: Date): Promise<boolean> {
+  const mine = await tx.selectFrom("claim").selectAll().where("enrollment_id", "=", claim.enrollment_id).where("step_def_id", "=", claim.step_def_id).execute();
+  const { campaign_id } = await tx.selectFrom("enrollment").select("campaign_id").where("id", "=", claim.enrollment_id).executeTakeFirstOrThrow();
+  return claim.occurrence_key === todayKey(mine, clockSpeed, now, await pausesOf(tx, campaign_id));
 }
 
 /**

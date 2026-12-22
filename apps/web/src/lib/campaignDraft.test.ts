@@ -31,6 +31,13 @@ describe("campaign draft", () => {
     expect(body.steps?.[0]).toMatchObject({ kind: "first_run", priceUsd: 1, maxPerTester: 1 });
   });
 
+  it("asks for the real clock when a step is done once a day", () => {
+    const d = { ...draftFromTemplate("play_pass", "mainnet"), title: "Tally closed test", appUrl: "https://play.google.com/apps/testing/x", demoClock: true };
+    expect(Object.keys(validateDraft(d))).toEqual(["demoClock"]);
+    expect(validateDraft(draftReducer(d, { type: "demoClock", value: false }))).toEqual({});
+    expect(validateDraft({ ...valid(), demoClock: true })).toEqual({});
+  });
+
   it("needs an app node only when a payment step is present", () => {
     let d = { ...valid(), appNodePubkey: "" };
     expect(needsAppNode(d)).toBe(true);

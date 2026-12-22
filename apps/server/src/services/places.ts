@@ -4,7 +4,8 @@
  * taken away while nobody else wants it.
  *
  * An open report that the app does not work, a running step and a paused campaign all keep the place. A blocked tester's
- * place is free as soon as nothing of theirs is open, also after work was handed in.
+ * place is free as soon as nothing of theirs is open, also after work was handed in. A rejection they can still appeal is
+ * open: the campaign has money for one tester per place, so the place and the money for the appeal go together.
  */
 import { PLACE_IDLE_S } from "@proba/shared";
 import { sql, type Db, type Tx } from "../db/index.js";
@@ -23,11 +24,12 @@ interface PlaceRow {
 
 export async function placesOf(db: Db | Tx, campaignIds: string[], now: Date): Promise<PlaceRow[]> {
   if (!campaignIds.length) return [];
-  const { rows } = await sql<{ id: string; campaign_id: string; tester_id: string; joinable: boolean; handed_in: boolean; undecided: boolean; daily: boolean; waiting: boolean; blocked: boolean; busy: boolean; ended: Date | null; last: Date }>`
+  const { rows } = await sql<{ id: string; campaign_id: string; tester_id: string; joinable: boolean; handed_in: boolean; undecided: boolean; daily: boolean; waiting: boolean; blocked: boolean; busy: boolean; ended: Date | null; appeal_until: Date | null; last: Date }>`
     SELECT e.id, e.campaign_id, e.tester_id, k.busy, k.daily, k.ended,
       c.status = 'live' AND c.paused_at IS NULL AND NOT (c.auto_end AND c.closes_at IS NOT NULL AND c.closes_at <= ${now}) AS joinable,
       EXISTS (SELECT 1 FROM submission s WHERE s.tester_id = e.tester_id AND s.campaign_id = e.campaign_id) AS handed_in,
       EXISTS (SELECT 1 FROM submission s WHERE s.tester_id = e.tester_id AND s.campaign_id = e.campaign_id AND s.status IN ('pending_review', 'appealed')) AS undecided,
+      (SELECT max(s.appeal_until) FROM submission s WHERE s.tester_id = e.tester_id AND s.campaign_id = e.campaign_id AND s.status = 'rejected') AS appeal_until,
       EXISTS (SELECT 1 FROM app_problem p WHERE p.tester_id = e.tester_id AND p.campaign_id = e.campaign_id AND p.resolved_at IS NULL) AS waiting,
       ${blockedFor("c.builder_id", "e.tester_id")} AS blocked,
       greatest(e.active_since, k.ended,
@@ -55,7 +57,7 @@ export async function placesOf(db: Db | Tx, campaignIds: string[], now: Date): P
     // A place matters only while somebody could take it.
     if (r.joinable) {
       // A blocked tester can only finish what is running, hand it in late, wait for a decision, or go on with daily steps.
-      if (r.blocked) keptUntil = r.undecided || r.daily ? null : r.ended ? day(r.ended) : new Date(0);
+      if (r.blocked) keptUntil = r.undecided || r.daily ? null : new Date(Math.max(r.ended ? day(r.ended).getTime() : 0, r.appeal_until?.getTime() ?? 0));
       else if (!r.handed_in && !r.waiting) keptUntil = day(r.last);
     }
     return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, busy: r.busy, keptUntil };

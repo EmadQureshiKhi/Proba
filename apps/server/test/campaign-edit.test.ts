@@ -167,6 +167,22 @@ describe("editing a live campaign", () => {
   });
 });
 
+describe("editing a live campaign with a payment step", () => {
+  it("takes new wording when the smallest payment is written as none or as zero", async () => {
+    for (const minCkb of [undefined, 0]) {
+      const pay = { kind: "custom" as const, title: "Buy a coin", instructions: "Pay for one play.", priceUsd: 0.5, maxPerTester: 1, custom: { doneRule: "The coin is paid.", proofs: [{ id: "p1", type: "payment" as const, label: "Pay for one play", requireCode: true, ...(minCkb === undefined ? {} : { minCkb }) }], review: "builder" as const, claimWindowS: 7200, reviewWindowS: 86_400, device: "any" as const, daily: false } };
+      const live = await liveCampaign(h, builder, { template: "custom", appNodePubkey: `02${"d".repeat(64)}`, steps: [pay] });
+      for (const again of [undefined, 0]) {
+        const proofs = [{ ...pay.custom.proofs[0]!, minCkb: again }];
+        const res = await call<BuilderCampaignDto>(h, "PATCH", `/api/campaigns/${live.id}`, { user: builder, body: { steps: [{ ...pay, title: "Buy one coin", custom: { ...pay.custom, proofs } }] } });
+        expect([res.status, res.body.steps?.[0]?.title]).toEqual([200, "Buy one coin"]);
+      }
+      const dearer = await call(h, "PATCH", `/api/campaigns/${live.id}`, { user: builder, body: { steps: [{ ...pay, custom: { ...pay.custom, proofs: [{ ...pay.custom.proofs[0]!, minCkb: 5 }] } }] } });
+      expect(errorCode(dearer)).toBe("live_locked");
+    }
+  });
+});
+
 describe("budget after a change", () => {
   it("counts only holds that locked money as returned, never invoices the wallet did not pay", async () => {
     const draft = await createDraft(h, builder);

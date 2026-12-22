@@ -1,8 +1,9 @@
 /**
  * Campaign closer (every 10 s). For each campaign in `closing`:
  * 1. Expire claims past their (grace-capped) expiry.
- * 2. Once no claim is active and no submission is pending_review or appealed, set finalizing_at under the
- *    campaign row lock (appeals check it under the same lock, so nothing undecided can appear after it).
+ * 2. Once no claim is active, no submission is pending_review or appealed, and no rejection can still be appealed, set
+ *    finalizing_at under the campaign row lock (appeals check it under the same lock, so nothing undecided can appear
+ *    after it).
  * 3. Call ctx.funding.finalize, then mark the campaign closed and publish campaign.closed.
  *
  * A session advisory lock per campaign keeps two closers from finalizing at once, and finalize is never
@@ -12,6 +13,7 @@
 import { sql } from "kysely";
 import type { Ctx } from "../context.js";
 import { systemNow, type Now } from "../services/clock.js";
+import { expireOverdue } from "../services/late.js";
 import { appendLedger } from "../services/ledger.js";
 import type { Job } from "./runner.js";
 
@@ -25,13 +27,7 @@ async function finalizeOne(ctx: Ctx, campaignId: string, now: Date): Promise<boo
         const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).forUpdate().executeTakeFirst();
         if (!c || c.status !== "closing") return false;
         if (c.finalizing_at) return true;
-        await tx
-          .updateTable("claim")
-          .set({ status: "expired" })
-          .where("status", "=", "active")
-          .where("expires_at", "<=", now)
-          .where("enrollment_id", "in", (eb) => eb.selectFrom("enrollment").select("id").where("campaign_id", "=", c.id))
-          .execute();
+        await expireOverdue(tx, c.id, now);
         const active = await tx
           .selectFrom("claim")
           .innerJoin("enrollment", "enrollment.id", "claim.enrollment_id")
@@ -45,7 +41,7 @@ async function finalizeOne(ctx: Ctx, campaignId: string, now: Date): Promise<boo
           .selectFrom("submission")
           .select("id")
           .where("campaign_id", "=", c.id)
-          .where("status", "in", ["pending_review", "appealed"])
+          .where((eb) => eb.or([eb("status", "in", ["pending_review", "appealed"]), eb.and([eb("status", "=", "rejected"), eb("appeal_until", ">", now)])]))
           .limit(1)
           .executeTakeFirst();
         if (undecided) return false;

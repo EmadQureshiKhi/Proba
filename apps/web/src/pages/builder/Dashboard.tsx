@@ -6,7 +6,7 @@ import { errorMessage } from "../../api/errors";
 import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
-import { fmtLatency, fmtRelative, plural, secondsBetween, toBig } from "../../lib/format";
+import { fmtLatency, fmtRelative, fmtWhen, plural, secondsBetween, toBig } from "../../lib/format";
 import { useWallet } from "../../wallet/WalletProvider";
 import { Dialog } from "../../ui/Dialog";
 import { STEP_ICON } from "../../lib/campaignDraft";
@@ -153,6 +153,10 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
         {isClosed && c.counts.pendingReview > 0 ? (
           <Banner tone="info" icon="clock" title={`Closed, ${plural(c.counts.pendingReview, "submission")} in review`}>
             No new steps can start. Submissions already in review are still decided, and their timeouts still apply, so one tranche stays locked until they are.
+          </Banner>
+        ) : c.status === "closing" && c.appealsUntil ? (
+          <Banner tone="info" icon="clock" title="Closed, waiting for a possible appeal">
+            A tester can appeal your last rejection until {fmtWhen(c.appealsUntil)}, so the money for that step stays locked until then. Everything nobody used comes back to you after that.
           </Banner>
         ) : wrappingUp ? (
           <Banner tone={walletAway ? "warn" : "info"} icon="refresh" title={c.status === "closing" ? "Closing" : "Closed, returning your money"}>
@@ -316,6 +320,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
           <li>Tranches nobody needed are cancelled. That money never left your channel and is free again at once.</li>
           <li>A partly used tranche is settled and the unused part is refunded to your wallet.</li>
           <li>Submissions in review ({c.counts.pendingReview}) are still decided, and their timeouts still apply, so closing never skips a payment.</li>
+          {c.appealsUntil ? <li>A step you rejected can still be appealed until {fmtWhen(c.appealsUntil)}, so the campaign finishes closing after that.</li> : null}
         </ul>
         {closeError ? <div className="form-error">{closeError}</div> : null}
       </Dialog>

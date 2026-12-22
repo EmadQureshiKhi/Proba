@@ -7,6 +7,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { open } from "node:fs/promises";
 import type { ImageFormat } from "@proba/shared";
+import { ApiError } from "../http/errors.js";
 
 export type Container = "matroska" | "mp4" | "mov";
 export const CONTAINER_MIME: Record<Container, string> = { matroska: "video/webm", mp4: "video/mp4", mov: "video/quicktime" };
@@ -26,7 +27,7 @@ export interface MediaTool {
   makeCopy(file: string, container: Container, how: "remux" | "convert", out: string, seconds: number): Promise<{ mime: string }>;
   /** A picture as 32 by 32 grey levels, or null when ffmpeg cannot draw it. */
   look(file: string, format: ImageFormat): Promise<Buffer | null>;
-  /** End whatever is running: the server is going down. */
+  /** End the copies being made: the server is going down. */
   stop(): void;
 }
 
@@ -63,8 +64,11 @@ export async function sniffFile(file: string): Promise<{ container: Container | 
 }
 
 class MediaError extends Error {}
+/** The work was cut short, by a restart or a busy machine: it says nothing about the file. */
+const interrupted = () => new ApiError(503, "busy", "Proba was interrupted while it checked this file. Try again in a moment.");
 
-const running = new Set<ChildProcess>();
+/** Copies being made. They start again after a restart; a check somebody waits for is left to finish. */
+const copying = new Set<ChildProcess>();
 
 /**
  * Conversions share the machine with the hub and the payouts, so they run at the lowest priority. On Linux a crafted file
@@ -73,10 +77,10 @@ const running = new Set<ChildProcess>();
 const WRAP = process.platform === "linux" ? ["choom", "-n", "1000", "--", "prlimit", "--as=1610612736", "nice", "-n", "15"] : ["nice", "-n", "15"];
 
 /** Output as bytes in a string: ffprobe prints ASCII, and raw pixels survive latin1. */
-function run(bin: string, args: string[], timeoutMs: number, maxOut = 1_000_000): Promise<string> {
+function run(bin: string, args: string[], timeoutMs: number, { maxOut = 1_000_000, copy = false } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = spawn(WRAP[0]!, [...WRAP.slice(1), bin, ...args], { stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" });
-    running.add(p);
+    if (copy) copying.add(p);
     let out = "";
     let err = "";
     p.stdout.on("data", (d: Buffer) => {
@@ -86,8 +90,10 @@ function run(bin: string, args: string[], timeoutMs: number, maxOut = 1_000_000)
       err = (err + d.toString("latin1")).slice(-2000);
     });
     p.on("error", reject);
-    p.on("close", () => running.delete(p));
-    p.on("close", (code, signal) => (code === 0 ? resolve(out) : reject(new MediaError(signal ? `${bin} stopped after ${timeoutMs / 1000} s` : `${bin} exited ${code}: ${err.trim().split("\n").at(-1) ?? ""}`))));
+    p.on("close", () => copying.delete(p));
+    // Ended from outside (out of time, a restart); a program that crashes on a file ends with another signal.
+    const cut = (signal: NodeJS.Signals | null) => signal === "SIGKILL" || signal === "SIGTERM" || signal === "SIGINT";
+    p.on("close", (code, signal) => (code === 0 ? resolve(out) : reject(cut(signal) ? interrupted() : new MediaError(`${bin} ${signal ? `ended with ${signal}` : `exited ${code}`}: ${err.trim().split("\n").at(-1) ?? ""}`))));
   });
 }
 
@@ -157,12 +163,12 @@ export class Ffmpeg implements MediaTool {
   }
 
   stop(): void {
-    for (const p of running) p.kill("SIGKILL");
+    for (const p of copying) p.kill("SIGKILL");
   }
 
   private async lastPacket(file: string, container: Container): Promise<number | null> {
     try {
-      const out = await run(this.ffprobe, ["-v", "error", ...input(file, container), "-show_entries", "packet=pts_time", "-of", "csv=p=0"], 60_000, 20_000_000);
+      const out = await run(this.ffprobe, ["-v", "error", ...input(file, container), "-show_entries", "packet=pts_time", "-of", "csv=p=0"], 60_000, { maxOut: 20_000_000 });
       const times = out.split("\n").map(Number).filter((t) => Number.isFinite(t));
       return times.length ? times.reduce((a, b) => Math.max(a, b)) : null;
     } catch (err) {
@@ -177,7 +183,7 @@ export class Ffmpeg implements MediaTool {
     const webm = how === "remux" && container === "matroska";
     const codecs = how === "remux" ? ["-c", "copy"] : ["-vf", "fps=30,scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-c:a", "aac", "-b:a", "96k"];
     const target = webm ? ["-f", "webm"] : ["-movflags", "+faststart", "-f", "mp4"];
-    await run(this.ffmpeg, ["-v", "error", "-nostdin", "-y", "-threads", "2", "-max_pixels", MAX_PIXELS, ...input(file, container), ...common, ...codecs, "-threads", "2", ...target, `file:${out}`], how === "remux" ? 120_000 : 300_000 + seconds * CONVERT_LIMIT * 1000);
+    await run(this.ffmpeg, ["-v", "error", "-nostdin", "-y", "-threads", "2", "-max_pixels", MAX_PIXELS, ...input(file, container), ...common, ...codecs, "-threads", "2", ...target, `file:${out}`], how === "remux" ? 120_000 : 300_000 + seconds * CONVERT_LIMIT * 1000, { copy: true });
     return { mime: webm ? "video/webm" : "video/mp4" };
   }
 }

@@ -109,6 +109,15 @@ describe("turning reminders on", () => {
     expect((await db().selectFrom("push_subscription").select("failures").where("endpoint", "=", at).executeTakeFirstOrThrow()).failures).toBe(1);
     await db().updateTable("push_subscription").set({ failures: 19 }).where("endpoint", "=", at).execute();
     await call(env.h, "POST", "/api/me/push/test", { user: builder });
+    expect(await db().selectFrom("push_subscription").select("id").execute()).toHaveLength(1);
+    // Nothing was due for a week, and then the service was down for an hour: that is no week of failing.
+    const old = new Date(Date.now() - 8 * 24 * HOUR);
+    await db().updateTable("push_subscription").set({ last_ok_at: old, created_at: old }).where("endpoint", "=", at).execute();
+    await call(env.h, "POST", "/api/me/push/test", { user: builder });
+    expect(await db().selectFrom("push_subscription").select("id").execute()).toHaveLength(1);
+    // Nothing got through for over a week, though it was tried.
+    await db().updateTable("push_subscription").set({ failing_since: old }).where("endpoint", "=", at).execute();
+    await call(env.h, "POST", "/api/me/push/test", { user: builder });
     expect(await db().selectFrom("push_subscription").select("id").execute()).toHaveLength(0);
   });
 
@@ -187,7 +196,7 @@ describe("reminders for builders", () => {
     expect(await run(new Date(end - 25 * HOUR), at)).toEqual([]);
     expect((await run(new Date(end - 23 * HOUR), at)).map((m) => m.title)).toEqual(["Your campaign ends in 23 hours"]);
     expect(await run(new Date(end - 2 * HOUR), at)).toEqual([]);
-    await db().updateTable("campaign").set({ status: "closing" }).where("id", "=", c.id).execute();
+    await db().updateTable("campaign").set({ status: "closing", ended_itself_at: new Date(end) }).where("id", "=", c.id).execute();
     expect((await run(new Date(end + MIN), at)).map((m) => m.title)).toEqual(["Your campaign has ended"]);
     expect(await run(new Date(end + 5 * MIN), at)).toEqual([]);
   });
@@ -237,6 +246,19 @@ describe("reminders for testers", () => {
     expect(await run(soon(3 * DAY + 50 * MIN), pAt)).toEqual([]);
   });
 
+  it("go out later when the notification service was down, once", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const at = await on(builder);
+    const end = new Date((c as BuilderCampaignDto & { closesAt: string }).closesAt).getTime();
+    push.outcome = "later";
+    expect(await run(new Date(end - 20 * HOUR), at)).toEqual([]);
+    push.outcome = "delivered";
+    // Left alone for ten minutes, so a service that is down does not hold up everybody else.
+    expect(await run(new Date(end - 20 * HOUR + MIN), at)).toEqual([]);
+    expect((await run(new Date(end - 20 * HOUR + 11 * MIN), at)).map((m) => m.title)).toEqual(["Your campaign ends in 20 hours"]);
+    expect(await run(new Date(end - 20 * HOUR + 12 * MIN), at)).toEqual([]);
+  });
+
   it("say why work was not approved, and that the campaign goes on", async () => {
     const c = await liveCampaign(env.h, builder);
     const t = await joined(c);
@@ -245,7 +267,7 @@ describe("reminders for testers", () => {
     await call(env.h, "POST", `/api/submissions/${r.res.body.id}/reject`, { user: builder, body: { reason: "low_effort", note: "No talking." } });
     const got = await run(soon(MIN), at);
     expect(got).toHaveLength(1);
-    expect(got[0]!.body).toBe("Reason: Low effort. You can appeal once.");
+    expect(got[0]!.body).toBe("Reason: Low effort. You can appeal once, best within a day.");
     expect(await run(soon(2 * MIN), at)).toEqual([]);
 
     await call(env.h, "POST", `/api/campaigns/${c.id}/pause`, { user: builder, body: {} });

@@ -141,7 +141,7 @@ export function BudgetMeter({ budget, rate, closed = false }: { budget: BudgetDt
   const pct = (v: bigint) => (total > 0n ? Number((v * 10000n) / total) / 100 : 0);
   const parts: Array<[string, bigint, string]> = [
     ["Paid to testers", paid, "var(--fill-paid)"],
-    ["Reserved for steps in progress or review", reserved, "var(--fill-reserved)"],
+    ["Reserved for steps still open", reserved, "var(--fill-reserved)"],
     ...(closed ? (returning > 0n ? ([["Being returned to you", returning, "var(--fill-returning)"]] as Array<[string, bigint, string]>) : []) : ([["Locked and free for new steps", free, "var(--fill-locked)"]] as Array<[string, bigint, string]>)),
     ["Returned to you", returned, "var(--fill-returned)"],
   ];

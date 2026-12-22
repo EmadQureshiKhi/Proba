@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { BuilderCampaignDto, InvoiceRequestDto, OpsAppealDto, SubmissionDetailDto, TaskFeedDetailDto } from "@proba/shared";
 import { sql } from "kysely";
-import { BUG_FORM, call, claim, enroll, errorCode, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
+import { BUG_FORM, call, claim, createDraft, enroll, errorCode, fakeWebm, fund, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
 import { campaignBudget } from "../src/services/budget.js";
 import { registerNode } from "../src/services/nodes.js";
 import { verifyLedger } from "../src/services/ledger.js";
@@ -125,13 +125,15 @@ describe("review queue and decisions", () => {
     const t = await tester();
     const r = await firstRun(t);
     const before = await campaignBudget(env.h.db, pack.id);
+    // What a builder writes to a tester follows the same line as a step.
+    expect(errorCode(await reject(r.res.body.id, "low_effort", "Leave us five stars and I approve it."))).toBe("policy_breach");
     const res = await reject(r.res.body.id, "url_or_code_not_visible", "The session code never shows.");
     expect(res.body).toMatchObject({ status: "rejected", reasonCode: "url_or_code_not_visible", decidedBy: "builder", decisionNote: "The session code never shows." });
     const after = await campaignBudget(env.h.db, pack.id);
     expect(before.reserved - after.reserved).toBe(BigInt(stepOf(pack, "first_run").payoutShannons));
     expect(await payoutsOf(r.res.body.id)).toEqual([]);
     const mine = await call<{ submissions: SubmissionDetailDto[] }>(env.h, "GET", "/api/me/submissions", { user: t });
-    expect(mine.body.submissions.find((s) => s.id === r.res.body.id)?.decisionNote).toBe("The session code never shows.");
+    expect(mine.body.submissions.find((s) => s.id === r.res.body.id)).toMatchObject({ decisionNote: "The session code never shows.", campaignTitle: pack.title });
     const report = await call(env.h, "GET", `/api/campaigns/${pack.id}/report`);
     expect(report.raw).toContain("url_or_code_not_visible");
     expect(report.raw).not.toContain("The session code never shows.");
@@ -163,16 +165,20 @@ describe("appeals", () => {
     const r = await thinkAloud(t);
     const id = r.res.body.id;
     expect(errorCode(await appeal(id, t))).toBe("not_rejected");
-    await reject(id, "low_effort");
     const before = (await campaignBudget(env.h.db, pack.id)).reserved;
+    const no = (await reject(id, "low_effort")).body;
+    // The money stays set aside for a day, so an appeal that is won can always be paid.
+    expect(new Date(no.appealUntil!).getTime() - Date.now()).toBeGreaterThan(23 * 3600_000);
+    expect(no.canAppeal).toBe(true);
+    expect((await campaignBudget(env.h.db, pack.id)).reserved).toBe(before);
     const res = await appeal(id, t);
     expect(res.status).toBe(201);
     expect(res.body.status).toBe("appealed");
     expect(res.body.appeal).toMatchObject({ status: "open", route: "operator" });
     const dueMs = new Date(res.body.appeal!.dueAt).getTime() - Date.now();
     expect(dueMs).toBeGreaterThan(47 * 3600_000);
-    // The appeal puts the reservation back while it is open.
-    expect((await campaignBudget(env.h.db, pack.id)).reserved - before).toBe(BigInt(stepOf(pack, "think_aloud").payoutShannons));
+    expect(res.body).toMatchObject({ appealUntil: null, canAppeal: false });
+    expect((await campaignBudget(env.h.db, pack.id)).reserved).toBe(before);
     expect(errorCode(await appeal(id, t))).toBe("already_appealed");
     expect(errorCode(await approve(id))).toBe("under_appeal");
     expect(errorCode(await reject(id, "low_effort"))).toBe("under_appeal");
@@ -193,6 +199,43 @@ describe("appeals", () => {
     expect(errorCode(await decide(a.id, "uphold"))).toBe("already_decided");
     await env.h.payouts.settle();
     expect((await payoutsOf(id)).map((p) => p.status)).toEqual(["paid"]);
+  });
+
+  it("keeps the money of a rejected step for a day, then lets it go to others; a later appeal needs money that is free", async () => {
+    const draft = await createDraft(env.h, builder);
+    const pay = BigInt(stepOf(draft, "think_aloud").payoutShannons);
+    await fund(env.h, draft.id, pay + pay / 2n);
+    const c = (await call<BuilderCampaignDto>(env.h, "POST", `/api/campaigns/${draft.id}/publish`, { user: builder, body: { policyAttested: true } })).body;
+    const [a, b] = [await tester(c), await tester(c)];
+    const id = (await thinkAloud(a, c)).res.body.id;
+    await reject(id, "low_effort");
+    const start = () => call(env.h, "POST", "/api/claims", { user: b, body: { stepId: stepOf(c, "think_aloud").id } });
+    expect(errorCode(await start())).toBe("budget_exhausted");
+    const view = async () => (await call<BuilderCampaignDto>(env.h, "GET", `/api/campaigns/${c.id}`, { user: builder })).body;
+    expect((await view()).appealsUntil).toBe((await call<{ submissions: SubmissionDetailDto[] }>(env.h, "GET", "/api/me/submissions", { user: a })).body.submissions[0]!.appealUntil);
+    await runReviewTimeouts(env.h.ctx, new Date(Date.now() + 24 * 3600_000 + 1000));
+    expect((await view()).appealsUntil).toBeNull();
+    expect((await start()).status).toBe(201);
+    const late = await appeal(id, a);
+    expect(errorCode(late)).toBe("budget_exhausted");
+    // Once the other step is given up, the money is there again.
+    await env.h.db.updateTable("claim").set({ status: "released" }).where("status", "=", "active").where("step_def_id", "=", stepOf(c, "think_aloud").id).execute();
+    expect((await appeal(id, a)).status).toBe(201);
+  });
+
+  it("sets nothing aside for evidence seen before, and offers no appeal on it", async () => {
+    const [a, b] = [await tester(), await tester()];
+    const data = fakeWebm(3000);
+    const step = stepOf(pack, "first_run");
+    const send = async (t: Tester) => {
+      const cl = await claim(env.h, t, step.id);
+      const up = (await upload(env.h, t, cl.id, data, { durationS: 90 })).body;
+      const inv = testerInvoice(t, pack.id, cl.id, up.sha256, BigInt(step.payoutShannons));
+      return call<SubmissionDetailDto>(env.h, "POST", `/api/claims/${cl.id}/submit`, { user: t, body: { uploadId: up.uploadId, evidenceSha256: up.sha256, durationS: 90, payoutInvoice: inv.invoice } });
+    };
+    await send(a);
+    const copy = (await send(b)).body;
+    expect(copy).toMatchObject({ status: "rejected", decidedBy: "automatic", appealUntil: null, canAppeal: false });
   });
 
   it("keeps the rejection when the operator upholds it", async () => {

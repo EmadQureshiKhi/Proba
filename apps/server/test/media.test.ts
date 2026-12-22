@@ -3,7 +3,7 @@
  * every browser plays, pictures stripped and compared, large files in parts, and a disk that is not allowed to fill up.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -13,6 +13,7 @@ import { call, claim, enroll, errorCode, fakeWebm, liveCampaign, makeTester, set
 import { exif, png } from "./pictures.js";
 import { Ffmpeg, sameLook, sniffContainer } from "../src/services/media.js";
 import { watchStorage } from "../src/services/storage.js";
+import { ApiError } from "../src/http/errors.js";
 import { runEvidenceRetention } from "../src/workers/evidence-retention.js";
 import { makeNextCopy } from "../src/workers/media-copies.js";
 
@@ -155,6 +156,63 @@ describe.skipIf(!tool)("with ffmpeg", () => {
       expect(await state(live.uploadId)).toEqual({ copy_state: "ready", copy_mime: "video/webm" });
     });
 
+    it("waits for room on the disk without giving up on a copy", async () => {
+      const s = await start([recording()]);
+      const up = (await upload(env.h, s.t, s.cl.id, make("room.mp4", ["-pix_fmt", "yuv420p", "-metadata", "title=room"]), { proof: "p1", mime: "video/mp4" })).body;
+      await env.h.db.updateTable("evidence_upload").set({ copy_state: "convert" }).where("id", "=", up.uploadId).execute();
+      const full = { ...env.h.ctx, env: { ...env.h.ctx.env, PROBA_DISK_RESERVE_GB: 1_000_000 } };
+      for (let i = 0; i < 5; i++) expect(await makeNextCopy(full)).toBe(false);
+      expect(await makeNextCopy(env.h.ctx)).toBe(true);
+      expect(filesOnDisk(up.uploadId)).toEqual([up.uploadId, `${up.uploadId}.copy`]);
+    });
+
+    it("keeps a file whose check was cut short, and takes it on the next try", async () => {
+      const s = await start([recording()]);
+      const bytes = make("cut.mp4", ["-pix_fmt", "yuv420p", "-metadata", "title=cut"]);
+      const media = env.h.ctx.media;
+      const cut = { ...tool!, probe: () => Promise.reject(new ApiError(503, "busy", "interrupted")) } as unknown as Ffmpeg;
+      const begun = (await call<UploadPartsDto>(env.h, "POST", `/api/claims/${s.cl.id}/uploads`, { user: s.t, body: { bytes: bytes.length, sha256: sha256(bytes), proof: "p1" } })).body;
+      await call(env.h, "PUT", `/api/claims/${s.cl.id}/uploads/${begun.uploadId}?offset=0`, { user: s.t, headers: { "content-type": "application/octet-stream" }, payload: bytes });
+      const finish = () => call<EvidenceUploadDto>(env.h, "POST", `/api/claims/${s.cl.id}/uploads/${begun.uploadId}/finish`, { user: s.t });
+      try {
+        env.h.ctx.media = cut;
+        expect([(await finish()).status, (await finish()).status]).toEqual([503, 503]);
+        expect(filesOnDisk(begun.uploadId)).toEqual([begun.uploadId]);
+        // Pressing Upload again sends nothing again: every byte is here.
+        const again = await call<UploadPartsDto>(env.h, "POST", `/api/claims/${s.cl.id}/uploads`, { user: s.t, body: { bytes: bytes.length, sha256: sha256(bytes), proof: "p1" } });
+        expect(again.body).toMatchObject({ uploadId: begun.uploadId, received: bytes.length });
+        // Sent in one piece, it comes again whole, so nothing is kept.
+        const before = readdirSync(env.uploadDir).length;
+        expect((await upload(env.h, s.t, s.cl.id, bytes, { proof: "p1", mime: "video/mp4" })).status).toBe(503);
+        expect(readdirSync(env.uploadDir)).toHaveLength(before);
+      } finally {
+        env.h.ctx.media = media;
+      }
+      // Stored, but the upload could not be closed: asking again gives the same file, and it stays where it is.
+      const session = await env.h.db.selectFrom("upload_session").selectAll().where("id", "=", begun.uploadId).executeTakeFirstOrThrow();
+      for (let i = 0; i < 2; i++) {
+        expect((await finish()).body).toMatchObject({ uploadId: begun.uploadId, sha256: sha256(bytes) });
+        expect(filesOnDisk(begun.uploadId)).toEqual([begun.uploadId]);
+        if (i === 0) await env.h.db.insertInto("upload_session").values(session).execute();
+      }
+    });
+
+    it("does not take a killed ffmpeg for a broken file", async () => {
+      const f = at("killed.mp4");
+      writeFileSync(f, make("killed-src.mp4", ["-pix_fmt", "yuv420p"], 30));
+      const hang = path.join(dir, "bin");
+      mkdirSync(hang, { recursive: true });
+      writeFileSync(path.join(hang, "ffprobe"), "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+      const PATH = process.env.PATH;
+      try {
+        process.env.PATH = `${hang}:${PATH}`;
+        await expect(tool!.probe(f, "mp4")).rejects.toMatchObject({ statusCode: 503 });
+      } finally {
+        process.env.PATH = PATH;
+      }
+      expect(await tool!.probe(f, "mp4")).toMatchObject({ durationS: expect.closeTo(30, 0) as number });
+    });
+
     it("gives up on a file it cannot convert after three tries, and still serves it", async () => {
       const s = await start([recording()]);
       const up = (await upload(env.h, s.t, s.cl.id, make("ok2.mp4", ["-pix_fmt", "yuv420p", "-metadata", "title=2"]), { proof: "p1", mime: "video/mp4" })).body;
@@ -242,6 +300,15 @@ describe.skipIf(!tool)("with ffmpeg", () => {
       const kept = (await upload(env.h, s.t, s.cl.id, picture("keep.png", [], "color=pink:size=300x300"), { proof: "p1", mime: "image/png" })).body;
       await handIn(s, "screenshot", [kept]);
       expect(errorCode(await call(env.h, "DELETE", `/api/evidence/${kept.uploadId}`, { user: s.t }))).toBe("submitted");
+      expect(filesOnDisk(kept.uploadId)).toHaveLength(1);
+      // Handed in and taken back at the same moment: one of them wins, and what was handed in is never gone.
+      const roomy = await liveCampaign(env.h, builder, step([pictures()]));
+      for (let i = 0; i < 4; i++) {
+        const r = await start([], roomy);
+        const f = (await upload(env.h, r.t, r.cl.id, picture(`race${i}.png`, [], `color=0x${(i * 40 + 16).toString(16)}9030:size=300x300`), { proof: "p1", mime: "image/png" })).body;
+        const [sent, taken] = await Promise.all([handIn(r, "screenshot", [f]), call(env.h, "DELETE", `/api/evidence/${f.uploadId}`, { user: r.t })]);
+        expect(sent.status === 201 ? [errorCode(taken), filesOnDisk(f.uploadId).length] : [taken.status, filesOnDisk(f.uploadId).length]).toEqual(sent.status === 201 ? ["submitted", 1] : [204, 0]);
+      }
     });
 
     it("cannot be left to Proba alone to check", async () => {
@@ -329,6 +396,33 @@ describe("large files in parts", () => {
     expect(errorCode(await finish(t, cl.id, u.uploadId))).toBe("hash_mismatch");
     expect(readdirSync(env.uploadDir).filter((f) => f.startsWith(u.uploadId))).toEqual([]);
     expect(errorCode(await finish(t, cl.id, u.uploadId))).toBe("upload_gone");
+  });
+
+  it("keep the file when the server stopped after storing it, whoever asks next", async () => {
+    const { t, cl } = await start();
+    const data = fakeWebm(2000);
+    const u = (await begin(t, cl.id, data)).body;
+    await part(t, cl.id, u.uploadId, 0, data);
+    const session = await env.h.db.selectFrom("upload_session").selectAll().where("id", "=", u.uploadId).executeTakeFirstOrThrow();
+    const first = await finish(t, cl.id, u.uploadId);
+    await env.h.db.insertInto("upload_session").values(session).execute();
+    const again = await finish(t, cl.id, u.uploadId);
+    expect([again.status, again.body]).toEqual([200, first.body]);
+    expect(readFileSync(path.join(env.uploadDir, u.uploadId)).equals(data)).toBe(true);
+    expect(await env.h.db.selectFrom("upload_session").select("id").where("id", "=", u.uploadId).execute()).toEqual([]);
+    // Taken back since: it does not come to life again.
+    await env.h.db.insertInto("upload_session").values(session).execute();
+    expect((await call(env.h, "DELETE", `/api/evidence/${u.uploadId}`, { user: t })).status).toBe(204);
+    expect(errorCode(await finish(t, cl.id, u.uploadId))).toBe("upload_gone");
+  });
+
+  it("are the only way to send more than one part's worth", async () => {
+    const { t, cl } = await start();
+    const before = readdirSync(env.uploadDir).length;
+    const big = await upload(env.h, t, cl.id, fakeWebm(UPLOAD_PART_BYTES + 1), { durationS: 90 });
+    expect([big.status, errorCode(big)]).toEqual([413, "too_large"]);
+    expect(readdirSync(env.uploadDir)).toHaveLength(before);
+    expect((await upload(env.h, t, cl.id, fakeWebm(UPLOAD_PART_BYTES), { durationS: 90 })).status).toBe(201);
   });
 
   it("start over when the server lost what it had", async () => {

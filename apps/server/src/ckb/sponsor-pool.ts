@@ -18,7 +18,6 @@ export const BUILDER_SPONSOR_SHANNONS = 5000n * CKB;
 export const SPONSOR_FEE_SHANNONS = 100_000n; // 0.001 CKB, far above the minimum fee for a 1-in-1-out tx
 export const SPONSOR_CELL_SHANNONS = SPONSOR_SHANNONS + SPONSOR_FEE_SHANNONS;
 
-/** Every pre-split top-up cell is spent or reserved: the operator refills the pool from the treasury. */
 /** Capacities of every pool cell kind: transfers out of the treasury never spend these. */
 export const POOL_CELL_CAPACITIES = new Set([SPONSOR_SHANNONS, BUILDER_SPONSOR_SHANNONS, MAINNET_TESTER_DEPOSIT_SHANNONS].map((a) => a + SPONSOR_FEE_SHANNONS));
 
@@ -27,12 +26,26 @@ export function testerDepositShannons(network: "testnet" | "mainnet"): bigint {
   return network === "mainnet" ? MAINNET_TESTER_DEPOSIT_SHANNONS : SPONSOR_SHANNONS;
 }
 
+/** Every pre-split top-up cell is spent or reserved: the operator refills the pool from the treasury. */
 export class SponsorPoolEmptyError extends Error {
   constructor() {
     super("sponsor pool is empty");
     this.name = "SponsorPoolEmptyError";
   }
 }
+
+/** The node could not be asked, or its answer was lost: the transaction may be on its way. Only the chain knows. */
+export class SendOutcomeUnknown extends Error {
+  constructor(cause: unknown) {
+    super(`no answer to the send: ${(cause as Error)?.message ?? cause}`, { cause });
+    this.name = "SendOutcomeUnknown";
+  }
+}
+/**
+ * A no that holds everywhere. The client asks the next node when one does not answer, and that one can say "already there",
+ * "the cell is spent" or "I do not know the cell" about a transaction the first one took, so those say nothing.
+ */
+export const refusedForGood = (err: unknown): boolean => err instanceof ccc.ErrorClientVerification || err instanceof ccc.ErrorClientMaxFeeRateExceeded;
 
 export class SponsorPool {
   private readonly reserved = new Set<string>();
@@ -65,8 +78,11 @@ export class SponsorPool {
     }
   }
 
-  /** Send this pool's amount to `toAddress` from one reserved pool cell. Returns the tx hash. */
-  async sponsor(toAddress: string): Promise<{ txHash: `0x${string}`; outPoint: string }> {
+  /**
+   * Send this pool's amount to `toAddress` from one reserved pool cell. `beforeSend` gets the hash first, so whoever asked
+   * can always find out later whether the money left.
+   */
+  async sponsor(toAddress: string, beforeSend?: (txHash: `0x${string}`) => Promise<void>): Promise<{ txHash: `0x${string}`; outPoint: string }> {
     const { script: toLock } = await ccc.Address.fromString(toAddress, this.signer.client);
     let chosen: ccc.Cell | null = null;
     for await (const cell of this.poolCells()) {
@@ -88,10 +104,15 @@ export class SponsorPool {
       await tx.addCellDepsOfKnownScripts(this.signer.client, ccc.KnownScript.Secp256k1Blake160);
       await tx.completeInputsByCapacity(this.signer, 0n); // resolves input cell info, adds nothing more
       const signed = await this.signer.signTransaction(tx);
-      const txHash = (await this.signer.client.sendTransaction(signed)) as `0x${string}`;
+      const txHash = signed.hash() as `0x${string}`;
+      await beforeSend?.(txHash);
+      await this.signer.client.sendTransaction(signed).catch((err: unknown) => {
+        throw refusedForGood(err) ? err : new SendOutcomeUnknown(err);
+      });
       return { txHash, outPoint };
     } catch (err) {
-      this.reserved.delete(outPoint);
+      // A cell that may be spent stays reserved.
+      if (!(err instanceof SendOutcomeUnknown)) this.reserved.delete(outPoint);
       throw err;
     }
   }

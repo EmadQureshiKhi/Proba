@@ -91,6 +91,8 @@ export interface SponsorshipTable {
   ip: string | null;
   error: string | null;
   created_at: Generated<Date>;
+  /** 027: paid from the tester's own earnings (mainnet rules). */
+  earned: Generated<boolean>;
 }
 
 export interface ChannelTable {
@@ -127,6 +129,8 @@ export interface CampaignTable {
   updated_at: Generated<Date>;
   /** 010: set when the closer commits to finalize; appeals are refused after it. */
   finalizing_at: NullableTimestamp;
+  /** 027: closed by its schedule or by a pause that lasted too long, not by its builder. */
+  ended_itself_at: NullableTimestamp;
   /** Set when the builder deleted it before publishing; a deleted campaign is gone from every read. */
   deleted_at: NullableTimestamp;
   /** 020: days the campaign runs, for the custom template; null means the template's own. */
@@ -181,6 +185,8 @@ export interface PushSubscriptionTable {
   created_at: Generated<Date>;
   last_ok_at: NullableTimestamp;
   failures: Generated<number>;
+  /** The first failure since the last success. */
+  failing_since: NullableTimestamp;
 }
 
 export interface ReminderTable {
@@ -380,6 +386,8 @@ export interface SubmissionTable {
   proofs: Json<StoredProof[] | null> | null;
   /** 023: seconds after the claim's time ran out that it was handed in. */
   late_by_s: number | null;
+  /** 027: rejected, and its money and place are set aside until then in case the tester appeals. */
+  appeal_until: NullableTimestamp;
 }
 
 export interface StoredProof {

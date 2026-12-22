@@ -101,7 +101,7 @@ export function CustomStepEditor({ custom: c, sampleShop, wordingOnly, codesNeed
           </select>
         </Field>
       </div>
-      <Switch checked={c.daily} disabled={wordingOnly} onChange={(daily) => onChange({ daily })} title="Once a day" hint="Testers do this step on different days. Times per tester then counts days." />
+      <Switch checked={c.daily} disabled={wordingOnly} onChange={(daily) => onChange({ daily })} title="Once a day" hint="Testers do this step on different days, on the real clock. Times per tester then counts days." />
     </>
   );
 }

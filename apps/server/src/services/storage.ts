@@ -20,9 +20,11 @@ async function disk(ctx: Ctx): Promise<{ freeBytes: number; totalBytes: number }
   return { freeBytes: s.bavail * s.bsize, totalBytes: s.blocks * s.bsize };
 }
 
+export const hasDiskRoom = async (ctx: Ctx, bytes: number): Promise<boolean> => (await disk(ctx)).freeBytes - bytes >= reserveBytes(ctx);
+
 /** Refuse a file that would eat into the reserve. */
 export async function assertDiskRoom(ctx: Ctx, bytes: number): Promise<void> {
-  if ((await disk(ctx)).freeBytes - bytes < reserveBytes(ctx)) {
+  if (!(await hasDiskRoom(ctx, bytes))) {
     throw new ApiError(507, "storage_full", "Proba cannot take new files right now. We have been told and are making room. Try again in an hour.");
   }
 }

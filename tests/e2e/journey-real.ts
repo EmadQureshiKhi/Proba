@@ -387,6 +387,8 @@ async function builderSetup(appPubkey: string, spec: CampaignSpec = {}) {
   for (const [i, v] of (spec.times ?? []).entries()) await page.getByLabel("Times per tester").nth(i).fill(v);
   const demo = page.getByRole("switch", { name: /Demo clock/ });
   if (!(await demo.isChecked())) await demo.check();
+  // On a hosted site the public list is for real campaigns.
+  if (!/\/\/(localhost|127\.)/.test(BASE)) await page.getByRole("radio", { name: /Link only/ }).check();
   await snap(page, "b-editor");
   await page.getByRole("button", { name: "Save and fund" }).click();
   await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
@@ -1548,7 +1550,7 @@ async function running() {
       daily: false,
     },
   });
-  const c = await labCampaign({ template: "custom", title: "Journey: a campaign on the real clock", durationDays: 3, demoClock: false, testers: 2, steps: [step("Say what you saw"), step("Say it again later"), step("Never started")] });
+  const c = await labCampaign({ template: "custom", title: "Journey: a campaign on the real clock", durationDays: 3, demoClock: false, testers: 2, steps: [step("Say what you saw"), step("Say it again later"), step("Say it a third time")] });
   const { ctx: bctx, page: bp } = await labPage(c.builder, "running-builder", { push: true });
   await bp.goto(`${BASE}/build/${c.id}`);
   await expect(bp.getByText(/^Ends /)).toBeVisible();
@@ -1673,12 +1675,46 @@ async function running() {
   await snap(page, "ru-t-paid");
   console.log("  both paid: one after a pause, one handed in late");
 
-  // The last day comes. Nobody closes it, and what is left goes back.
+  // The last step is rejected just before the last day comes. Nobody closes the campaign, and it waits for an appeal.
+  await open("Say it a third time");
+  await start.click();
+  await answer.fill("Three candles, once more.");
+  await submit.click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await bp.goto(`${BASE}/build/${c.id}/review`);
+  await bp.locator("button.review-item").filter({ hasText: "Say it a third time" }).click();
+  await bp.getByLabel("Reject with a reason").selectOption("step_not_completed");
+  await bp.getByLabel("Note to the tester").fill("This is the same answer as before.");
+  await bp.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(bp.getByText(/Rejected/).first()).toBeVisible({ timeout: 30_000 });
   await bp.goto("about:blank");
   moveTime(`UPDATE campaign SET closes_at = now() WHERE id = '${c.id}'`);
   await guest.page.goto(`${BASE}/c/${c.slug}`);
   await expect(guest.page.getByText("This campaign has closed").first()).toBeVisible({ timeout: 60_000 });
-  const state = () => c.builder.call<{ status: string; budget: { returnedShannons: string }; tranches: Array<{ status: string }> }>("GET", `/api/campaigns/${c.id}`);
+  const state = () => c.builder.call<{ status: string; appealsUntil: string | null; budget: { returnedShannons: string }; tranches: Array<{ status: string }> }>("GET", `/api/campaigns/${c.id}`);
+  await expect.poll(async () => (await state()).status, { timeout: 60_000 }).toBe("closing");
+  await bp.waitForTimeout(25_000);
+  expect(await state()).toMatchObject({ status: "closing" });
+  expect((await state()).appealsUntil).not.toBeNull();
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await expect(bp.getByText("Closed, waiting for a possible appeal")).toBeVisible({ timeout: 30_000 });
+  await snap(bp, "ru-b-waits-appeal");
+  await bp.goto("about:blank");
+  await nav(page, "Submissions");
+  const rejected = page.locator("article").filter({ hasText: "Say it a third time" });
+  await expect(rejected.getByText(/kept for you until/)).toBeVisible({ timeout: 30_000 });
+  await expect(rejected.getByText('"This is the same answer as before."')).toBeVisible();
+  await snap(page, "ru-t-can-appeal");
+  await rejected.getByRole("button", { name: "Appeal this decision" }).click();
+  await rejected.locator("textarea").fill("The answer names what is on the first screen, as the step asks.");
+  await rejected.getByRole("button", { name: "Send appeal" }).click();
+  await expect(rejected.getByText("Appeal open.")).toBeVisible({ timeout: 15_000 });
+  const operator = await LabUser.login("operator", "Journey Operator");
+  const mine = (await operator.call<{ appeals: Array<{ id: string; campaignId: string }> }>("GET", "/api/ops/appeals")).appeals.find((a) => a.campaignId === c.id)!;
+  await operator.call("POST", `/api/ops/appeals/${mine.id}/decide`, { decision: "overturn", note: "The answer does what the step asks." });
+  await nav(page, "My payouts");
+  await expect(page.locator("article.receipt-card").filter({ hasText: "Say it a third time" })).toBeVisible({ timeout: 60_000 });
+  console.log("  rejected on the last day, appealed after the end, won and paid");
   await expect.poll(async () => (await state()).status, { timeout: 180_000 }).toBe("closed");
   await expect.poll(async () => (await state()).tranches.every((t) => ["settled", "cancelled"].includes(t.status)), { timeout: 180_000 }).toBe(true);
   await arrives("ended");

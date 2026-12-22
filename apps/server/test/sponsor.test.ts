@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
 import { createHarness, type Harness } from "./harness.js";
-import { SponsorPoolEmptyError, type SponsorPool } from "../src/ckb/sponsor-pool.js";
+import { ccc } from "@ckb-ccc/core";
+import { SendOutcomeUnknown, SponsorPoolEmptyError, refusedForGood, type SponsorPool } from "../src/ckb/sponsor-pool.js";
+import { settleSponsorships } from "../src/services/nodes.js";
 import { HubFunds } from "../src/services/hub-funds.js";
 
 const ADDR = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqtvant0fv0wm288n5hepa40d46ynmv6xtsynusny";
@@ -154,9 +156,71 @@ describe("testnet sponsorship under concurrency", () => {
       expect(await h.db.selectFrom("sponsorship").select("status").where("account_id", "=", a.accountId).execute()).toEqual([{ status: "failed" }]);
       h.ctx.sponsor = pool as unknown as SponsorPool;
       expect((await sponsor(a.cookie, "198.51.100.88")).statusCode).toBe(200);
+      // Somebody refilled the pool, so there is nothing left to tell.
+      expect(await h.db.selectFrom("ops_alert").select("id").where("kind", "=", "sponsor").where("resolved_at", "is", null).execute()).toEqual([]);
     } finally {
       h.ctx.sponsor = pool as unknown as SponsorPool;
     }
+  });
+
+  it("never sends twice when the answer to a send is lost: the chain says what happened", async () => {
+    const hash = () => `0x${randomBytes(32).toString("hex")}` as `0x${string}`;
+    let next = hash();
+    let tries = 0;
+    h.ctx.sponsor = {
+      amount: pool.amount,
+      available: async () => 5,
+      sponsor: async (_to: string, beforeSend?: (h: `0x${string}`) => Promise<void>) => {
+        tries++;
+        await beforeSend?.(next);
+        throw new SendOutcomeUnknown(new Error("socket hang up"));
+      },
+    } as unknown as SponsorPool;
+    const chain = new Map<string, { status: string; reason?: string }>();
+    const node = { getTransaction: async (x: string) => chain.get(x) };
+    const later = (s: number) => new Date(Date.now() + s * 1000);
+    const row = (id: string) => h.db.selectFrom("sponsorship").selectAll().where("account_id", "=", id).orderBy("created_at", "desc").executeTakeFirstOrThrow();
+    try {
+      const user = await testerWithNode();
+      expect((await sponsor(user.cookie, "198.51.100.60")).json()).toMatchObject({ status: "pending", txHash: next });
+      // Asked again and again: still one send.
+      for (let i = 0; i < 3; i++) expect((await sponsor(user.cookie, "198.51.100.60")).json().status).toBe("pending");
+      expect(tries).toBe(1);
+      await settleSponsorships(h.db, node, {}, later(60));
+      expect((await row(user.accountId)).status).toBe("pending");
+      chain.set(next, { status: "sent" });
+      await settleSponsorships(h.db, node, {}, later(61));
+      await settleSponsorships(h.db, node, {}, later(62));
+      expect(await row(user.accountId)).toMatchObject({ status: "sent", tx_hash: next });
+      const id = (await row(user.accountId)).id;
+      expect(await h.db.selectFrom("ledger_event").select("type").where("ref_id", "=", id).execute()).toEqual([{ type: "sponsorship.sent" }]);
+
+      // One no node has ever heard of was not sent, and one the chain refused neither: both may ask again.
+      const lost = await testerWithNode();
+      next = hash();
+      await sponsor(lost.cookie, "198.51.100.61");
+      await settleSponsorships(h.db, node, {}, later(9 * 60));
+      expect((await row(lost.accountId)).status).toBe("pending");
+      await settleSponsorships(h.db, node, {}, later(11 * 60));
+      expect((await row(lost.accountId)).status).toBe("failed");
+      next = hash();
+      chain.set(next, { status: "rejected", reason: "the cell was spent" });
+      await sponsor(lost.cookie, "198.51.100.61");
+      // One node's no can come from a second question about a transaction another node took.
+      await settleSponsorships(h.db, node, {}, later(60));
+      expect((await row(lost.accountId)).status).toBe("pending");
+      await settleSponsorships(h.db, node, {}, later(11 * 60));
+      expect(await row(lost.accountId)).toMatchObject({ status: "failed", error: "the cell was spent" });
+    } finally {
+      h.ctx.sponsor = pool as unknown as SponsorPool;
+    }
+  });
+
+  it("takes only a no that holds everywhere for a no", () => {
+    const base = { message: "", code: -301, data: "" };
+    expect(refusedForGood(new ccc.ErrorClientVerification(base, "lock", 0, 1, "type", "0x"))).toBe(true);
+    // What a second node answers about a transaction the first one took.
+    for (const e of [new ccc.ErrorClientBase({ ...base, data: "Resolve(Dead(OutPoint(0x00)))" }), new ccc.ErrorClientDuplicatedTransaction(base, "0x"), new Error("fetch failed")]) expect(refusedForGood(e)).toBe(false);
   });
 
   it("lets an account whose sponsorship failed ask again", async () => {

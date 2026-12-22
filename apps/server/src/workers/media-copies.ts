@@ -7,7 +7,7 @@ import { rename } from "node:fs/promises";
 import type { Ctx } from "../context.js";
 import { copyPath, removeFile, uploadDir, uploadPath } from "../services/evidence.js";
 import { sniffFile } from "../services/media.js";
-import { assertDiskRoom } from "../services/storage.js";
+import { hasDiskRoom } from "../services/storage.js";
 import type { Job } from "./runner.js";
 
 const MAX_TRIES = 3;
@@ -28,10 +28,11 @@ export async function makeNextCopy(ctx: Ctx): Promise<boolean> {
   const dir = uploadDir(ctx);
   const from = uploadPath(dir, u.object_key);
   const tmp = `${copyPath(dir, u.object_key)}.part`;
+  // A full disk says nothing about the file, so it costs no try.
+  if (!(await hasDiskRoom(ctx, Number(u.bytes)))) return false;
   // Counted before the work, so a file that brings the process down is not tried for ever.
   await ctx.db.updateTable("evidence_upload").set({ copy_tries: u.copy_tries + 1 }).where("id", "=", u.id).execute();
   try {
-    await assertDiskRoom(ctx, Number(u.bytes));
     const { container } = await sniffFile(from);
     const { mime } = await ctx.media.makeCopy(from, container!, u.copy_state as "remux" | "convert", tmp, Number(u.duration_s ?? 0));
     await rename(tmp, copyPath(dir, u.object_key));

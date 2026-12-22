@@ -3,7 +3,7 @@ import { LATE_REVIEW_S, type PayoutDto, type ProofFileDto, type RejectReason, ty
 import type { Db } from "../db/index.js";
 import type { EvidenceUpload, StoredProof } from "../db/types.js";
 import { payoutDto } from "../http/routes/me.js";
-import { disputeRuleOf } from "./review.js";
+import { appealRoute, disputeRuleOf } from "./review.js";
 
 export function evidenceUrl(uploadId: string): string {
   return `/api/evidence/${uploadId}`;
@@ -46,14 +46,18 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
   const stepIds = uniq(subs.map((s) => s.step_def_id));
   const claimIds = uniq(subs.map((s) => s.claim_id));
   const testerIds = uniq(subs.map((s) => s.tester_id));
-  const [steps, claims, testers, uploads, payouts, appeals] = await Promise.all([
+  const [steps, claims, testers, uploads, payouts, appeals, campaigns] = await Promise.all([
     db.selectFrom("step_def").selectAll().where("id", "in", stepIds).execute(),
     db.selectFrom("claim").selectAll().where("id", "in", claimIds).execute(),
     db.selectFrom("account").select(["id", "display_name"]).where("id", "in", testerIds).execute(),
     db.selectFrom("evidence_upload").selectAll().where("submission_id", "in", ids).execute(),
     db.selectFrom("payout").selectAll().where("submission_id", "in", ids).where("kind", "=", "base").execute(),
     db.selectFrom("appeal").selectAll().where("submission_id", "in", ids).execute(),
+    db.selectFrom("campaign").select(["id", "title", "status", "finalizing_at"]).where("id", "in", uniq(subs.map((s) => s.campaign_id))).execute(),
   ]);
+  const titles = new Map(campaigns.map((c) => [c.id, c.title]));
+  const open = new Set(campaigns.filter((c) => c.status !== "closed" && !c.finalizing_at).map((c) => c.id));
+  const deleted = new Set(uploads.filter((u) => u.deleted_at).map((u) => u.submission_id));
   const stepMap = byId(steps);
   const claimMap = byId(claims);
   const testerMap = byId(testers);
@@ -66,9 +70,12 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
     const upload = s.evidence_upload_id ? uploadMap.get(s.evidence_upload_id) : undefined;
     const payout = payoutMap.get(s.id);
     const appeal = appealMap.get(s.id);
+    const disputeRule = disputeRuleOf(step.dispute_rule, s.late_by_s);
+    const route = appealRoute(disputeRule);
     return {
       id: s.id,
       campaignId: s.campaign_id,
+      campaignTitle: titles.get(s.campaign_id),
       stepId: s.step_def_id,
       stepKind: step.kind,
       stepTitle: step.title,
@@ -92,9 +99,11 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       payout: payout ? (payoutDto(payout) as PayoutDto) : null,
       appeal: appeal ? { status: appeal.status, dueAt: appeal.due_at.toISOString(), route: appeal.route, note: appeal.note, decisionNote: appeal.decision_note } : null,
       decisionNote: s.decision_note,
+      appealUntil: s.appeal_until?.toISOString() ?? null,
+      canAppeal: s.status === "rejected" && s.decided_by !== "automatic" && route !== null && !appeal && open.has(s.campaign_id) && !(route === "operator" && deleted.has(s.id)),
       proofs: s.proofs ? s.proofs.map((p) => proofDto(p, uploadMap)) : null,
       doneRule: step.done_rule,
-      rules: { reviewer: s.late_by_s !== null ? "builder" : step.reviewer, disputeRule: disputeRuleOf(step.dispute_rule, s.late_by_s), timeoutS: step.timeout_s ?? (s.late_by_s !== null ? LATE_REVIEW_S : null) },
+      rules: { reviewer: s.late_by_s !== null ? "builder" : step.reviewer, disputeRule, timeoutS: step.timeout_s ?? (s.late_by_s !== null ? LATE_REVIEW_S : null) },
       reproducesSubmissionId: step.kind === "reproduction" ? claim.occurrence_key : null,
     };
   });

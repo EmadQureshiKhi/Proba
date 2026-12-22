@@ -200,6 +200,16 @@ describe("tester deletes their own recording", () => {
     expect(errorCode(res)).toBe("evidence_deleted");
   });
 
+  it("sets nothing aside for an appeal any more once an operator deleted the recording", async () => {
+    const t = await tester();
+    const r = await thinkAloud(t);
+    await reject(r.res.body.id);
+    const until = async () => (await env.h.db.selectFrom("submission").select("appeal_until").where("id", "=", r.res.body.id).executeTakeFirstOrThrow()).appeal_until;
+    expect(await until()).not.toBeNull();
+    expect((await opsDelete(r.upload.uploadId)).body.deleted).toBe(true);
+    expect(await until()).toBeNull();
+  });
+
   it("still lets a deleted bug report's rejection be appealed: a reproduction needs only the report", async () => {
     const bugs = await liveCampaign(env.h, builder, { template: "bug_bash", testers: 10 });
     const t = await makeTester(env.h);
