@@ -14,7 +14,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const next = useRef(1);
   const push = useCallback((text: ReactNode, icon: IconName = "checkCircle") => {
     const id = next.current++;
-    setToasts((t) => [...t.slice(-2), { id, text, icon }]);
+    // The same news twice in a row takes the place of the first.
+    setToasts((t) => [...t.filter((x) => typeof text !== "string" || x.text !== text).slice(-2), { id, text, icon }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
   }, []);
   const value = useMemo(() => push, [push]);

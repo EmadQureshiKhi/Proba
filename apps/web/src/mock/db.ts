@@ -21,9 +21,11 @@ import {
   type StepInput,
   type SubmissionDto,
   type SubmittedProofDto,
+  type TesterFlagsDto,
   type TemplateId,
   type TrancheDto,
 } from "@proba/shared";
+import { idleCount } from "./places";
 import { fakeCkbAddress, fakeInvoice, hex, isoAgo, isoIn, mulberry32, pubkey, reseed, sessionCode, sha256HexOf, uuid } from "./util";
 
 export interface MAccount {
@@ -32,6 +34,8 @@ export interface MAccount {
   displayName: string;
   country: string | null;
   node: MeDto["node"];
+  /** Steps from campaigns the mock does not show. */
+  earlier?: { approved: number; rejected: number; campaigns: number };
 }
 export interface MCampaign {
   id: string;
@@ -55,6 +59,10 @@ export interface MCampaign {
   builderName: string;
   tranches: TrancheDto[];
   enrolled: string[];
+  /** When a tester joined, if not with the campaign's start; and whose place went to somebody else, and when. */
+  since?: Record<string, string>;
+  gone?: Record<string, string>;
+  flags?: Record<string, Partial<TesterFlagsDto>>;
   /** The app's connection, for steps the app confirms. */
   app?: { key: string; madeAt: string; tests: Record<string, string>; calls: AppCallDto[] };
   closesAt?: string | null;
@@ -85,12 +93,14 @@ export interface MDB {
   claims: MClaim[];
   submissions: MSubmission[];
   payouts: MPayout[];
+  /** Testers a builder takes no new steps from. */
+  blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
   alerts: Array<{ id: string; kind: string; message: string; createdAt: string }>;
   appInvoices: Record<string, { preimage: string; paymentHash: string; claimId: string; amountShannons: string }>;
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 9;
+export const DB_VERSION = 10;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -213,6 +223,7 @@ export function countsOf(c: MCampaign, d: MDB = getDb()): BuilderCampaignDto["co
   const subs = d.submissions.filter((s) => s.campaignId === c.id);
   return {
     testers: c.enrolled.length,
+    idle: idleCount(c),
     pendingReview: subs.filter((s) => s.status === "pending_review" || s.status === "appealed").length,
     approved: subs.filter((s) => s.status === "approved").length,
     rejected: subs.filter((s) => s.status === "rejected").length,
@@ -253,7 +264,8 @@ async function seed(): Promise<MDB> {
   for (const [name, country] of TESTERS) {
     const id = uuid(r);
     testerIds.push(id);
-    accounts.push({ id, role: "tester", displayName: name, country, node: { pubkey: pubkey(r), ckbAddress: fakeCkbAddress(r), custodial: false } });
+    const n = testerIds.length;
+    accounts.push({ id, role: "tester", displayName: name, country, node: { pubkey: pubkey(r), ckbAddress: fakeCkbAddress(r), custodial: false }, earlier: { approved: (n * 7) % 19, rejected: n % 4 === 0 ? 2 : n % 3 === 0 ? 1 : 0, campaigns: Math.ceil(((n * 7) % 19) / 4) } });
   }
   const tid = (name: string) => (name === "Wanjiru K." ? IDS.tester : testerIds[TESTERS.findIndex((t) => t[0] === name)]!);
   const acct = (id: string) => accounts.find((a) => a.id === id)!;
@@ -266,6 +278,7 @@ async function seed(): Promise<MDB> {
     claims: [],
     submissions: [],
     payouts: [],
+    blocks: [{ builderId: IDS.builder, testerId: tid("Juan M."), note: "Handed in the same recording as another tester.", at: isoAgo(1.1 * 3600, now) }],
     alerts: [
       { id: uuid(r), kind: "reconcile", message: "Payout 3f2a91c4 has been Inflight on the hub for 6 min. Retries are held until get_payment resolves it.", createdAt: isoAgo(380, now) },
       { id: uuid(r), kind: "liquidity", message: "Hub outbound to the sample merchant is below 2,000 CKB. Payment steps may queue.", createdAt: isoAgo(2400, now) },
@@ -299,6 +312,7 @@ async function seed(): Promise<MDB> {
     builderName: "Harbor Labs",
     tranches: [makeTranche(0, usd(10), "settled", now, r), makeTranche(1, usd(10), "received", now, r), makeTranche(2, usd(10), "received", now, r)],
     enrolled: [IDS.tester, IDS.fresh, ...["Chidi O.", "Linh T.", "Ayu P.", "Kofi A.", "Fatima B.", "Juan M.", "Grace W."].map(tid)],
+    flags: { [tid("Juan M.")]: { sameBrowser: 1 }, [tid("Chidi O.")]: { sameBrowser: 1 }, [tid("Kofi A.")]: { sameNetwork: 1 }, [tid("Fatima B.")]: { sameNetwork: 1 } },
   };
 
   // c2: bug bash waiting for funding (three requested tranches).
@@ -422,6 +436,7 @@ async function seed(): Promise<MDB> {
     builderName: "Quill Studio",
     tranches: [makeTranche(0, usd(12), "received", now, r)],
     enrolled: testerIds.slice(0, 10),
+    since: Object.fromEntries(testerIds.slice(0, 10).map((id, i) => [id, isoAgo(3600 * (i + 1), now)])),
   };
   // c7: a campaign of the builder's own steps, with every kind of proof.
   const own: StepInput[] = [
@@ -511,9 +526,9 @@ async function seed(): Promise<MDB> {
     clockSpeed: 1,
     demo: false,
     steps: own.map((s, i) => makeStepFrom(s, i, RATE, false, r)),
-    createdAt: isoAgo(9 * 3600, now),
-    publishedAt: isoAgo(8 * 3600, now),
-    closesAt: isoIn(4 * 86400 - 8 * 3600, now),
+    createdAt: isoAgo(31 * 3600, now),
+    publishedAt: isoAgo(30 * 3600, now),
+    closesAt: isoIn(4 * 86400 - 30 * 3600, now),
     problems: [
       {
         id: uuid(mulberry32(41)),
@@ -530,17 +545,20 @@ async function seed(): Promise<MDB> {
     builderId: IDS.builder,
     builderName: "Harbor Labs",
     tranches: [makeTranche(0, usd(11), "received", now, r), makeTranche(1, usd(11), "received", now, r), makeTranche(2, usd(11), "received", now, r)],
-    enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J.", "Grace W."].map(tid)],
+    enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J.", "Grace W.", "Siti R."].map(tid)],
+    since: { [IDS.tester]: isoAgo(2 * 3600, now), [tid("Siti R.")]: isoAgo(29 * 3600, now) },
+    gone: { [tid("Rizal H.")]: isoAgo(4 * 3600, now) },
+    flags: { [tid("Mai N.")]: { sameNetwork: 1 }, [tid("Siti R.")]: { sameNetwork: 1 }, [tid("Otieno J.")]: { ownBrowser: true } },
     app: {
       key: `proba_testnet_${hex(32, r)}`,
-      madeAt: isoAgo(8.6 * 3600, now),
-      tests: { level_3: isoAgo(8.5 * 3600, now) },
+      madeAt: isoAgo(30.6 * 3600, now),
+      tests: { level_3: isoAgo(30.5 * 3600, now) },
       calls: [
         { at: isoAgo(700, now), ok: true, result: "confirmed", message: "Counted.", code: "M7QK4D", event: "level_3" },
         { at: isoAgo(2600, now), ok: true, result: "already_confirmed", message: "Already counted, so nothing changed.", code: "H2VXN9", event: "level_3" },
         { at: isoAgo(2604, now), ok: true, result: "confirmed", message: "Counted.", code: "H2VXN9", event: "level_3" },
-        { at: isoAgo(8.5 * 3600, now), ok: true, result: "test_received", message: "The test arrived and its signature is right.", code: "TEST00", event: "level_3" },
-        { at: isoAgo(8.55 * 3600, now), ok: false, result: "signature_wrong", message: "The signature does not match. Sign the time, a dot and the exact body you send, with this campaign's current key.", code: null, event: null },
+        { at: isoAgo(30.5 * 3600, now), ok: true, result: "test_received", message: "The test arrived and its signature is right.", code: "TEST00", event: "level_3" },
+        { at: isoAgo(30.55 * 3600, now), ok: false, result: "signature_wrong", message: "The signature does not match. Sign the time, a dot and the exact body you send, with this campaign's current key.", code: null, event: null },
       ],
     },
   };

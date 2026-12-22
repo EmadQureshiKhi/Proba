@@ -8,6 +8,7 @@ import type {
   AppProblemDto,
   AttestationDto,
   BuilderCampaignDto,
+  CampaignTesterDto,
   DeleteRecordingDto,
   EnrollmentDto,
   TaskFeedDetailDto,
@@ -33,6 +34,7 @@ import type {
   SubmissionDetailDto,
   SubmissionDto,
   SubmitClaimBody,
+  TrackRecordDto,
   TrancheDto,
 } from "@proba/shared";
 import { api, type HubInfo } from "./client";
@@ -76,6 +78,8 @@ export const me = {
   /** Labelled custodial fallback wallet: Proba holds this balance. */
   custodial: () => api<{ custodial: true; balanceShannons: string; entries: Array<Record<string, unknown>> }>("/api/me/custodial"),
   tasks: () => api<TaskFeedDetailDto>("/api/me/tasks"),
+  /** What builders see about this tester's earlier steps. */
+  record: () => api<TrackRecordDto>("/api/me/record"),
 };
 
 /** Browser notifications. */
@@ -122,6 +126,11 @@ export const campaigns = {
   problems: (id: string) => api<{ problems: AppProblemDto[] }>(`/api/campaigns/${enc(id)}/problems`),
   /** Tell everybody who reported one that it works again. */
   resolveProblems: (id: string, note: string) => api<{ resolved: number }>(`/api/campaigns/${enc(id)}/problems/resolve`, { body: { note } }),
+  /** Everybody who joined, with their record and what looks odd; latest activity first. */
+  testers: (id: string) => api<{ testers: CampaignTesterDto[] }>(`/api/campaigns/${enc(id)}/testers`),
+  /** No new steps for this tester in any campaign of this builder; what they handed in is still decided and paid. */
+  blockTester: (id: string, testerId: string, note: string) => api<void>(`/api/campaigns/${enc(id)}/testers/${enc(testerId)}/block`, { body: { note } }),
+  unblockTester: (id: string, testerId: string) => api<void>(`/api/campaigns/${enc(id)}/testers/${enc(testerId)}/block`, { method: "DELETE" }),
   report: (id: string) => api<ReportDto>(`/api/campaigns/${enc(id)}/report`),
   reportUrl: (id: string, format: "csv" | "json") => `/api/campaigns/${enc(id)}/report?format=${format}`,
 };
@@ -158,6 +167,8 @@ export const tester = {
   paymentCheck: (claimId: string, invoice: string, preimage?: string) => api<PaymentCheckDto>(`/api/claims/${enc(claimId)}/payment-check`, { body: { invoice, preimage } }),
   /** Tell the builder that the app does not work; saying it again replaces what was said. */
   reportProblem: (claimId: string, body: ReportProblemBody) => api<void>(`/api/claims/${enc(claimId)}/problem`, { body }),
+  /** Stop a running step: its pay is free for others at once, and its files are deleted. */
+  stop: (claimId: string) => api<ClaimDto>(`/api/claims/${enc(claimId)}/stop`, { method: "POST", body: {} }),
   attest: (claimId: string) => api<AttestationDto>(`/api/claims/${enc(claimId)}/attest`, { body: {} }),
 };
 

@@ -1,4 +1,4 @@
-import { CLAIM_WINDOW_S, MAX_WRONG_ANSWERS, STEP_RULES, appFinishes, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskFeedDetailDto } from "@proba/shared";
+import { CLAIM_WINDOW_S, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, STEP_RULES, appFinishes, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskBlockedReason, type TaskFeedDetailDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { me as meApi, tester } from "../../api/endpoints";
@@ -16,7 +16,7 @@ import { ReminderOffer } from "../../ui/Reminders";
 import { useWallet } from "../../wallet/WalletProvider";
 import { WalletSetup } from "../../wallet/WalletSetup";
 import { HashFull } from "../../ui/Copy";
-import { Icon } from "../../ui/Icon";
+import { Icon, type IconName } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { MockTag, payoutWaitText } from "../../ui/Status";
 import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
@@ -29,6 +29,7 @@ import { Capture } from "./Capture";
 import { handsInLate } from "./late";
 import { CodeCard, ProofCards, handIn, missingText } from "./CustomProofs";
 import { PaymentEvidence } from "./PaymentEvidence";
+import { StopStep, startAgain } from "./StopStep";
 import { AttestEvidence, BugForm, ReproForm, emptyBug, validateBug, type BugFields } from "./stepParts";
 
 type Entry = TaskFeedDetailDto["campaigns"][number];
@@ -59,6 +60,27 @@ export function StepRunner() {
       </div>
     );
   }
+  const lost = state.data.lost?.find((l) => l.campaignId === campaignId);
+  if (!entry && lost) {
+    return (
+      <div className="page page-narrow tp-page">
+        <PageHead title="Step" />
+        <div className="card">
+          <EmptyState
+            icon="users"
+            title="Your place went to somebody else"
+            action={
+              <Link to={`/c/${lost.slug}`} className="btn btn-primary">
+                {lost.slotsLeft > 0 ? "Join again" : "Look at the campaign"}
+              </Link>
+            }
+          >
+            Nothing was handed in for a day in {lost.title}, so the next tester took your place. {lost.slotsLeft > 0 ? "There is a place free now." : "When one is free again, you can take it."}
+          </EmptyState>
+        </div>
+      </div>
+    );
+  }
   if (!entry || !step) {
     return (
       <div className="page page-narrow tp-page">
@@ -80,6 +102,31 @@ export function StepRunner() {
     );
   }
   return <Runner key={step.step.id} c={entry.campaign} s={step} all={entry.steps} reload={res.reload} />;
+}
+
+/** Why a step cannot be started right now, for every reason that is not about money, tries or the device. */
+function stateNote(reason: TaskBlockedReason, c: PublicCampaignDto, s: StepEntry): { tone: "success" | "info"; icon: IconName; title: string; text: string } | null {
+  const custom = s.step.kind === "custom";
+  switch (reason) {
+    case "done":
+      return { tone: "success", icon: "checkCircle", title: "You have done this step", text: "See how it went on your submissions page." };
+    case "wait_next_day":
+      return { tone: "info", icon: "clock", title: "Come back tomorrow", text: `${custom ? "Today's part" : "Today's open"} is done. Your next day starts within 24 hours of this one.` };
+    case "ended":
+      return { tone: "info", icon: "clock", title: "Your days for this step are over", text: `${custom ? "Each day you handed in is" : "Each day you opened the app was paid. See them"} on your submissions page.` };
+    case "paused":
+      return { tone: "info", icon: "pause", title: `${c.builderName} paused this campaign`, text: `${c.pause?.note ? `"${c.pause.note}" ` : ""}You can start this step when it goes on.` };
+    case "not_live":
+      return { tone: "info", icon: "clock", title: "This campaign has ended", text: "No new steps start. What you handed in is still decided and paid." };
+    case "blocked":
+      return { tone: "info", icon: "users", title: `${c.builderName} takes no new steps from you`, text: "What you handed in is still decided and paid. Other campaigns are open to you." };
+    case "too_many_open":
+      return { tone: "info", icon: "list", title: `You have ${MAX_OPEN_STEPS} steps running`, text: "Hand one in or stop one, then start this one. Your tasks page shows which are running." };
+    case "try_later":
+      return { tone: "info", icon: "clock", title: s.availableAt ? `You can start this again from ${fmtWhen(s.availableAt)}` : "You can start this again tomorrow", text: `You started it ${MAX_STARTS} times without handing it in, so others get it first.` };
+    default:
+      return null;
+  }
 }
 
 const TIME_UP = "Your time for this step ran out, and its pay went back to the campaign. Start it again to get a new reservation.";
@@ -195,6 +242,15 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
     void reload();
   }
 
+  async function stopped() {
+    if (claim) clearClaimDraft(claim.id);
+    latestValues.current = {};
+    setValues({});
+    setClaim(null);
+    setClaimError(null);
+    await reload();
+  }
+
   /** The step was handed in without this page: by the app's message, now or while the tester was away. */
   async function showHandedIn(done: ClaimDto) {
     const { submissions } = await meApi.submissions();
@@ -246,7 +302,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
       const code = errorCode(err);
       if (code === "campaign_full" || code === "budget" || code === "budget_exhausted") setFull(true);
       else if (code === "no_tries") setNoTries(true);
-      else if (code === "paused" || code === "not_live") void reload();
+      else if (code === "paused" || code === "not_live" || code === "blocked" || code === "too_many_open" || code === "try_later" || code === "place_lost") void reload();
       else if (code === "no_target") setClaimError("No bug is waiting for a reproduction right now. Check back later.");
       else setClaimError(errorMessage(err));
     } finally {
@@ -343,6 +399,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
   const until = claim?.frozenLeftS != null ? `Your time stands still: ${fmtDuration(claim.frozenLeftS)} left` : late ? (s.late ? `Accepted until ${fmtWhen(s.late.until)}` : "This step takes no late work any more") : claim ? `Reserved for you until ${fmtWhen(claim.expiresAt)}` : "";
   const occurrence = s.nextOccurrenceKey && s.nextOccurrenceKey !== "once" ? occurrenceLabel(s.nextOccurrenceKey) : null;
   const facts = stepFacts(step, c.clockSpeed);
+  const blockedNote = s.blocked ? stateNote(s.blocked, c, s) : null;
 
   return (
     <div className="page tp-page runner">
@@ -396,7 +453,12 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
                 <summary>How this step is checked</summary>
                 <p className="small ink-2">{stepSummary(step)}</p>
               </details>
-              {claim ? <ReportProblem claimId={claim.id} problem={s.problem} builderName={c.builderName} onReported={reload} /> : null}
+              {claim ? (
+                <div className="step-lines">
+                  <ReportProblem claimId={claim.id} problem={s.problem} builderName={c.builderName} onReported={reload} />
+                  {late ? null : <StopStep claimId={claim.id} again={startAgain(c, step, s.startsLeft)} started={Object.keys(values).length > 0} onStopped={stopped} />}
+                </div>
+              ) : null}
             </div>
           </section>
 
@@ -426,21 +488,9 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
             <Banner tone="warn" icon="alert" title="No tries left for this step">
               The answer did not match {MAX_WRONG_ANSWERS} times, so this step is closed for you. Your other steps are not affected.
             </Banner>
-          ) : !claim && (s.blocked === "done" || s.blocked === "wait_next_day" || s.blocked === "ended" || s.blocked === "not_live" || s.blocked === "paused") ? (
-            <Banner
-              tone={s.blocked === "done" ? "success" : "info"}
-              icon={s.blocked === "done" ? "checkCircle" : s.blocked === "paused" ? "pause" : "clock"}
-              title={s.blocked === "done" ? "You have done this step" : s.blocked === "wait_next_day" ? "Come back tomorrow" : s.blocked === "ended" ? "Your days for this step are over" : s.blocked === "paused" ? `${c.builderName} paused this campaign` : "This campaign has ended"}
-            >
-              {s.blocked === "done"
-                ? "See how it went on your submissions page."
-                : s.blocked === "wait_next_day"
-                  ? `${custom ? "Today's part" : "Today's open"} is done. Your next day starts within 24 hours of this one.`
-                  : s.blocked === "ended"
-                    ? `${custom ? "Each day you handed in is" : "Each day you opened the app was paid. See them"} on your submissions page.`
-                    : s.blocked === "paused"
-                      ? `${c.pause?.note ? `"${c.pause.note}" ` : ""}You can start this step when it goes on.`
-                      : "No new steps start. What you handed in is still decided and paid."}
+          ) : !claim && blockedNote ? (
+            <Banner tone={blockedNote.tone} icon={blockedNote.icon} title={blockedNote.title}>
+              {blockedNote.text}
             </Banner>
           ) : full && !claim ? (
             <Banner tone="warn" icon="users" title="Campaign full">

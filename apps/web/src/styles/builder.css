@@ -314,6 +314,35 @@ a.campaign-ref:hover {
 .tester-table + .panel-foot {
   border-top: 1px solid var(--line);
 }
+.tester-flags {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tester-flags li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--locked);
+}
+.tester-flags .icon {
+  flex: none;
+  margin-top: 3px;
+}
+.tester-blocked {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.tester-table .is-released td {
+  color: var(--ink-3);
+}
+.tester-table .tester-actions {
+  width: 1%;
+  text-align: right;
+}
+.quiet-link {
+  color: var(--ink-2);
+}
 @container builder (max-width: 820px) {
   .payout-table thead {
     position: absolute;
@@ -385,7 +414,7 @@ a.campaign-ref:hover {
     grid-column: 1 / -1;
   }
 }
-@container builder (max-width: 640px) {
+@container builder (max-width: 820px) {
   .tester-table thead {
     position: absolute;
     width: 1px;
@@ -431,6 +460,28 @@ a.campaign-ref:hover {
   }
   .tester-table td:first-child::before {
     display: none;
+  }
+  .tester-table tr {
+    position: relative;
+  }
+  .tester-table td:first-child {
+    padding-right: 48px;
+  }
+  .tester-table td[data-label="All campaigns"] {
+    grid-column: 1 / -1;
+  }
+  .tester-table td.tester-actions {
+    position: absolute;
+    top: 10px;
+    right: calc(var(--panel-x) - 8px);
+    width: auto;
+  }
+  .tester-table td.tester-actions::before {
+    display: none;
+  }
+  /* An open menu sits above the next tester's rows. */
+  .tester-table tr:has(.actions-menu-pop) {
+    z-index: 2;
   }
   .tester-table .right {
     text-align: left;

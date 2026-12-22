@@ -9,6 +9,7 @@ import { CustomStep, MAX_RECORDING_BYTES, SubmittedProof, type ProofConfig, type
 import type { ConfirmationDto } from "./app-confirm.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
+import type { PlaceDto } from "./limits.js";
 
 // ---------- Auth (passkeys) ----------
 export const RegisterOptionsBody = z.object({
@@ -199,7 +200,8 @@ export interface CampaignDto {
 export interface BuilderCampaignDto extends CampaignDto {
   tranches: TrancheDto[];
   budget: BudgetDto;
-  counts: { testers: number; pendingReview: number; approved: number; rejected: number; paid: number };
+  /** idle: testers who handed in nothing for a day; their places are free for others. */
+  counts: { testers: number; idle?: number; pendingReview: number; approved: number; rejected: number; paid: number };
   /** Events the app has sent no test for yet; a campaign with one cannot be published. */
   untestedEvents?: string[];
   /** Testers saying the app does not work, not answered yet. */
@@ -284,9 +286,12 @@ export const AppealBody = z.object({ note: z.string().trim().min(3).max(1000) })
 /** GET /api/c/:slug - public campaign card. */
 export interface PublicCampaignDto extends CampaignDto {
   builderName: string;
+  /** Places somebody can take now, the ones nobody used for a day included. */
   slotsLeft: number;
   fundedUsd: number;
   enrolled: boolean;
+  /** The viewer's place, once they have joined or were blocked. */
+  place?: PlaceDto | null;
 }
 
 export const CreateClaimBody = z.object({
@@ -379,7 +384,7 @@ export interface TaskFeedDto {
       remaining: number;
       activeClaim: ClaimDto | null;
       /** Why the step cannot be started now, if it cannot. */
-      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries" | "paused";
+      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries" | "paused" | "blocked" | "too_many_open" | "try_later";
       nextOccurrenceKey: string | null;
     }>;
   }>;
@@ -419,6 +424,8 @@ export interface ReportDto {
     costPerVerifiedStepUsd: number | null;
     testersByCountry: Record<string, number>;
     trancheSummary: { locked: string; settled: string; returned: string };
+    /** Testers who handed in steps from a browser the builder signed in from too. */
+    ownBrowserTesters?: number;
   };
   rows: ReportRowDto[];
   ledgerHead: { seq: number; hash: string } | null;

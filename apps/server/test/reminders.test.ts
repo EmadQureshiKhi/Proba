@@ -271,6 +271,39 @@ describe("reminders for testers", () => {
   });
 });
 
+describe("reminders about a place", () => {
+  it("come four hours before it can go to somebody else, and when it did", async () => {
+    const c = await liveCampaign(env.h, builder, { testers: 1 });
+    const t = await joined(c);
+    const at = await on(t);
+    expect(await run(soon(19 * HOUR), at)).toEqual([]);
+    expect(await run(soon(21 * HOUR), at)).toEqual([expect.objectContaining({ title: "Your place is kept for 3 hours", url: "/tasks" })]);
+    expect(await run(soon(22 * HOUR), at)).toEqual([]);
+    await db().updateTable("enrollment").set({ active_since: soon(-25 * HOUR) }).where("campaign_id", "=", c.id).execute();
+    // Free for others, but nobody took it.
+    expect(await run(soon(MIN), at)).toEqual([]);
+    await joined(c);
+    expect(await run(soon(MIN), at)).toEqual([expect.objectContaining({ title: "Your place went to somebody else", url: `/c/${c.slug}` })]);
+    expect(await run(soon(HOUR), at)).toEqual([]);
+  });
+
+  it("do not come while a step runs, after work was handed in, or to somebody the builder blocked", async () => {
+    const c = await liveCampaign(env.h, builder, { testers: 5 });
+    const people = [await joined(c), await joined(c), await joined(c)] as const;
+    const fr = stepOf(c, "first_run");
+    const k = await claim(env.h, people[0], fr.id);
+    await db().updateTable("claim").set({ expires_at: soon(30 * HOUR) }).where("id", "=", k.id).execute();
+    await recordAndSubmit(env.h, people[1], c, fr);
+    await call(env.h, "POST", `/api/campaigns/${c.id}/testers/${people[2].accountId}/block`, { user: builder, body: {} });
+    for (const t of people) await on(t);
+    const titles = (await run(soon(21 * HOUR))).map((m) => m.title);
+    expect(titles.filter((x) => x.startsWith("Your place"))).toEqual([]);
+    // Their place went on: they cannot come back, so nobody tells them to.
+    await db().updateTable("enrollment").set({ status: "released", released_at: new Date() }).where("campaign_id", "=", c.id).where("tester_id", "=", people[2].accountId).execute();
+    expect((await run(soon(MIN))).map((m) => m.title).filter((x) => x.startsWith("Your place"))).toEqual([]);
+  });
+});
+
 describe("reminders for the operator", () => {
   it("say that something needs a look", async () => {
     const op = await env.h.login("operator");

@@ -38,8 +38,10 @@ import { budgetDto, campaignDto, trancheDto } from "./dto.js";
 import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
 import { endPauseInTx } from "./pause.js";
+import { freePlaces, isIdle, placesOf } from "./places.js";
 import { currentCkbUsdRate } from "./rates.js";
 import { isSampleMerchant } from "./sample-merchant.js";
+import { isBlocked } from "./testers.js";
 
 /** daily_open occurrences are keyed d1..d14. */
 export const MAX_DAILY_DAYS = 14;
@@ -500,27 +502,17 @@ export async function campaignSteps(db: Db | Tx, campaignId: string): Promise<St
   return db.selectFrom("step_def").selectAll().where("campaign_id", "=", campaignId).orderBy("position").execute();
 }
 
-async function activeEnrollmentCount(db: Db, campaignId: string): Promise<number> {
-  const r = await db
-    .selectFrom("enrollment")
-    .select((eb) => eb.fn.countAll<string>().as("n"))
-    .where("campaign_id", "=", campaignId)
-    .where("status", "=", "active")
-    .executeTakeFirstOrThrow();
-  return Number(r.n);
-}
-
 /** Events the app has not been heard for, so testers could not finish their steps. */
 function untestedEvents(c: Campaign, steps: StepDef[]): string[] {
   return campaignEvents([...steps].sort((a, b) => a.position - b.position)).flatMap((e) => (c.app_tests[e.event] ? [] : [e.event]));
 }
 
-export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCampaignDto> {
-  const [steps, tranches, budget, testers, byStatus, paid, problems] = await Promise.all([
+export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()): Promise<BuilderCampaignDto> {
+  const [steps, tranches, budget, places, byStatus, paid, problems] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("tranche").selectAll().where("campaign_id", "=", c.id).orderBy("idx").execute(),
     campaignBudget(db, c.id),
-    activeEnrollmentCount(db, c.id),
+    placesOf(db, [c.id], now),
     db
       .selectFrom("submission")
       .select(["status", (eb) => eb.fn.countAll<string>().as("n")])
@@ -549,7 +541,8 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
     untestedEvents: untestedEvents(c, steps),
     openProblems: Number(problems.n),
     counts: {
-      testers,
+      testers: places.length,
+      idle: places.filter((p) => isIdle(p, now)).length,
       pendingReview: count("pending_review") + count("appealed"),
       approved: count("approved"),
       rejected: count("rejected"),
@@ -558,21 +551,23 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
   };
 }
 
-export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null): Promise<PublicCampaignDto> {
-  const [steps, builder, enrolled, budget, mine] = await Promise.all([
+export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null, now = new Date()): Promise<PublicCampaignDto> {
+  const [steps, builder, places, budget, mine, blocked] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),
-    activeEnrollmentCount(db, c.id),
+    placesOf(db, [c.id], now),
     campaignBudget(db, c.id),
-    viewerId
-      ? db.selectFrom("enrollment").select("id").where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).where("status", "=", "active").executeTakeFirst()
-      : Promise.resolve(undefined),
+    viewerId ? db.selectFrom("enrollment").select("status").where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).executeTakeFirst() : undefined,
+    viewerId ? isBlocked(db, c.builder_id, viewerId) : false,
   ]);
+  const own = places.find((p) => p.testerId === viewerId);
+  const keptUntil = own && !own.busy && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
   return {
     ...campaignDto(c, steps),
     builderName: builder.display_name,
-    slotsLeft: Math.max(0, c.tester_cap - enrolled),
+    slotsLeft: freePlaces(c, places, now),
     fundedUsd: Math.round(shannonsToUsd(budget.funded, Number(c.ckb_usd_rate)) * 100) / 100,
-    enrolled: Boolean(mine),
+    enrolled: Boolean(own),
+    place: blocked || mine?.status === "removed" ? { state: "blocked", keptUntil: null } : mine ? { state: own ? "held" : "released", keptUntil } : null,
   };
 }

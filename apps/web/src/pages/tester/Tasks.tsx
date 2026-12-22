@@ -1,4 +1,4 @@
-import type { TaskFeedDetailDto } from "@proba/shared";
+import { MAX_OPEN_STEPS, type TaskFeedDetailDto } from "@proba/shared";
 import { Link } from "react-router";
 import { me as meApi } from "../../api/endpoints";
 import { useStreamEvents } from "../../api/stream";
@@ -11,9 +11,10 @@ import { Icon } from "../../ui/Icon";
 import { stepLabel } from "../../lib/step-facts";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
-import { EmptyState, ErrorState, Skeleton } from "../../ui/States";
+import { Banner, EmptyState, ErrorState, Skeleton } from "../../ui/States";
 import { CampaignTags } from "../builder/parts";
 import { PausedNote } from "./AppProblem";
+import { PlaceNote } from "./PlaceNote";
 import { handsInLate } from "./late";
 
 type Entry = TaskFeedDetailDto["campaigns"][number];
@@ -29,6 +30,9 @@ const BLOCKED: Record<NonNullable<StepEntry["blocked"]>, string> = {
   wait_next_day: "Back tomorrow",
   ended: "Days over",
   no_target: "No bug to reproduce yet",
+  blocked: "Closed to you",
+  too_many_open: `${MAX_OPEN_STEPS} steps running`,
+  try_later: "Wait a day",
 };
 
 export function Tasks() {
@@ -54,14 +58,24 @@ export function Tasks() {
           <div className="card">
             <ErrorState error={state.error} onRetry={() => void res.reload()} />
           </div>
-        ) : state.data.campaigns.length === 0 ? (
+        ) : state.data.campaigns.length === 0 && !state.data.lost?.length ? (
           <div className="card">
             <EmptyState icon="list" title="No tasks yet">
               Open a campaign link from a builder to join. Its steps appear here.
             </EmptyState>
           </div>
         ) : (
-          state.data.campaigns.map((e) => <CampaignTasks key={e.campaign.id} e={e} nextId={next?.step.id ?? null} />)
+          <>
+            {state.data.campaigns.map((e) => (
+              <CampaignTasks key={e.campaign.id} e={e} nextId={next?.step.id ?? null} />
+            ))}
+            {state.data.lost?.map((l) => (
+              <Banner key={l.campaignId} tone="info" icon="users" title={`Your place in ${l.title} went to somebody else`}>
+                Nothing was handed in for a day, so the next tester took it.{" "}
+                <Link to={`/c/${l.slug}`}>{l.slotsLeft > 0 ? "A place is free: join again" : "Look at the campaign"}</Link>
+              </Banner>
+            ))}
+          </>
         )}
       </div>
     </div>
@@ -86,6 +100,7 @@ function CampaignTasks({ e, nextId }: { e: Entry; nextId: string | null }) {
         <CampaignTags c={c} />
       </div>
       <PausedNote c={c} />
+      <PlaceNote c={c} />
       <ul className="card tp-list">
         {e.steps.map((s) => (
           <TaskRow key={s.step.id} s={s} campaignId={c.id} rate={c.ckbUsdRate} isNext={s.step.id === nextId} late={handsInLate(c, s)} />
@@ -133,7 +148,7 @@ function TaskRow({ s, campaignId, rate, isNext, late }: { s: StepEntry; campaign
         {blocked ? (
           <span className={`tp-state${blocked === "done" ? " done" : " wait"}`}>
             {blocked === "done" ? <Icon name="checkCircle" size={16} /> : <span className="tp-dot" aria-hidden="true" />}
-            {BLOCKED[blocked]}
+            {blocked === "try_later" && s.availableAt ? `From ${fmtWhen(s.availableAt)}` : BLOCKED[blocked]}
           </span>
         ) : (
           <Link to={href} className={`btn btn-sm${s.activeClaim || late || isNext ? " btn-primary" : ""} task-go`} aria-label={`${label}: ${s.step.title}`}>

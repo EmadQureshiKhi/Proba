@@ -7,6 +7,7 @@ import { WalletSetup } from "../../wallet/WalletSetup";
 import { useWallet } from "../../wallet/WalletProvider";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
+import { PlaceNote } from "./PlaceNote";
 import { ErrorState, PageLoading } from "../../ui/States";
 import { PageHead } from "../../ui/PageHead";
 
@@ -52,6 +53,7 @@ export function Onboarding() {
           <h2 id="next-h" className="section-title">
             Your steps
           </h2>
+          {entry ? <PlaceNote c={entry.campaign} /> : null}
           <ol className="card tp-list">
             {steps.map(({ step }, i) => (
               <li key={step.id} className="tp-row">

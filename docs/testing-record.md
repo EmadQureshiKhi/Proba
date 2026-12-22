@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 491 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 123 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 526 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 127 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,17 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## Places, limits and a block list (22 Dec)
+
+- `journey-real.ts limits` on local testnet, on the real clock with hours moved in the local database: a campaign with 3 places and 4 steps.
+- A tester started three steps; the fourth said that three were running. Starting and stopping one step three times made it wait until the next day, and the fourth opened.
+- A second account joined in the same browser, and the builder's list said so for both of them.
+- With all 3 places taken, one of them unused for a day, the campaign's page offered 1 place and the next tester got it.
+  The first tester had a step open on screen at that moment and read that the place had gone; when another place was free they took it with one click.
+- The builder blocked a tester who had one step in review and one in progress: the tester could start nothing new, handed in the second step, and both were approved and paid.
+  A new account in the same browser was refused. After unblocking, the tester's open page offered steps again.
+- Server tests cover several testers asking for the last unused place at once, a step started at the moment its place is being taken, many steps started at once in different campaigns, a place kept by a running step, a report or a pause, a step stopped at the moment it is handed in, and a blocked tester who comes back as somebody else in the same browser.
 
 ## A campaign on the real clock (22 Dec)
 

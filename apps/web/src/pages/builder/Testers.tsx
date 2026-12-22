@@ -1,44 +1,26 @@
-import type { BuilderCampaignDto, ReportRowDto } from "@proba/shared";
-import { useParams } from "react-router";
+import type { BuilderCampaignDto, CampaignTesterDto } from "@proba/shared";
+import { useState } from "react";
+import { Link, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
 import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { countryFlag, countryName, fmtRelative, plural, toBig } from "../../lib/format";
+import { Menu } from "../../ui/Menu";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { EmptyState, ErrorState, PageLoading, Skeleton } from "../../ui/States";
 import { CampaignMeta, Kpi } from "./parts";
-
-/** One tester's steps in this campaign, from the report rows. */
-type TesterLine = { name: string; country: string | null; submitted: number; approved: number; paid: number; paidShannons: bigint; inReview: number; lastAt: number };
-
-function byTester(rows: ReportRowDto[]): TesterLine[] {
-  const map = new Map<string, TesterLine>();
-  for (const r of rows) {
-    const t = map.get(r.tester) ?? { name: r.tester, country: r.countryDeclared, submitted: 0, approved: 0, paid: 0, paidShannons: 0n, inReview: 0, lastAt: 0 };
-    t.submitted += 1;
-    if (r.status === "approved") t.approved += 1;
-    if (r.status === "pending_review" || r.status === "appealed") t.inReview += 1;
-    if (r.paidAt) {
-      t.paid += 1;
-      t.paidShannons += toBig(r.amountShannons);
-    }
-    t.country ??= r.countryDeclared;
-    t.lastAt = Math.max(t.lastAt, ...[r.submittedAt, r.decidedAt, r.paidAt].filter((x): x is string => Boolean(x)).map((x) => Date.parse(x)));
-    map.set(r.tester, t);
-  }
-  return [...map.values()].sort((a, b) => b.lastAt - a.lastAt);
-}
+import { BlockDialog, BlockedNote, TesterFlags, recordText, useUnblock } from "./testerParts";
 
 export function Testers() {
   const { id = "" } = useParams();
   const camp = useResource(`campaign:${id}`, () => api.get(id));
-  const report = useResource(`report:${id}`, () => api.report(id));
+  const testers = useResource(`testers:${id}`, () => api.testers(id).then((r) => r.testers));
   useStreamEvents(["submission.created", "submission.decided", "payout.paid", "campaign.updated"], (e) => {
     if (e.campaignId !== id) return;
     void camp.reload();
-    void report.reload();
+    void testers.reload();
   });
   useTitle(camp.state.data ? `Testers: ${camp.state.data.title}` : "Testers");
   if (camp.state.status === "loading") {
@@ -55,24 +37,28 @@ export function Testers() {
       </div>
     );
   }
-  return <TestersView c={camp.state.data} rows={report.state.data?.rows ?? null} error={report.state.status === "error" ? report.state.error : null} onRetry={() => void report.reload()} />;
+  return <TestersView c={camp.state.data} testers={testers.state.data ?? null} error={testers.state.status === "error" ? testers.state.error : null} reload={() => void testers.reload()} />;
 }
 
-function TestersView({ c, rows, error, onRetry }: { c: BuilderCampaignDto; rows: ReportRowDto[] | null; error: Error | null; onRetry: () => void }) {
-  const lines = rows ? byTester(rows) : [];
-  const paidTotal = lines.reduce((a, t) => a + t.paidShannons, 0n);
+function TestersView({ c, testers, error, reload }: { c: BuilderCampaignDto; testers: CampaignTesterDto[] | null; error: Error | null; reload: () => void }) {
+  const [blocking, setBlocking] = useState<CampaignTesterDto | null>(null);
+  const unblock = useUnblock(c.id, reload);
+  const lines = testers ?? [];
+  const active = lines.filter((t) => t.submitted > 0);
+  const paidTotal = lines.reduce((a, t) => a + toBig(t.paidShannons), 0n);
+  const idle = lines.filter((t) => t.place === "idle").length;
   return (
     <div className="page builder">
       <PageHead title="Testers">
-        <p>Everyone who has submitted a step, by the name the public report uses, with what they were paid for steps.</p>
+        <p>Everyone who joined, how their steps went here and in other campaigns, and what they were paid.</p>
         <CampaignMeta c={c} />
       </PageHead>
 
       <div className="stack stack-5">
         <section className="kpis kpis-3" aria-label="Totals">
-          <Kpi label="Joined" value={c.counts.testers} sub={`of ${c.testerCap} places`} />
-          <Kpi label="Submitted a step" value={rows ? lines.length : "-"} sub={rows && c.counts.testers > lines.length ? `${c.counts.testers - lines.length} not yet submitted` : undefined} />
-          <Kpi label="Paid for steps" value={<Money shannons={paidTotal} rate={c.ckbUsdRate} />} />
+          <Kpi label="Places taken" value={c.counts.testers} sub={`of ${c.testerCap}${idle ? `, ${idle} unused for a day` : ""}`} />
+          <Kpi label="Handed in a step" value={testers ? active.length : "-"} sub={testers && lines.length > active.length ? `${lines.length - active.length} not yet` : undefined} />
+          <Kpi label="Paid to testers" value={<Money shannons={paidTotal} rate={c.ckbUsdRate} />} />
         </section>
 
         <section className="card" aria-labelledby="testers-h">
@@ -80,11 +66,11 @@ function TestersView({ c, rows, error, onRetry }: { c: BuilderCampaignDto; rows:
             <h2 id="testers-h" className="panel-label">
               Testers
             </h2>
-            {rows ? <span className="xsmall muted">{plural(lines.length, "tester")}, latest activity first</span> : null}
+            {testers ? <span className="xsmall muted">{plural(lines.length, "tester")}, latest activity first</span> : null}
           </div>
-          {error ? (
-            <ErrorState error={error} onRetry={onRetry} title="The testers did not load" />
-          ) : rows === null ? (
+          {error && !testers ? (
+            <ErrorState error={error} onRetry={reload} title="The testers did not load" />
+          ) : testers === null ? (
             <div className="panel-body stack stack-3" role="status" aria-live="polite">
               <span className="visually-hidden">Loading testers</span>
               {[0, 1, 2].map((i) => (
@@ -92,75 +78,101 @@ function TestersView({ c, rows, error, onRetry }: { c: BuilderCampaignDto; rows:
               ))}
             </div>
           ) : lines.length === 0 ? (
-            <EmptyState icon="users" title="No tester has submitted a step yet">
-              {c.counts.testers > 0 ? `${plural(c.counts.testers, "tester")} joined. They appear here with their first submitted step.` : "Testers appear here with their first submitted step."}
+            <EmptyState icon="users" title="Nobody has joined yet">
+              Share the campaign link, and testers appear here as they join.
             </EmptyState>
           ) : (
             <table className="rows-table tester-table">
               <thead>
                 <tr>
                   <th scope="col">Tester</th>
-                  <th scope="col">Country</th>
+                  <th scope="col">All campaigns</th>
                   <th scope="col" className="right">
-                    Submitted
+                    Handed in
                   </th>
                   <th scope="col" className="right">
                     Approved
                   </th>
                   <th scope="col" className="right">
-                    Paid
+                    Rejected
                   </th>
                   <th scope="col" className="right">
                     Total paid
                   </th>
                   <th scope="col">Last activity</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {lines.map((t) => (
-                  <tr key={t.name}>
+                  <tr key={t.testerId} className={t.place === "released" ? "is-released" : undefined}>
                     <td data-label="Tester">
-                      <span className="mono small strong nowrap">{t.name}</span>
-                      {t.inReview > 0 ? <div className="xsmall muted">{t.inReview} in review</div> : null}
+                      <div className="strong">{t.displayName}</div>
+                      <div className="xsmall muted">
+                        <span className="mono nowrap">{t.tester}</span>
+                        {t.country ? (
+                          <span title="Declared by the tester">
+                            {" · "}
+                            <span aria-hidden="true">{countryFlag(t.country)} </span>
+                            {countryName(t.country)}
+                          </span>
+                        ) : null}
+                      </div>
+                      {t.blocked ? <BlockedNote blocked={t.blocked} /> : null}
+                      {t.place === "released" ? <div className="xsmall muted">Their place went to somebody else</div> : t.place === "idle" ? <div className="xsmall muted">{t.blocked ? "Their place is free for the next tester" : "Nothing for a day: their place is free for the next tester"}</div> : null}
+                      <TesterFlags flags={t.flags} />
                     </td>
-                    <td data-label="Country">
-                      {t.country ? (
-                        <span title="Declared by the tester">
-                          <span aria-hidden="true">{countryFlag(t.country)} </span>
-                          {countryName(t.country)}
-                        </span>
-                      ) : (
-                        <span className="muted">Not given</span>
-                      )}
+                    <td data-label="All campaigns" className="small">
+                      {recordText(t.record)}
                     </td>
-                    <td data-label="Submitted" className="right num">
+                    <td data-label="Handed in" className="right num">
                       {t.submitted}
+                      {t.inReview > 0 ? (
+                        <div className="xsmall">
+                          <Link to={`/build/${c.id}/review`}>{t.inReview} in review</Link>
+                        </div>
+                      ) : null}
                     </td>
                     <td data-label="Approved" className="right num">
                       {t.approved}
                     </td>
-                    <td data-label="Paid" className="right num">
-                      {t.paid}
+                    <td data-label="Rejected" className="right num">
+                      {t.rejected}
                     </td>
                     <td data-label="Total paid" className="right">
-                      {t.paidShannons > 0n ? <Money shannons={t.paidShannons} rate={c.ckbUsdRate} /> : <span className="muted">-</span>}
+                      {toBig(t.paidShannons) > 0n ? <Money shannons={t.paidShannons} rate={c.ckbUsdRate} /> : <span className="muted">-</span>}
                     </td>
                     <td data-label="Last activity" className="nowrap small">
-                      {fmtRelative(new Date(t.lastAt).toISOString())}
+                      {fmtRelative(t.lastAt)}
+                    </td>
+                    <td className="tester-actions">
+                      <Menu
+                        label={`Actions for ${t.displayName}`}
+                        items={
+                          t.blocked
+                            ? [
+                                { label: "Unblock", icon: "check", onSelect: () => void unblock(t) },
+                                { label: "Change your note", icon: "edit", onSelect: () => setBlocking(t) },
+                              ]
+                            : [{ label: "Block tester", icon: "x", danger: true, onSelect: () => setBlocking(t) }]
+                        }
+                      />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
-          {rows && lines.length > 0 ? (
+          {testers && lines.length > 0 ? (
             <div className="panel-foot xsmall muted">
-              Country is what each tester declared at sign-up.
-              {c.template === "play_pass" ? " Totals count steps only; the day-14 bonus is not included." : ""}
+              Reports name testers by their pseudonym only. Countries are what testers declared. A shared browser or network can be a family or an office, so look at the work before you decide.
             </div>
           ) : null}
         </section>
       </div>
+      {blocking ? <BlockDialog key={blocking.testerId} campaignId={c.id} t={blocking} onClose={() => setBlocking(null)} onDone={reload} /> : null}
     </div>
   );
 }

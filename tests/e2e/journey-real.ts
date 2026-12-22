@@ -13,6 +13,7 @@
  *   app-confirm: npx tsx tests/e2e/journey-real.ts app-confirm   (the sample partner app confirms steps while Proba is closed; local stack)
  *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
  *   running: npx tsx tests/e2e/journey-real.ts running   (pause, a broken app, late work, the end by itself, and real notifications in Google Chrome; local stack)
+ *   limits: npx tsx tests/e2e/journey-real.ts limits   (unused places, three steps at a time, two accounts in one browser, a block list; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -1689,10 +1690,171 @@ async function running() {
   await bctx.close();
 }
 
+/**
+ * Fair places and steps: a tester who does nothing loses their place to the next one after a day and can come back;
+ * nobody holds more than three steps or starts one again and again; and a builder sees who is who, takes no new steps
+ * from one of them, and still pays what was handed in.
+ */
+async function limits() {
+  const step = (title: string) => ({
+    kind: "custom",
+    title,
+    instructions: "Open the shop and look around.",
+    priceUsd: 0.1,
+    maxPerTester: 1,
+    custom: { doneRule: "The answer names one thing on the first screen.", proofs: [{ id: "p1", type: "text", label: "What did you see first?", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false },
+  });
+  const titles = ["First shelf", "Second shelf", "Third shelf", "Fourth shelf"];
+  const c = await labCampaign({ template: "custom", title: "Journey: places and limits", durationDays: 3, demoClock: false, testers: 3, steps: titles.map(step) });
+  const { ctx: bctx, page: bp } = await labPage(c.builder, "limits-builder");
+  await bp.goto(`${BASE}/build/${c.id}/testers`);
+  await expect(bp.getByText("Nobody has joined yet")).toBeVisible();
+
+  const idle = await labPage(await LabUser.login("tester", "Idle Ines"), "limits-idle");
+  await idle.page.goto(`${BASE}/c/${c.slug}`);
+  await idle.page.getByRole("button", { name: "Join and start step 1" }).click();
+  await expect(idle.page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await expect(idle.page.getByText(/Your place is kept until/)).toBeVisible();
+  await snap(idle.page, "li-idle-joined");
+  await expect(bp.getByText("Idle Ines")).toBeVisible({ timeout: 15_000 });
+
+  const { ctx, page } = await joinCampaign(c.slug, "limits-busy", "Busy Bo");
+  const open = async (title: string) => {
+    await nav(page, "Tasks");
+    await page.getByRole("link", { name: new RegExp(`: ${title}$`) }).click();
+  };
+  const start = page.getByRole("button", { name: "Start this step" });
+  const stopIt = async () => {
+    await page.getByRole("button", { name: "Stop this step" }).click();
+    await page.getByRole("button", { name: "Stop the step" }).click();
+    await expect(page.getByRole("button", { name: "Stop this step" })).toHaveCount(0);
+  };
+  for (const t of titles.slice(0, 3)) {
+    await open(t);
+    await start.click();
+    await expect(page.getByText("Your one-time code")).toBeVisible();
+  }
+  await nav(page, "Tasks");
+  await expect(page.getByText("3 steps running")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start: Fourth shelf" })).toHaveCount(0);
+  await page.goto(`${BASE}/tasks/${c.id}/${c.steps[3]!.id}`);
+  await expect(page.getByText("You have 3 steps running")).toBeVisible();
+  await waitWalletReady(page);
+  await snap(page, "li-three-running");
+  // Started again and again without handing anything in: a day's wait, and the place in the three is free.
+  await open("Third shelf");
+  await page.getByRole("button", { name: "Stop this step" }).click();
+  await expect(page.getByText(/You can start it again 2 more times/)).toBeVisible();
+  await page.getByRole("button", { name: "Stop the step" }).click();
+  for (let i = 0; i < 2; i++) {
+    await start.click();
+    await stopIt();
+  }
+  await expect(page.getByText(/You can start this again from/)).toBeVisible();
+  await snap(page, "li-try-later");
+  await nav(page, "Tasks");
+  await expect(page.getByRole("link", { name: "Start: Fourth shelf" })).toBeVisible();
+  console.log("  three at a time, stopped, and a day's wait after three starts");
+
+  // A second account in the same browser, which this network allows.
+  const browser = (await ctx.cookies()).find((k) => k.name === "proba_device");
+  if (!browser) throw new Error("no browser cookie");
+  expect(browser.httpOnly).toBe(true);
+  const twin = (await LabUser.login("tester", "Twin Bo")).inBrowser(`proba_device=${browser.value}`);
+  await twin.call("POST", `/api/campaigns/${c.id}/enroll`, {});
+  await expect(bp.getByText("Same browser as 1 other tester here")).toHaveCount(2, { timeout: 15_000 });
+
+  // Three of three taken, one of them unused for a day: the card offers that place, and the next tester gets it.
+  const late = await labPage(await LabUser.login("tester", "Late Lena"), "limits-late");
+  await late.page.goto(`${BASE}/c/${c.slug}`);
+  await expect(late.page.getByText("Campaign full").first()).toBeVisible();
+  moveTime(`UPDATE enrollment SET active_since = now() - interval '25 hours', created_at = now() - interval '25 hours' WHERE campaign_id = '${c.id}' AND tester_id IN (SELECT id FROM account WHERE display_name = 'Idle Ines')`);
+  await bp.reload();
+  await expect(bp.getByText("Nothing for a day: their place is free for the next tester")).toBeVisible();
+  await snap(bp, "li-testers-idle");
+  await late.page.reload();
+  await expect(late.page.getByText("1 of 3 places left")).toBeVisible();
+  // The one who waited too long has the step open and starts it a moment after the place is gone.
+  await idle.page.goto(`${BASE}/tasks/${c.id}/${c.steps[0]!.id}`);
+  await expect(idle.page.getByRole("button", { name: "Start this step" })).toBeVisible();
+  await late.page.getByRole("button", { name: "Join and start step 1" }).click();
+  await expect(late.page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  const tooLate = idle.page.getByRole("button", { name: "Start this step" });
+  if (await tooLate.isVisible()) await tooLate.click().catch(() => undefined);
+  await expect(idle.page.getByText("Your place went to somebody else")).toBeVisible({ timeout: 15_000 });
+  await snap(idle.page, "li-place-lost");
+  await idle.page.goto(`${BASE}/tasks`);
+  await expect(idle.page.getByText(/Your place in Journey: places and limits went to somebody else/)).toBeVisible();
+  await idle.page.getByRole("link", { name: "Look at the campaign" }).click();
+  await expect(idle.page.getByText("Campaign full").first()).toBeVisible();
+  console.log("  the unused place went to the next tester");
+
+  // Work handed in keeps its pay whatever the builder thinks of the account.
+  await open("First shelf");
+  await page.getByRole("textbox", { name: "Your answer" }).fill("A shelf with three candles.");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  const menu = async (who: string, item: string) => {
+    await bp.goto(`${BASE}/build/${c.id}/testers`);
+    await bp.getByRole("button", { name: `Actions for ${who}` }).click();
+    await bp.getByRole("menuitem", { name: item }).click();
+  };
+  await menu("Busy Bo", "Block tester");
+  await bp.getByLabel(/Note for yourself/).fill("Two accounts in one browser.");
+  await snap(bp, "li-block");
+  await bp.getByRole("button", { name: "Block tester" }).click();
+  await expect(bp.getByText('"Two accounts in one browser."')).toBeVisible();
+  await snap(bp, "li-testers-blocked");
+  await nav(page, "Tasks");
+  await expect(page.getByText(/Lab builder .* takes no new steps from you/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Two accounts in one browser.")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Start: Fourth shelf" })).toHaveCount(0);
+  await snap(page, "li-blocked");
+  // A step in progress can still be handed in, and both are paid.
+  await open("Second shelf");
+  await page.getByRole("textbox", { name: "Your answer" }).fill("The second shelf holds plates.");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  const refused = await (await LabUser.login("tester", "Third Bo")).inBrowser(`proba_device=${browser.value}`).raw("POST", `/api/campaigns/${c.id}/enroll`, {});
+  expect(refused.status).toBe(409);
+  expect(JSON.stringify(refused.body)).toContain('"blocked"');
+  await bp.goto(`${BASE}/build/${c.id}/review`);
+  for (const t of ["First shelf", "Second shelf"]) {
+    await bp.locator("button.review-item").filter({ hasText: t }).click();
+    await expect(bp.getByText("Same browser as 1 other tester here")).toBeVisible();
+    if (t === "First shelf") await snap(bp, "li-review-record");
+    await bp.getByRole("button", { name: "Approve and pay" }).click();
+    await expect(bp.getByText(/Approved\. Paying/).first()).toBeVisible({ timeout: 30_000 });
+    await bp.waitForTimeout(1500);
+  }
+  await nav(page, "My payouts");
+  for (const t of ["First shelf", "Second shelf"]) await expect(page.locator("article.receipt-card").filter({ hasText: t })).toBeVisible({ timeout: 60_000 });
+  console.log("  blocked, and both steps handed in were paid");
+
+  await menu("Busy Bo", "Unblock");
+  await expect(bp.getByText('"Two accounts in one browser."')).toHaveCount(0);
+  await expect(bp.getByText("2 approved, 0 rejected")).toBeVisible();
+  await nav(page, "Tasks");
+  await expect(page.getByRole("link", { name: "Start: Fourth shelf" })).toBeVisible({ timeout: 15_000 });
+  await page.goto(`${BASE}/settings`);
+  await expect(page.getByText("2 steps approved, 0 rejected")).toBeVisible();
+  await snap(page, "li-settings-record");
+
+  // The twin did nothing either, so a day later the first one is back in with a click.
+  moveTime(`UPDATE enrollment SET active_since = now() - interval '25 hours' WHERE campaign_id = '${c.id}' AND tester_id IN (SELECT id FROM account WHERE display_name = 'Twin Bo')`);
+  await idle.page.reload();
+  await idle.page.getByRole("button", { name: "Take a place again" }).click();
+  await expect(idle.page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  console.log("  let back in, and the lost place was taken again");
+  await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+  for (const x of [ctx, bctx, idle.ctx, late.ctx]) await x.close();
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
 else if (mode === "media") await media();
 else if (mode === "running") await running();
+else if (mode === "limits") await limits();
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);

@@ -3,7 +3,7 @@
  * Access: role builder (or operator) and, per campaign, the owner (or an operator).
  */
 import type { FastifyInstance } from "fastify";
-import { CreateCampaignBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
+import { BlockTesterBody, CreateCampaignBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../../context.js";
 import type { Account, DecidedBy } from "../../db/types.js";
 import {
@@ -17,6 +17,7 @@ import {
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
 import { campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
 import { submissionDetails } from "../../services/submission-view.js";
+import { blockTester, campaignTesters, unblockTester } from "../../services/testers.js";
 import { isSampleMerchant } from "../../services/sample-merchant.js";
 import { badRequest, forbidden, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
@@ -134,6 +135,29 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
     const { note } = ResolveProblemsBody.parse(req.body ?? {});
     return { resolved: await resolveProblems(ctx, c.id, note || null, new Date()) };
+  });
+
+  /** Everybody who joined, with their record and what looks odd. */
+  app.get("/api/campaigns/:id/testers", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    return { testers: await campaignTesters(ctx.db, c, new Date()) };
+  });
+
+  /** No new steps for this tester, in any campaign of this builder. What they handed in is still decided and paid. */
+  app.post("/api/campaigns/:id/testers/:testerId/block", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    const { note } = BlockTesterBody.parse(req.body ?? {});
+    await blockTester(ctx, c, idParam(req, "Tester not found", "testerId"), note || null, new Date());
+    return reply.status(204).send();
+  });
+
+  app.delete("/api/campaigns/:id/testers/:testerId/block", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    await unblockTester(ctx, c, idParam(req, "Tester not found", "testerId"));
+    return reply.status(204).send();
   });
 
   /** Submissions waiting for the builder (pending_review) or under appeal, oldest first. */

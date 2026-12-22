@@ -94,6 +94,8 @@ A pause keeps the campaign live but parks its running claims: each keeps the mil
 The pause moves `closes_at` as far as the holds' settle deadline allows, and does not count towards the days of a daily step.
 Review timeouts run on during a pause, so pausing never delays a tester's pay.
 A claim whose time ran out takes late work for 24 hours while the budget covers it, always reviewed by the builder and with an appeal, whatever the step's own rule (`services/late.ts`).
+An unused place is freed only when somebody needs it: joining a full campaign takes the place that was idle longest, under the campaign's lock (`services/places.ts`), so no job has to run and nobody loses a place that nobody wants.
+How many steps one tester has running is counted under a lock per tester, taken after the campaign's, because two campaigns do not lock each other.
 Every decision takes its locks in one order: campaign, enrollment, claim or submission, appeal, then the ledger's.
 
 ## make_payment steps

@@ -1,4 +1,4 @@
-import { REJECT_REASONS, type BuilderCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
+import { REJECT_REASONS, type BuilderCampaignDto, type CampaignTesterDto, type RejectReason, type SubmissionDto } from "@proba/shared";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api, submissions as subApi } from "../../api/endpoints";
@@ -19,6 +19,7 @@ import { EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { useToast } from "../../ui/Toast";
 import { EvidenceView, useReloadWhilePreparing } from "../../ui/EvidenceView";
 import { CampaignMeta } from "./parts";
+import { BlockDialog, BlockedNote, TesterFlags, recordText, useUnblock } from "./testerParts";
 
 const OPEN = (s: SubmissionDto) => s.status === "pending_review" || s.status === "appealed";
 /** Rejection reasons that mean the evidence or the bug was already submitted; flagged in the list. */
@@ -28,10 +29,13 @@ export function ReviewQueue() {
   const { id = "" } = useParams();
   const camp = useResource(`campaign:${id}`, () => api.get(id));
   const queue = useResource(`queue:${id}`, () => api.reviewQueue(id).then((r) => r.submissions));
+  // The record and the hints help with a decision, so the queue does not wait for them.
+  const testers = useResource(`testers:${id}`, () => api.testers(id).then((r) => r.testers));
   useStreamEvents(["submission.created", "submission.decided", "payout.paid", "payout.updated", "payout.waiting"], (e) => {
     if (e.campaignId !== id) return;
     void queue.reload();
     void camp.reload();
+    void testers.reload();
   });
   useReloadWhilePreparing(queue.state.data, queue.reload);
   useTitle(camp.state.data ? `Review: ${camp.state.data.title}` : "Review queue");
@@ -59,6 +63,8 @@ export function ReviewQueue() {
     <QueueView
       c={camp.state.data}
       subs={queue.state.data}
+      testers={testers.state.data ?? []}
+      onTester={() => void testers.reload()}
       onDecided={(s) => {
         queue.set((prev) => (prev ?? []).map((x) => (x.id === s.id ? s : x)));
         void camp.reload();
@@ -67,7 +73,7 @@ export function ReviewQueue() {
   );
 }
 
-function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: SubmissionDto[]; onDecided: (s: SubmissionDto) => void }) {
+function QueueView({ c, subs, testers, onTester, onDecided }: { c: BuilderCampaignDto; subs: SubmissionDto[]; testers: CampaignTesterDto[]; onTester: () => void; onDecided: (s: SubmissionDto) => void }) {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "decided" ? "decided" : "open";
   const open = subs.filter(OPEN);
@@ -156,7 +162,7 @@ function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: Submis
         </div>
         <div className="review-detail-col">
           {selected ? (
-            <Detail key={selected.id} s={selected} c={c} onBack={() => select(null)} onDecided={onDecided} />
+            <Detail key={selected.id} s={selected} c={c} t={testers.find((t) => t.testerId === selected.testerId) ?? null} onTester={onTester} onBack={() => select(null)} onDecided={onDecided} />
           ) : (
             <div className="card review-empty">
               <EmptyState icon="eye" title="Pick a submission">
@@ -167,6 +173,25 @@ function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: Submis
         </div>
       </div>
     </div>
+  );
+}
+
+/** Their record over all campaigns, hints, and whether this builder takes new steps from them. */
+function TesterFacts({ t, campaignId, onChange }: { t: CampaignTesterDto; campaignId: string; onChange: () => void }) {
+  const [blocking, setBlocking] = useState(false);
+  const unblock = useUnblock(campaignId, onChange);
+  return (
+    <>
+      <span className="small">{recordText(t.record)}</span>
+      <TesterFlags flags={t.flags} />
+      {t.blocked ? <BlockedNote blocked={t.blocked} /> : null}
+      <span>
+        <button type="button" className="link-btn xsmall quiet-link" onClick={() => (t.blocked ? void unblock(t) : setBlocking(true))}>
+          {t.blocked ? "Unblock" : "Block this tester"}
+        </button>
+      </span>
+      {blocking ? <BlockDialog campaignId={campaignId} t={t} onClose={() => setBlocking(false)} onDone={onChange} /> : null}
+    </>
   );
 }
 
@@ -188,7 +213,7 @@ function DueCountdown({ due, clockSpeed, compact }: { due: string; clockSpeed: n
   return <span>{label}</span>;
 }
 
-function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampaignDto; onBack: () => void; onDecided: (s: SubmissionDto) => void }) {
+function Detail({ s, c, t, onTester, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampaignDto; t: CampaignTesterDto | null; onTester: () => void; onBack: () => void; onDecided: (s: SubmissionDto) => void }) {
   const { disputeRule, timeoutS } = s.rules;
   const step = c.steps.find((x) => x.id === s.stepId);
   const toast = useToast();
@@ -265,6 +290,14 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
         <dl className="dl">
           <dt>Pays</dt>
           <dd>{step ? <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline /> : "-"}</dd>
+          {t ? (
+            <>
+              <dt>Tester</dt>
+              <dd className="stack stack-1">
+                <TesterFacts t={t} campaignId={c.id} onChange={onTester} />
+              </dd>
+            </>
+          ) : null}
           <dt>Evidence hash</dt>
           <dd>
             <Hash value={s.evidenceSha256} label="evidence hash" />

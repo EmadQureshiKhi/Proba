@@ -74,6 +74,12 @@ export interface Res<T> {
   raw: string;
 }
 
+/** Everybody has an address of their own, as they would. */
+const addressOf = (accountId: string) => {
+  const d = createHash("sha256").update(accountId).digest();
+  return `10.${d[0]}.${d[1]}.${d[2]}`;
+};
+
 export async function call<T = Record<string, unknown>>(
   h: Harness,
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -81,7 +87,8 @@ export async function call<T = Record<string, unknown>>(
   opts: { user?: User | null; body?: unknown; headers?: Record<string, string>; payload?: InjectOptions["payload"] } = {},
 ): Promise<Res<T>> {
   const headers: Record<string, string> = { ...opts.headers };
-  if (opts.user) headers.cookie = opts.user.cookie;
+  if (opts.user) headers.cookie = headers.cookie ? `${opts.user.cookie}; ${headers.cookie}` : opts.user.cookie;
+  if (opts.user) headers["x-forwarded-for"] ??= addressOf(opts.user.accountId);
   const res = await h.app.inject({ method, url, headers, payload: opts.payload ?? (opts.body as InjectOptions["payload"]) });
   let body: unknown = null;
   if (res.body && String(res.headers["content-type"] ?? "").includes("json")) body = JSON.parse(res.body);

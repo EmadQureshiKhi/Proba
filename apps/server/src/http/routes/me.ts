@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../../context.js";
 import { activeNode, claimDevice, closeSponsorships, refreshSponsorship, registerNode, sponsorNode } from "../../services/nodes.js";
+import { browserOf, rememberBrowser } from "../../services/devices.js";
 import { requireAccount } from "../session.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { AttachInvoiceBody, NETWORK_INFO, isAddressOn, type InvoiceRequestDto } from "@proba/shared";
@@ -26,8 +27,10 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     }
   };
 
-  app.get("/api/me", async (req) => {
+  const secure = ctx.env.PUBLIC_ORIGIN.startsWith("https://");
+  app.get("/api/me", async (req, reply) => {
     const account = await requireAccount(ctx, req);
+    await rememberBrowser(ctx.db, account.id, browserOf(req, reply, secure), new Date());
     const node = await activeNode(ctx.db, account.id);
     return {
       account: { id: account.id, role: account.role, displayName: account.display_name, country: account.country_declared },

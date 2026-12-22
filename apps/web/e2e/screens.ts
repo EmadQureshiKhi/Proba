@@ -574,6 +574,102 @@ const SHOTS: Shot[] = [
       await p.getByText(/after the time ran out/).waitFor();
     },
   },
+  { name: "tester-tasks-fresh", persona: "fresh", path: "/tasks", wait: 2500 },
+  { name: "testers-list", persona: "builder", path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/testers` },
+  { name: "testers-list-blocked", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/testers` },
+  {
+    name: "testers-block-dialog",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/testers`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Actions for Otieno J." }).click();
+      await p.getByRole("menuitem", { name: "Block tester" }).click();
+      await p.getByLabel(/Note for yourself/).waitFor();
+    },
+  },
+  {
+    name: "builder-review-record",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      await p.getByRole("button", { name: /Mai N\./ }).first().click();
+      await p.getByRole("button", { name: "Block this tester" }).waitFor();
+    },
+  },
+  { name: "settings-tester", persona: "tester", path: "/settings" },
+  {
+    name: "tester-tasks-lost",
+    persona: "tester",
+    path: "/tasks",
+    after: async (p) => {
+      await mockDb(p, (d) => {
+        const me = d.accounts.find((a) => a.displayName === "Wanjiru K.")!.id;
+        d.campaigns.find((c) => c.slug === "quill-reader-f8w3")!.gone = { [me]: new Date(Date.now() - 7_200_000).toISOString() };
+      });
+      await p.reload();
+      await p.getByText(/went to somebody else/).waitFor();
+    },
+  },
+  {
+    name: "card-place-released",
+    persona: "tester",
+    path: "/tasks",
+    after: async (p) => {
+      await mockDb(p, (d) => {
+        const me = d.accounts.find((a) => a.displayName === "Wanjiru K.")!.id;
+        const c = d.campaigns.find((c) => c.slug === "quill-reader-f8w3")!;
+        c.gone = { [me]: new Date(Date.now() - 7_200_000).toISOString() };
+        c.testerCap = 11;
+      });
+      await p.goto(`${BASE}/c/quill-reader-f8w3`);
+      await p.getByRole("button", { name: "Take a place again" }).waitFor();
+    },
+  },
+  {
+    name: "card-blocked",
+    persona: "tester",
+    path: "/tasks",
+    after: async (p) => {
+      await blockMe(p);
+      await p.goto(`${BASE}/c/quill-reader-f8w3`);
+      await p.getByText("Quill Studio takes no new steps from you").waitFor();
+    },
+  },
+  {
+    name: "tester-tasks-blocked",
+    persona: "tester",
+    path: "/tasks",
+    after: async (p) => {
+      await blockMe(p);
+      await p.reload();
+      await p.getByText(/takes no new steps from you/).first().waitFor();
+    },
+  },
+  {
+    name: "tester-stop-dialog",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "Stop this step" }).click();
+      await p.getByRole("button", { name: "Stop the step" }).waitFor();
+    },
+  },
+  {
+    name: "tester-try-later",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      for (let i = 0; i < 3; i++) {
+        await p.getByRole("button", { name: "Start this step" }).click();
+        await p.getByRole("button", { name: "Stop this step" }).click();
+        await p.getByRole("button", { name: "Stop the step" }).click();
+        await p.getByText("Your one-time code").waitFor({ state: "detached" });
+      }
+      await p.getByText(/You can start this again/).waitFor();
+    },
+  },
   { name: "tester-welcome-fresh", persona: "fresh", path: "/c/harbor-pay-k3m9/welcome", wait: 4000 },
   {
     name: "tester-runner-daily",
@@ -793,6 +889,22 @@ async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: 
   if (!s) throw new Error("no matching mock submission");
   return s[field];
 }
+
+interface MockState {
+  accounts: Array<{ id: string; displayName: string }>;
+  campaigns: Array<{ slug: string; testerCap: number; gone?: Record<string, string> }>;
+  blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
+}
+/** Puts the mock's data in a state that takes a day to reach. */
+async function mockDb(page: Page, change: (d: MockState) => void) {
+  await page.evaluate(`(() => { const m = window.probaMock; (${change.toString()})(m.db()); m.save(); })()`);
+}
+/** Both builders take no new steps from the signed-in tester. */
+const blockMe = (page: Page) =>
+  mockDb(page, (d) => {
+    const me = d.accounts.find((a) => a.displayName === "Wanjiru K.")!.id;
+    d.blocks = d.accounts.filter((a) => ["Harbor Labs", "Quill Studio"].includes(a.displayName)).map((b) => ({ builderId: b.id, testerId: me, note: null, at: new Date().toISOString() }));
+  });
 
 const PAUSE_NOTE = "Our server is being repaired. We expect to go on this evening.";
 

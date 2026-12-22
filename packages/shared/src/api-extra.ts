@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { ClaimDto, PublicCampaignDto, StepDto, SubmissionDto, TaskFeedDto } from "./api.js";
 import { payoutDescription, sha256Hex } from "./invoice.js";
 import type { OwnProblemDto } from "./running.js";
+import type { LostPlaceDto } from "./limits.js";
 
 // ---------- Evidence hashes ----------
 
@@ -101,6 +102,10 @@ export interface TaskFeedStepDto {
   activeClaim: ClaimDto | null;
   blocked: TaskBlockedReason | null;
   nextOccurrenceKey: string | null;
+  /** With "try_later": when the step can be started again. */
+  availableAt?: string | null;
+  /** How often it can still be started without handing it in, before a day's wait. */
+  startsLeft?: number;
   /** reproduction steps only: bugs open for reproduction. */
   targets: ReproductionTargetDto[] | null;
   /** The last try, whose time ran out: finished work can still be handed in for the builder to look at. */
@@ -112,13 +117,15 @@ export interface TaskFeedStepDto {
 /** GET /api/me/tasks */
 export interface TaskFeedDetailDto {
   campaigns: Array<{ campaign: PublicCampaignDto; steps: TaskFeedStepDto[] }>;
+  /** Places that went to somebody else in the past week. */
+  lost?: LostPlaceDto[];
 }
 
 /** POST /api/campaigns/:id/enroll */
 export interface EnrollmentDto {
   id: string;
   campaignId: string;
-  status: "active" | "removed";
+  status: "active" | "released" | "removed";
   createdAt: string;
 }
 

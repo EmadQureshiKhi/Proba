@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { me as meApi } from "../api/endpoints";
+import { useResource } from "../api/useResource";
 import { useAuth } from "../auth/AuthProvider";
 import { useTitle } from "../app/guards";
-import { countryFlag, countryName } from "../lib/format";
+import { countryFlag, countryName, plural } from "../lib/format";
 import { NET, OTHER_NETWORK_URL, UNIT_CAP } from "../lib/network";
 import { Icon } from "../ui/Icon";
 import { NetworkPill, NetworkSwitch } from "../ui/Network";
@@ -64,6 +66,7 @@ export function Settings() {
                 Passkey
                 <span className="row-note">No password and no seed phrase.</span>
               </Row>
+              {a.role === "tester" ? <RecordRow /> : null}
             </dl>
           </div>
         </section>
@@ -136,6 +139,18 @@ export function Settings() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The same numbers builders see next to this tester's work. */
+function RecordRow() {
+  const { state } = useResource("record", () => meApi.record());
+  const r = state.data;
+  return (
+    <Row label="Your record">
+      {!r ? <span className="muted">{state.status === "error" ? "Not available right now" : "Loading"}</span> : r.approved + r.rejected === 0 ? "No decided steps yet" : `${plural(r.approved, "step")} approved, ${r.rejected} rejected${r.campaigns > 1 ? ` in ${r.campaigns} campaigns` : ""}`}
+      <span className="row-note">Builders whose campaigns you join see this next to your work.</span>
+    </Row>
   );
 }
 

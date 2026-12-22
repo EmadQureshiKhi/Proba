@@ -240,8 +240,9 @@ export async function openAppeal(ctx: Ctx, testerId: string, submissionId: strin
   // whatever reason the builder picked.
   if (pre.status === "rejected" && pre.decided_by === "automatic") throw conflict("appeal_not_allowed", "Duplicate evidence cannot be appealed.");
   const res = await ctx.db.transaction().execute(async (tx) => {
-    // The campaign lock orders this against the closer: no appeal opens once it commits to finalize.
-    const c = await tx.selectFrom("campaign").selectAll().where("id", "=", pre.campaign_id).forUpdate().executeTakeFirstOrThrow();
+    // The campaign lock orders this against the closer: no appeal opens once it commits to finalize. Rows that
+    // only refer to the campaign, like a decision's ledger row, do not wait for it.
+    const c = await tx.selectFrom("campaign").selectAll().where("id", "=", pre.campaign_id).forNoKeyUpdate().executeTakeFirstOrThrow();
     if (c.status === "closed" || c.finalizing_at) throw conflict("campaign_closed", "This campaign is closed.");
     const s = await lockSubmission(tx, submissionId);
     const existing = await tx.selectFrom("appeal").select("id").where("submission_id", "=", s.id).executeTakeFirst();

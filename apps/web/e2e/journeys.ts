@@ -8,7 +8,9 @@
  *            paid without submitting anything, also with Proba closed in between
  *   running: the app breaks: a tester says so, the builder pauses and answers, the tester goes on and is paid; a step
  *            handed in late waits for the builder
- * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running]
+ *   limits: three steps at a time, stopping a step, a day's wait after three tries, a lost place taken again, and a
+ *           builder who takes no new steps from a tester and changes their mind
+ * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits]
  */
 import { chromium, expect, type Page } from "@playwright/test";
 
@@ -277,12 +279,107 @@ async function running(page: Page) {
   console.log("running: handed in late, looked at and paid");
 }
 
+async function limits(page: Page) {
+  await page.goto(`${BASE}/tasks?mock-reset=1&mock-as=tester&mock-speed=fast`);
+  await expect(page.getByRole("link", { name: "Start: Finish level one" })).toBeVisible();
+  const start = async (title: string) => {
+    await page.goto(`${BASE}/tasks`);
+    await page.getByRole("link", { name: `Start: ${title}` }).click();
+    await page.getByRole("button", { name: "Start this step" }).click();
+    await expect(page.getByRole("button", { name: "Stop this step" })).toBeVisible();
+  };
+  const stop = async () => {
+    await page.getByRole("button", { name: "Stop this step" }).click();
+    await page.getByRole("button", { name: "Stop the step" }).click();
+    await expect(page.getByRole("button", { name: "Stop this step" })).toHaveCount(0);
+  };
+  await start("Finish level one");
+  await start("Share your result page");
+  await start("Show your best score");
+  const campaign = new URL(page.url()).pathname.split("/")[2]!;
+  await page.goto(`${BASE}/tasks`);
+  await expect(page.getByText("3 steps running").first()).toBeVisible();
+  const fifth = await page.evaluate(() => {
+    const m = (window as unknown as { probaMock: { db: () => { campaigns: Array<{ steps: Array<{ id: string; title: string }> }> } } }).probaMock;
+    return m.db().campaigns.flatMap((c) => c.steps).find((s) => s.title === "Reach level three")!.id;
+  });
+  await page.goto(`${BASE}/tasks/${campaign}/${fifth}`);
+  await expect(page.getByText("You have 3 steps running")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start this step" })).toHaveCount(0);
+
+  // Stopping one makes room, and says how often it can be started again.
+  await page.goto(`${BASE}/tasks`);
+  await page.getByRole("link", { name: /Show your best score/ }).click();
+  await page.getByRole("button", { name: "Stop this step" }).click();
+  await expect(page.getByText(/You can start it again 2 more times/)).toBeVisible();
+  await page.getByRole("button", { name: "Keep going" }).click();
+  await expect(page.getByText("Your one-time code")).toBeVisible();
+  await stop();
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Start this step" }).click();
+    await stop();
+  }
+  await expect(page.getByText(/You can start this again/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start this step" })).toHaveCount(0);
+  await page.goto(`${BASE}/tasks`);
+  await expect(page.getByText(/^From \d/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start: Reach level three" })).toBeVisible();
+  console.log("limits: three steps at a time, stopped, and a day's wait after three tries");
+
+  // The builder blocks this tester from the list; their pages follow, and unblocking opens them again.
+  await page.goto(`${BASE}/build/${campaign}/testers?mock-as=builder`);
+  await expect(page.getByText("Nothing for a day: their place is free for the next tester")).toBeVisible();
+  await page.getByRole("button", { name: "Actions for Wanjiru K." }).click();
+  await page.getByRole("menuitem", { name: "Block tester" }).click();
+  await page.getByLabel(/Note for yourself/).fill("Starts steps and stops them.");
+  await page.getByRole("button", { name: "Block tester" }).click();
+  await expect(page.getByText('"Starts steps and stops them."')).toBeVisible();
+  await page.goto(`${BASE}/tasks?mock-as=tester`);
+  await expect(page.getByText(/Harbor Labs takes no new steps from you/).first()).toBeVisible();
+  await expect(page.getByText("Starts steps and stops them.")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Start: Reach level three" })).toHaveCount(0);
+  await page.getByRole("link", { name: /Finish level one/ }).click();
+  await expect(page.getByText("Your one-time code")).toBeVisible();
+  await page.goto(`${BASE}/build/${campaign}/testers?mock-as=builder`);
+  await page.getByRole("button", { name: "Actions for Wanjiru K." }).click();
+  await page.getByRole("menuitem", { name: "Unblock" }).click();
+  await expect(page.getByText('"Starts steps and stops them."')).toHaveCount(0);
+  await page.goto(`${BASE}/tasks?mock-as=tester`);
+  await expect(page.getByRole("link", { name: "Start: Reach level three" })).toBeVisible();
+  console.log("limits: blocked by the builder and let back in");
+
+  // A place nobody used for a day goes to the next tester of a full campaign, and can be taken again when one is free.
+  await page.evaluate(() => {
+    type D = { accounts: Array<{ id: string; displayName: string }>; campaigns: Array<{ slug: string; testerCap: number; enrolled: string[]; since?: Record<string, string> }> };
+    const m = (window as unknown as { probaMock: { save: () => void; db: () => D } }).probaMock;
+    const d = m.db();
+    const fresh = d.accounts.find((a) => a.displayName === "Ama D.")!.id;
+    const c = d.campaigns.find((x) => x.slug === "lantern-levels-t5n7")!;
+    c.enrolled.push(fresh);
+    c.since = { ...c.since, [fresh]: new Date(Date.now() - 40 * 3_600_000).toISOString() };
+    c.testerCap = c.enrolled.length;
+    m.save();
+  });
+  await page.goto(`${BASE}/tasks?mock-as=fresh`);
+  await expect(page.getByText(/Somebody else can take your place now/)).toBeVisible();
+  await page.goto(`${BASE}/c/lantern-levels-t5n7?mock-as=guest&mock-speed=fast`);
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("Nia T.");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 10_000 });
+  await page.goto(`${BASE}/tasks?mock-as=fresh`);
+  await page.getByRole("link", { name: /A place is free: join again/ }).click();
+  await page.getByRole("button", { name: "Take a place again" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 10_000 });
+  console.log("limits: an unused place went to the next tester and was taken again");
+}
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
   const only = process.argv[2];
-  const parts = { review, custom, app, running };
+  const parts = { review, custom, app, running, limits };
   if (!only) await tester(page, await builder(page));
   for (const [name, run] of Object.entries(parts)) if (!only || only === name) await run(page);
   console.log("journeys passed");

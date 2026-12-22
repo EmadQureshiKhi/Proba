@@ -32,10 +32,15 @@ export function moveTime(statement: string): string {
 export class LabUser {
   private constructor(readonly cookie: string) {}
 
-  static async login(role: "builder" | "tester" | "operator"): Promise<LabUser> {
-    const res = await fetch(`${API}/api/lab/session`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ role }) });
+  static async login(role: "builder" | "tester" | "operator", name?: string): Promise<LabUser> {
+    const res = await fetch(`${API}/api/lab/session`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ role, name }) });
     if (!res.ok) throw new Error(`lab session: ${res.status} (start the API with PROBA_LAB=1)`);
     return new LabUser(res.headers.get("set-cookie")!.split(";")[0]!);
+  }
+
+  /** The same account in a browser that others have used: Proba knows a browser by a cookie. */
+  inBrowser(cookie: string): LabUser {
+    return new LabUser(`${this.cookie}; ${cookie}`);
   }
 
   async raw(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {

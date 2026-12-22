@@ -21,7 +21,9 @@ import {
 import type { Ctx } from "../../context.js";
 import { sessionAccount } from "../../services/auth.js";
 import { findCampaign, isPublic, publicCampaignDto } from "../../services/campaigns.js";
-import { countryFromHeader, createClaim, enroll, ownedClaim, taskFeed } from "../../services/claims.js";
+import { countryFromHeader, createClaim, enroll, ownedClaim, stopClaim, taskFeed } from "../../services/claims.js";
+import { browserOf, rememberBrowser } from "../../services/devices.js";
+import { trackRecords } from "../../services/testers.js";
 import { finishConfirmed } from "../../services/app-confirm.js";
 import { claimOpen } from "../../services/late.js";
 import { reportProblem } from "../../services/running.js";
@@ -38,6 +40,7 @@ import { requireAccount } from "../session.js";
 import { idParam, stringParam } from "./params.js";
 
 export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
+  const secure = ctx.env.PUBLIC_ORIGIN.startsWith("https://");
   const claimNow = async (id: string) =>
     claimDto(await ctx.db.selectFrom("claim").selectAll().where("id", "=", id).executeTakeFirstOrThrow(), await claimConfirmation(ctx.db, id));
 
@@ -50,8 +53,9 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     return publicCampaignDto(ctx.db, c, viewer?.id ?? null);
   });
 
-  app.post("/api/campaigns/:id/enroll", async (req, reply) => {
+  app.post("/api/campaigns/:id/enroll", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
     const account = await requireAccount(ctx, req, "tester");
+    await rememberBrowser(ctx.db, account.id, browserOf(req, reply, secure), new Date());
     const { enrollment, created } = await enroll(ctx, account, idParam(req, "Campaign not found"), {
       ip: req.ip ?? null,
       // The frontend adds x-proba-ip-country (deploy/vercel/middleware.js); the others cover a host that sets them itself.
@@ -62,7 +66,7 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
       ctx.bus.publish({ type: "campaign.updated", campaignId: enrollment.campaign_id });
     }
     reply.status(created ? 201 : 200);
-    const dto: EnrollmentDto = { id: enrollment.id, campaignId: enrollment.campaign_id, status: enrollment.status, createdAt: enrollment.created_at.toISOString() };
+    const dto: EnrollmentDto = { id: enrollment.id, campaignId: enrollment.campaign_id, status: enrollment.status, createdAt: enrollment.active_since.toISOString() };
     return dto;
   });
 
@@ -71,7 +75,13 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     return taskFeed(ctx, account, new Date());
   });
 
-  app.post("/api/claims", async (req, reply) => {
+  /** What builders see about this tester's earlier steps. */
+  app.get("/api/me/record", async (req) => {
+    const account = await requireAccount(ctx, req);
+    return (await trackRecords(ctx.db, [account.id])).get(account.id);
+  });
+
+  app.post("/api/claims", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
     const account = await requireAccount(ctx, req, "tester");
     const body = CreateClaimBody.parse(req.body);
     const now = new Date();
@@ -85,6 +95,13 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get("/api/claims/:id", async (req) => {
     const account = await requireAccount(ctx, req);
     const { claim } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
+    return claimNow(claim.id);
+  });
+
+  /** Stop a step on purpose, so its money and one of the running steps are free again. */
+  app.post("/api/claims/:id/stop", async (req) => {
+    const account = await requireAccount(ctx, req, "tester");
+    const claim = await stopClaim(ctx, account, idParam(req, "Claim not found"), new Date());
     return claimNow(claim.id);
   });
 

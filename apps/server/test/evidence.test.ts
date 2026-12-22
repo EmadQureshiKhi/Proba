@@ -32,8 +32,8 @@ async function freshClaim(t: Tester = tester) {
   const fr = stepOf(live, "first_run");
   await env.h.db
     .updateTable("claim")
-    .set({ status: "released" })
-    .where("status", "=", "active")
+    .set({ status: "released", starts: 0 })
+    .where("status", "<>", "submitted")
     .where("enrollment_id", "in", (eb) => eb.selectFrom("enrollment").select("id").where("tester_id", "=", t.accountId))
     .execute();
   return claim(env.h, t, fr.id);

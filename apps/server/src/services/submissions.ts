@@ -246,10 +246,11 @@ interface Handover {
 
 /**
  * A claim that ran out gave its money back to the campaign. Late work takes it again, if it is still there. Locks the
- * campaign row like a claim does, so two of them cannot take the same money and the closer cannot finish in between.
+ * campaign row like a claim does, so two of them cannot take the same money and the closer cannot finish in between; a
+ * decision, whose ledger row refers to the campaign, goes on meanwhile.
  */
 async function reserveAgain(tx: Tx, h: Handover, now: Date): Promise<void> {
-  const c = await tx.selectFrom("campaign").select(["status", "finalizing_at"]).where("id", "=", h.campaign.id).forUpdate().executeTakeFirstOrThrow();
+  const c = await tx.selectFrom("campaign").select(["status", "finalizing_at"]).where("id", "=", h.campaign.id).forNoKeyUpdate().executeTakeFirstOrThrow();
   if ((c.status !== "live" && c.status !== "closing") || c.finalizing_at) throw conflict("not_live", "This campaign is closed.");
   if (h.step.kind === "reproduction" && !(await reproductionTargets(tx, h.campaign.id, h.step.id, h.account.id, now)).some((t) => t.id === h.claim.occurrence_key)) {
     throw conflict("no_target", "This bug is no longer open for reproduction.");
@@ -265,7 +266,9 @@ async function recordSubmission(ctx: Ctx, h: Handover, now: Date): Promise<Submi
   let result: { submission: Submission; post: PostCommit[] };
   try {
     result = await ctx.db.transaction().execute(async (tx) => {
+      // The campaign row first, as everywhere: the new rows below refer to it, so they would lock it last otherwise.
       if (lateByS !== null) await reserveAgain(tx, h, now);
+      else await tx.selectFrom("campaign").select("id").where("id", "=", campaign.id).forKeyShare().execute();
       const locked = await tx.selectFrom("claim").selectAll().where("id", "=", claim.id).forUpdate().executeTakeFirstOrThrow();
       if (locked.status === "submitted" || locked.status === "released") throw conflict("claim_not_active", "This step was already submitted or released.");
       // Started again in the meantime: the files and the code of the first try no longer count.

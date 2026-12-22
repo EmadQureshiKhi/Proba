@@ -155,7 +155,7 @@ describe("read and edit", () => {
     expect(res.body.tranches[0]!.sendParams).toBeNull();
     expect(res.body.tranches[1]!.sendParams).toEqual({ invoice: "fibt1requested", tlc_expiry_limit: `0x${(432_000_000).toString(16)}` });
     expect(res.body.budget).toMatchObject({ lockedShannons: (1000n * CKB).toString(), availableShannons: (1000n * CKB).toString(), reservedShannons: "0" });
-    expect(res.body.counts).toEqual({ testers: 0, pendingReview: 0, approved: 0, rejected: 0, paid: 0 });
+    expect(res.body.counts).toEqual({ testers: 0, idle: 0, pendingReview: 0, approved: 0, rejected: 0, paid: 0 });
   });
 });
 

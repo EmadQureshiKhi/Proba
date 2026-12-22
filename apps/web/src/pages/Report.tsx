@@ -168,6 +168,7 @@ function ReportView({ r }: { r: ReportDto }) {
                 ))}
               </ul>
             )}
+            {m.ownBrowserTesters ? <p className="small ink-2">{plural(m.ownBrowserTesters, "tester")} used a browser the builder has signed in from.</p> : null}
           </section>
           <section className="card card-pad stack stack-4">
             <h2 className="section-title">Budget</h2>

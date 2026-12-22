@@ -258,9 +258,30 @@ export interface EnrollmentTable {
   id: Generated<string>;
   campaign_id: string;
   tester_id: string;
-  status: Generated<"active" | "removed">;
+  status: Generated<"active" | "released" | "removed">;
   ip_country: string | null;
+  /** Kept until 30 days after the campaign closed. */
   ip: string | null;
+  created_at: Generated<Date>;
+  /** 024: when this place was taken, or taken again. */
+  active_since: Generated<Date>;
+  /** 024: when it went to somebody else. */
+  released_at: NullableTimestamp;
+}
+
+/** 024: a browser an account was used in, by the hash of its cookie. */
+export interface AccountDeviceTable {
+  account_id: string;
+  device_hash: string;
+  first_seen: Generated<Date>;
+  last_seen: Generated<Date>;
+}
+
+/** 024: a tester this builder takes no new steps from. */
+export interface TesterBlockTable {
+  builder_id: string;
+  tester_id: string;
+  note: string | null;
   created_at: Generated<Date>;
 }
 
@@ -280,6 +301,8 @@ export interface ClaimTable {
   frozen_left_ms: number | null;
   /** 023: when this try began; starting an expired claim again is a new try. */
   started_at: Generated<Date>;
+  /** 024: tries in a row that were not handed in, this one included. */
+  starts: Generated<number>;
 }
 
 export interface EvidenceUploadTable {
@@ -523,6 +546,8 @@ export interface DB {
   app_problem: AppProblemTable;
   push_subscription: PushSubscriptionTable;
   reminder: ReminderTable;
+  account_device: AccountDeviceTable;
+  tester_block: TesterBlockTable;
 }
 
 export type Payout = Selectable<PayoutTable>;

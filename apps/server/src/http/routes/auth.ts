@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { LoginOptionsBody, LoginVerifyBody, RegisterOptionsBody, RegisterVerifyBody } from "@proba/shared";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Ctx } from "../../context.js";
+import { browserOf, rememberBrowser } from "../../services/devices.js";
 import { createSession, destroySession, sessionAccount } from "../../services/auth.js";
 import { authenticationOptions, registrationOptions, verifyAuthentication, verifyRegistration } from "../../services/webauthn.js";
 
@@ -18,6 +19,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { response } = RegisterVerifyBody.parse(req.body);
     const account = await verifyRegistration(ctx.db, ctx.env, response as unknown as RegistrationResponseJSON);
     await createSession(ctx.db, reply, account.id, secure);
+    await rememberBrowser(ctx.db, account.id, browserOf(req, reply, secure), new Date());
     return { accountId: account.id };
   });
 
@@ -31,6 +33,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { response } = LoginVerifyBody.parse(req.body);
     const account = await verifyAuthentication(ctx.db, ctx.env, response as unknown as AuthenticationResponseJSON);
     await createSession(ctx.db, reply, account.id, secure);
+    await rememberBrowser(ctx.db, account.id, browserOf(req, reply, secure), new Date());
     return { accountId: account.id };
   });
 

@@ -89,4 +89,11 @@ What each side trusts Proba to do, and how it is checked:
 
 - Free testnet top-ups: one per account, a daily limit per address (5 for testers, 2 for builders) and a network-wide hourly cap.
 - The API trusts forwarded addresses only through a configured number of proxy hops whose nearest hop is local, so per-address limits see the real client.
+- One tester holds at most 3 running steps over all campaigns, and a step started 3 times without a hand-in waits until those tries are a day old, so nobody reserves a campaign's budget without working.
+- A place without any work for a day goes to the next tester of a full campaign.
+- One browser brings at most 3 accounts to a campaign on testnet and 1 on mainnet, and an account counts for every browser it was used in.
+  Proba knows a browser by a random cookie that scripts cannot read and other sites never get; the server keeps only its hash, and deletes it when the browser has not been seen for 400 days.
+- Builders see hints that two testers share a browser or a network, never the address or the cookie. Addresses noted at joining are deleted 30 days after the campaign closes.
+- The builder's own accounts are counted too: the public report says how many testers used a browser the builder signed in from, and steps from such campaigns do not count towards a tester's record.
+- A builder can stop taking new steps from a tester, in all of their campaigns. Work already handed in is still decided and paid.
 - Lab mode, which relaxes limits for local tests, refuses to start unless the site's origin is a loopback address.

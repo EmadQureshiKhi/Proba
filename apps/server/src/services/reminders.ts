@@ -12,7 +12,9 @@ import type { Job } from "../workers/runner.js";
 import { campaignSteps } from "./campaigns.js";
 import { planOccurrence } from "./claims.js";
 import { systemNow, type Now } from "./clock.js";
+import { blockedFor } from "./devices.js";
 import { pausesOf } from "./pause.js";
+import { placesOf } from "./places.js";
 import { isDaily } from "./proofs.js";
 import { appealRoute } from "./review.js";
 import { notify } from "./push.js";
@@ -261,6 +263,48 @@ async function rejections(ctx: Ctx, now: Date): Promise<Candidate[]> {
   });
 }
 
+const notBlocked = sql<boolean>`NOT ${blockedFor("c.builder_id", "e.tester_id")}`;
+
+/** A place is about to go to somebody else, or it did. */
+async function places(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const [mine, lost] = await Promise.all([
+    ctx.db
+      .selectFrom("enrollment as e")
+      .innerJoin("campaign as c", "c.id", "e.campaign_id")
+      .innerJoin("account as a", "a.id", "e.tester_id")
+      .select(["e.id", "e.campaign_id", "e.tester_id", "c.title"])
+      .where("e.status", "=", "active")
+      .where("c.status", "=", "live")
+      .where("c.paused_at", "is", null)
+      .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM submission s WHERE s.tester_id = e.tester_id AND s.campaign_id = e.campaign_id)`)
+      .where(notBlocked)
+      .where(subscribed)
+      .execute(),
+    ctx.db
+      .selectFrom("enrollment as e")
+      .innerJoin("campaign as c", "c.id", "e.campaign_id")
+      .innerJoin("account as a", "a.id", "e.tester_id")
+      .select(["e.id", "e.tester_id", "e.released_at", "c.title", "c.slug"])
+      .where("e.status", "=", "released")
+      .where("e.released_at", ">", ago(now, DAY))
+      .where("c.status", "=", "live")
+      .where(notBlocked)
+      .where(subscribed)
+      .execute(),
+  ]);
+  const kept = new Map((await placesOf(ctx.db, [...new Set(mine.map((m) => m.campaign_id))], now)).map((p) => [p.enrollmentId, p]));
+  return [
+    ...mine.flatMap((m): Candidate[] => {
+      const p = kept.get(m.id);
+      const left = p?.keptUntil && !p.busy ? p.keptUntil.getTime() - now.getTime() : 0;
+      if (left <= 0 || left > 4 * HOUR) return [];
+      const until = p!.keptUntil!;
+      return [{ accountId: m.tester_id, kind: "place", ref: `${m.id}:${until.getTime()}`, since: ago(until, 4 * HOUR), gapMs: DAY, ttlS: Math.floor(left / 1000), message: { title: `Your place is kept for ${inWords(left)}`, body: `${m.title}. Start a step to keep it.`, url: "/tasks" } }];
+    }),
+    ...lost.map((l) => ({ accountId: l.tester_id, kind: "place_lost", ref: l.id, since: l.released_at!, gapMs: DAY, ttlS: 43_200, message: { title: "Your place went to somebody else", body: `${l.title}: nothing was handed in for a day. You can join again while there is a place.`, url: `/c/${l.slug}` } })),
+  ];
+}
+
 /** The campaign goes on, or the builder says the app works again. */
 async function backAgain(ctx: Ctx, now: Date): Promise<Candidate[]> {
   const [resumed, fixed] = await Promise.all([
@@ -365,7 +409,7 @@ async function first(ctx: Ctx, c: Candidate, now: Date): Promise<boolean> {
 export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
-  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), backAgain(ctx, now), newDays(ctx, now), operators(ctx)])).flat();
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), operators(ctx)])).flat();
   let sent = 0;
   for (const c of found) {
     if (!(await first(ctx, c, now))) continue;

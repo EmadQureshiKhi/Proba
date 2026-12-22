@@ -1985,6 +1985,32 @@
   align-items: center;
   gap: 7px;
 }
+.step-lines {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px var(--s5);
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+.step-lines .problem-line {
+  border: 0;
+  padding: 0;
+}
+.step-lines > .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-2);
+}
+.place-note {
+  display: flex;
+  gap: 8px;
+}
+.place-note > .icon {
+  flex: none;
+  margin-top: 3px;
+}
 .choice.choice-tight {
   align-items: center;
   padding: 10px var(--s3);

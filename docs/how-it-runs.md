@@ -13,6 +13,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Recordings are measured with `ffprobe`, and those that not every browser plays get a copy that does; the original stays as the evidence.
 - An app can confirm a step itself with a signed message from its server; the step is then handed in and approved without the tester being there ([how to connect an app](builders.md#your-app-confirms-it)).
 - Campaigns end by themselves on their last day, and builders can pause them; reminders are real browser notifications ([running a campaign](builders.md#while-your-campaign-runs)).
+- Places, running steps and accounts per browser have limits, and builders see each tester's record and can stop taking steps from somebody ([your testers](builders.md#your-testers)).
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)

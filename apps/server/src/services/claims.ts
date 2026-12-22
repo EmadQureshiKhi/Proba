@@ -9,18 +9,21 @@
  * occurrence for good; an expired or released claim is revived on the next claim of the same key.
  */
 import { randomInt } from "node:crypto";
-import { MAX_WRONG_ANSWERS, TEMPLATES, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, usdToShannons } from "@proba/shared";
+import { ACCOUNTS_PER_BROWSER, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, START_AGAIN_S, TEMPLATES, type LostPlaceDto, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, usdToShannons } from "@proba/shared";
 import type { Ctx } from "../context.js";
-import type { Db, Tx } from "../db/index.js";
+import { sql, type Db, type Tx } from "../db/index.js";
 import type { Account, Campaign, Claim, Enrollment, StepDef } from "../db/types.js";
 import { conflict, forbidden, notFound } from "../http/errors.js";
 import { campaignBudget } from "./budget.js";
 import { campaignSteps, isUuid, publicCampaignDto } from "./campaigns.js";
-import { campaignDay, campaignDayEnd, claimExpiry, closeGraceEnd } from "./clock.js";
+import { campaignDay, campaignDayEnd, claimExpiry, closeGraceEnd, realMs } from "./clock.js";
 import { attachEarly } from "./confirmations.js";
+import { othersInBrowser } from "./devices.js";
 import { claimOpen, lateUntil } from "./late.js";
 import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
+import { freePlaces, makeRoomInTx, placesOf } from "./places.js";
+import { blockedBy, isBlocked } from "./testers.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
 
@@ -58,27 +61,29 @@ export function countryFromHeader(v: string | string[] | undefined): string | nu
 // ---------- Enrollment ----------
 
 export async function enroll(ctx: Ctx, account: Account, campaignId: string, meta: { ip: string | null; country: string | null; now?: Date }): Promise<{ enrollment: Enrollment; created: boolean }> {
+  const now = meta.now ?? new Date();
   return ctx.db.transaction().execute(async (tx) => {
     const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).forUpdate().executeTakeFirst();
     if (!c) throw notFound("Campaign not found");
     if (c.builder_id === account.id) throw forbidden("You cannot test your own campaign.");
     const existing = await tx.selectFrom("enrollment").selectAll().where("campaign_id", "=", c.id).where("tester_id", "=", account.id).executeTakeFirst();
-    if (existing) {
-      if (existing.status === "removed") throw forbidden("You were removed from this campaign.");
-      return { enrollment: existing, created: false };
-    }
-    if (c.status !== "live" || pastEnd(c, meta.now ?? new Date())) throw conflict("not_live", "This campaign is not taking testers.");
+    if (existing?.status === "active") return { enrollment: existing, created: false };
+    if (existing?.status === "removed") throw forbidden("You were removed from this campaign.");
+    if (await isBlocked(tx, c.builder_id, account.id)) throw conflict("blocked", "This builder does not take you as a tester. Other campaigns are open to you.");
+    if (c.status !== "live" || pastEnd(c, now)) throw conflict("not_live", "This campaign is not taking testers.");
     if (c.paused_at) throw conflict("paused", "The builder has paused this campaign. Come back when it goes on.");
-    const n = await tx
-      .selectFrom("enrollment")
-      .select((eb) => eb.fn.countAll<string>().as("n"))
-      .where("campaign_id", "=", c.id)
-      .where("status", "=", "active")
-      .executeTakeFirstOrThrow();
-    if (Number(n.n) >= c.tester_cap) throw conflict("campaign_full", "This campaign has all the testers it needs.");
+    const allowed = ACCOUNTS_PER_BROWSER[ctx.env.PROBA_POLICY];
+    if ((await othersInBrowser(tx, c.id, account.id)) >= allowed) {
+      throw conflict("browser_limit", allowed === 1 ? "Another account used in this browser already joined this campaign. Each person tests it once." : `${allowed} accounts used in this browser already joined this campaign, which is the most it can have.`);
+    }
+    if (!(await makeRoomInTx(tx, c, now))) throw conflict("campaign_full", "This campaign has all the testers it needs.");
+    if (existing) {
+      const again = await tx.updateTable("enrollment").set({ status: "active", active_since: now, released_at: null, ip: meta.ip, ip_country: meta.country }).where("id", "=", existing.id).returningAll().executeTakeFirstOrThrow();
+      return { enrollment: again, created: true };
+    }
     const enrollment = await tx
       .insertInto("enrollment")
-      .values({ campaign_id: c.id, tester_id: account.id, ip: meta.ip, ip_country: meta.country })
+      .values({ campaign_id: c.id, tester_id: account.id, ip: meta.ip, ip_country: meta.country, active_since: now })
       .returningAll()
       .executeTakeFirstOrThrow();
     return { enrollment, created: true };
@@ -98,6 +103,41 @@ export interface OccurrencePlan {
 
 /** Past the day it ends by itself: nobody new joins or starts, though it may still be finishing. */
 const pastEnd = (c: Campaign, now: Date) => c.auto_end && c.closes_at !== null && c.closes_at.getTime() <= now.getTime();
+
+/**
+ * Tries of this step that ended without a hand-in and still count, and when a new one is possible if there were too many.
+ * A day's step has its own tries, so the next day is never waited for longer than it takes to come; on the last day there
+ * is none, which is `over`.
+ */
+function triesOf(step: StepDef, campaign: Campaign, mine: Claim[], plan: Pick<OccurrencePlan, "key" | "remaining" | "dayEnd">, fixedAt: Date | null, now: Date): { counted: Claim[]; left: number; again: Date | null; over: boolean } {
+  const waitMs = realMs(campaign.clock_speed, START_AGAIN_S);
+  const free = (c: Claim) => c.expires_at.getTime() + waitMs;
+  // Elsewhere another number of the same step is not a way around the wait.
+  const counted = mine
+    .filter((c) => c.status !== "submitted" && (!isDaily(step) || c.occurrence_key === plan.key) && now.getTime() < free(c) && !(fixedAt && fixedAt > c.started_at))
+    .sort((a, b) => a.expires_at.getTime() - b.expires_at.getTime());
+  let used = counted.reduce((n, c) => n + c.starts, 0);
+  const left = Math.max(0, MAX_STARTS - used);
+  if (left > 0) return { counted, left, again: null, over: false };
+  // The oldest tries stop counting first.
+  const last = counted.find((c) => (used -= c.starts) < MAX_STARTS)!;
+  const day = plan.dayEnd && plan.dayEnd.getTime() <= free(last) ? plan.dayEnd : null;
+  return { counted, left, again: day ?? new Date(free(last)), over: day !== null && plan.remaining <= 1 };
+}
+
+/** Running steps of one tester over all campaigns; those of a paused campaign wait and do not count. */
+async function openSteps(db: Db | Tx, testerId: string, now: Date): Promise<number> {
+  const r = await db
+    .selectFrom("claim")
+    .innerJoin("enrollment", "enrollment.id", "claim.enrollment_id")
+    .select((eb) => eb.fn.countAll<string>().as("n"))
+    .where("enrollment.tester_id", "=", testerId)
+    .where("claim.status", "=", "active")
+    .where("claim.frozen_left_ms", "is", null)
+    .where("claim.expires_at", ">", now)
+    .executeTakeFirstOrThrow();
+  return Number(r.n);
+}
 
 const isLive = (c: Claim, now: Date) => c.status === "active" && c.expires_at.getTime() > now.getTime();
 
@@ -216,6 +256,8 @@ async function reservationFor(tx: Tx, step: StepDef, campaign: Campaign, enrollm
 
 // ---------- Claims ----------
 
+const placeLost = () => conflict("place_lost", "Your place went to somebody else after a day without a step. Join again while there is a place.");
+
 export async function createClaim(ctx: Ctx, account: Account, body: { stepId: string; occurrenceKey?: string; device?: "phone" | "desktop" }, now: Date): Promise<{ claim: Claim; created: boolean }> {
   const step = await ctx.db.selectFrom("step_def").selectAll().where("id", "=", body.stepId).executeTakeFirst();
   if (!step) throw notFound("Step not found");
@@ -224,9 +266,9 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     .selectAll()
     .where("campaign_id", "=", step.campaign_id)
     .where("tester_id", "=", account.id)
-    .where("status", "=", "active")
     .executeTakeFirst();
-  if (!enrollment) throw forbidden("Join this campaign first.");
+  if (enrollment?.status === "released") throw placeLost();
+  if (enrollment?.status !== "active") throw forbidden("Join this campaign first.");
   if (step.device !== "any" && body.device !== step.device) {
     throw conflict("wrong_device", step.device === "phone" ? "This step is for phones only. Open Proba on your phone to do it." : "This step is for computers only. Open Proba on a computer to do it.");
   }
@@ -240,7 +282,8 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
       .where("expires_at", "<=", now)
       .where("enrollment_id", "in", (eb) => eb.selectFrom("enrollment").select("id").where("campaign_id", "=", c.id))
       .execute();
-    await tx.selectFrom("enrollment").select("id").where("id", "=", enrollment.id).forUpdate().execute();
+    const place = await tx.selectFrom("enrollment").select("status").where("id", "=", enrollment.id).forUpdate().executeTakeFirstOrThrow();
+    if (place.status !== "active") throw placeLost();
     const mine = await tx.selectFrom("claim").selectAll().where("enrollment_id", "=", enrollment.id).where("step_def_id", "=", step.id).execute();
     const active = mine.find((x) => isLive(x, now));
     // A claim already running stays available while the campaign closes.
@@ -249,8 +292,13 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     if (c.paused_at) throw conflict("paused", "The builder has paused this campaign. You can start steps again when it goes on.");
     // A Play pass tester who has begun goes on to their last day; nobody else starts anything after the end.
     if (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0)) throw conflict("not_live", "This campaign has ended, so no new steps start.");
+    // What they began to do once a day goes on to its last day; anything else a blocked tester cannot start.
+    if (!(isDaily(step) && mine.length > 0) && (await isBlocked(tx, c.builder_id, account.id))) throw conflict("blocked", "This builder takes no new steps from you. What you handed in is still decided and paid.");
+    // Two campaigns do not lock each other, so the count of running steps has its own lock.
+    await sql`SELECT pg_advisory_xact_lock(hashtext(${`tester:${account.id}`}))`.execute(tx);
+    if ((await openSteps(tx, account.id, now)) >= MAX_OPEN_STEPS) throw conflict("too_many_open", `You have ${MAX_OPEN_STEPS} steps running. Hand one in or stop one first.`);
 
-    let key: string;
+    let plan: Pick<OccurrencePlan, "key" | "remaining" | "dayEnd">;
     let expiresAt = claimExpiry(now, c.clock_speed, step.claim_window_s);
     if (step.kind === "reproduction") {
       const done = mine.filter((x) => x.status === "submitted").length;
@@ -258,25 +306,29 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
       const requested = body.occurrenceKey;
       if (requested !== undefined) {
         if (!isUuid(requested)) throw notFound("Bug not found");
-        const bug = await tx.selectFrom("submission").select(["id", "tester_id", "campaign_id"]).where("id", "=", requested).forUpdate().executeTakeFirst();
+        const bug = await tx.selectFrom("submission").select(["id", "tester_id", "campaign_id"]).where("id", "=", requested).executeTakeFirst();
         if (!bug || bug.campaign_id !== c.id) throw notFound("Bug not found");
         if (bug.tester_id === account.id) throw forbidden("You cannot reproduce your own bug.");
       }
       const targets = await reproductionTargets(tx, c.id, step.id, account.id, now);
       const target = requested !== undefined ? targets.find((t) => t.id === requested) : targets[0];
       if (!target) throw conflict("no_target", requested ? "This bug is not open for reproduction." : "No bug is waiting for a reproduction right now.");
-      if (requested === undefined) await tx.selectFrom("submission").select("id").where("id", "=", target.id).forUpdate().execute();
-      key = target.id;
+      plan = { key: target.id, remaining: step.max_per_tester - done };
     } else {
-      const plan = planOccurrence(step, c, mine, now, body.occurrenceKey, await pausesOf(tx, c.id));
-      if (plan.blocked === "done") throw conflict("done", "You have completed this step.");
-      if (plan.blocked === "ended") throw conflict("ended", "Your days for this step are over.");
-      if (plan.blocked === "no_tries") throw noTriesLeft();
-      if (plan.blocked === "wait_next_day") throw conflict("wait_next_day", "You are done for today. Come back tomorrow for the next day.");
-      key = plan.key!;
-      if (body.occurrenceKey !== undefined && body.occurrenceKey !== key) throw conflict("wrong_occurrence", "That occurrence is not open.");
+      const next = planOccurrence(step, c, mine, now, body.occurrenceKey, await pausesOf(tx, c.id));
+      plan = next;
+      if (next.blocked === "done") throw conflict("done", "You have completed this step.");
+      if (next.blocked === "ended") throw conflict("ended", "Your days for this step are over.");
+      if (next.blocked === "no_tries") throw noTriesLeft();
+      if (next.blocked === "wait_next_day") throw conflict("wait_next_day", "You are done for today. Come back tomorrow for the next day.");
+      if (body.occurrenceKey !== undefined && body.occurrenceKey !== next.key) throw conflict("wrong_occurrence", "That occurrence is not open.");
       if (plan.dayEnd && plan.dayEnd < expiresAt) expiresAt = plan.dayEnd;
     }
+    const key = plan.key!;
+    const fixed = await tx.selectFrom("app_problem").select((eb) => eb.fn.max("resolved_at").as("at")).where("tester_id", "=", account.id).where("step_def_id", "=", step.id).executeTakeFirst();
+    const tries = triesOf(step, c, mine, plan, fixed?.at ?? null, now);
+    if (tries.over) throw conflict("ended", `You started this step ${MAX_STARTS} times today without handing it in, and today was its last day.`);
+    if (tries.again) throw conflict("try_later", `You started this step ${MAX_STARTS} times without handing it in. Your tasks page shows when you can start it again.`, { at: tries.again.toISOString() });
     // The campaign's end cuts every step short, so the tester sees the real time from the start.
     if (c.auto_end && c.closes_at && c.template !== "play_pass") {
       const last = closeGraceEnd(c.closes_at, c.clock_speed);
@@ -291,9 +343,9 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     // An app may already have written this claim's code into an invoice the tester paid just before time ran out: a step
     // with its own proofs keeps its code, so that payment still counts when the tester starts again.
     const code = previous && step.proofs ? previous.session_code : await uniqueSessionCode(tx, c.id);
-    const values = { reserved_shannons: reserve, session_code: code, status: "active" as const, expires_at: expiresAt, frozen_left_ms: null, started_at: now };
+    const values = { reserved_shannons: reserve, session_code: code, status: "active" as const, expires_at: expiresAt, frozen_left_ms: null, started_at: now, starts: 1 };
     const claim = previous
-      ? await tx.updateTable("claim").set(values).where("id", "=", previous.id).returningAll().executeTakeFirstOrThrow()
+      ? await tx.updateTable("claim").set({ ...values, starts: tries.counted.includes(previous) ? previous.starts + 1 : 1 }).where("id", "=", previous.id).returningAll().executeTakeFirstOrThrow()
       : await tx.insertInto("claim").values({ enrollment_id: enrollment.id, step_def_id: step.id, occurrence_key: key, ...values }).returningAll().executeTakeFirstOrThrow();
     // A revived claim was never submitted, so its earlier uploads are abandoned: the new attempt starts clean.
     if (!previous) await attachEarly(tx, claim);
@@ -304,6 +356,21 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
   });
   for (const id of res.staleUploads) await deleteUpload(ctx, id, "orphan", now);
   return { claim: res.claim, created: res.created };
+}
+
+/** Stop a running step: its money is free for others at once, and what was uploaded for it goes. It can be started again. */
+export async function stopClaim(ctx: Ctx, account: Account, claimId: string, now: Date): Promise<Claim> {
+  const { campaign } = await ownedClaim(ctx.db, account.id, claimId);
+  const { claim, uploads } = await ctx.db.transaction().execute(async (tx) => {
+    const locked = await tx.selectFrom("claim").selectAll().where("id", "=", claimId).forUpdate().executeTakeFirstOrThrow();
+    if (!isLive(locked, now)) throw conflict("claim_not_active", locked.status === "submitted" ? "You already handed this step in." : "This step is not running any more.");
+    const stopped = await tx.updateTable("claim").set({ status: "released", expires_at: now, frozen_left_ms: null }).where("id", "=", claimId).returningAll().executeTakeFirstOrThrow();
+    const files = await tx.selectFrom("evidence_upload").select("id").where("claim_id", "=", claimId).where("deleted_at", "is", null).execute();
+    return { claim: stopped, uploads: files.map((u) => u.id) };
+  });
+  for (const id of uploads) await deleteUpload(ctx, id, "orphan", now);
+  ctx.bus.publish({ type: "campaign.updated", campaignId: campaign.id });
+  return claim;
 }
 
 /** The claim with its enrollment, step and campaign, if it belongs to `testerId`. */
@@ -330,6 +397,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
     .where("enrollment.status", "=", "active")
     .orderBy("enrollment.created_at", "desc")
     .execute();
+  const running = await openSteps(ctx.db, account.id, now);
   const campaigns = await Promise.all(
     enrollments.map(async (e) => {
       const c = await ctx.db.selectFrom("campaign").selectAll().where("id", "=", e.campaign_id).executeTakeFirstOrThrow();
@@ -346,7 +414,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           .groupBy("step_def_id")
           .execute(),
         campaignBudget(ctx.db, c.id),
-        publicCampaignDto(ctx.db, c, account.id),
+        publicCampaignDto(ctx.db, c, account.id, now),
         pausesOf(ctx.db, c.id),
         ctx.db.selectFrom("app_problem").selectAll().where("campaign_id", "=", c.id).where("tester_id", "=", account.id).orderBy("created_at", "desc").execute(),
       ]);
@@ -358,7 +426,9 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
         let blocked: TaskBlockedReason | null = null;
         let remaining: number;
         let next: string | null;
+        let dayEnd: Date | undefined;
         let targets: ReproductionTargetDto[] | null = null;
+        let availableAt: string | null = null;
         if (step.kind === "reproduction") {
           const open = await reproductionTargets(ctx.db, c.id, step.id, account.id, now);
           targets = open.map(targetDto);
@@ -370,11 +440,22 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           remaining = plan.remaining;
           next = plan.key;
           blocked = plan.blocked;
+          dayEnd = plan.dayEnd;
         }
+        const fixedAt = problems.reduce<Date | null>((m, p) => (p.step_def_id === step.id && p.resolved_at && (!m || p.resolved_at > m) ? p.resolved_at : m), null);
+        const tries = triesOf(step, c, mine, { key: next, remaining, dayEnd }, fixedAt, now);
         if (!active && blocked === null) {
           if (c.status !== "live" || (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0))) blocked = "not_live";
           else if (c.paused_at) blocked = "paused";
+          else if (card.place?.state === "blocked" && !(isDaily(step) && mine.length > 0)) blocked = "blocked";
           else if (budget.available < step.tester_payout_shannons) blocked = cheapest !== null && budget.available < cheapest ? "campaign_full" : "budget";
+          else {
+            if (tries.over) blocked = "ended";
+            else if (tries.again) {
+              blocked = "try_later";
+              availableAt = tries.again.toISOString();
+            } else if (running >= MAX_OPEN_STEPS) blocked = "too_many_open";
+          }
         }
         // Finished work whose time ran out, while there is still money for it.
         const last = active || c.finalizing_at || (c.status !== "live" && c.status !== "closing") || budget.available < step.tester_payout_shannons ? undefined : mine.filter((x) => claimOpen(x, step, now) === "late").sort((a, b) => b.expires_at.getTime() - a.expires_at.getTime())[0];
@@ -386,6 +467,8 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           activeClaim: active ? claimDto(active, confirmed.find((a) => a.claim_id === active.id)) : null,
           blocked,
           nextOccurrenceKey: blocked ? null : next,
+          availableAt,
+          startsLeft: tries.left,
           targets,
           late: last ? { claim: claimDto(last), until: lateUntil(last).toISOString() } : null,
           problem: problem ? { kind: problem.kind, note: problem.note, createdAt: problem.created_at.toISOString(), resolvedAt: problem.resolved_at?.toISOString() ?? null, answer: problem.answer } : null,
@@ -394,5 +477,26 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
       return { campaign: card, steps: out };
     }),
   );
-  return { campaigns };
+  return { campaigns, lost: await lostPlaces(ctx.db, account.id, now) };
+}
+
+/** Places that went to somebody else in the past week, in campaigns that still run. */
+async function lostPlaces(db: Db, testerId: string, now: Date): Promise<LostPlaceDto[]> {
+  const rows = await db
+    .selectFrom("enrollment as e")
+    .innerJoin("campaign as c", "c.id", "e.campaign_id")
+    .select(["c.id", "c.slug", "c.title", "c.tester_cap", "c.builder_id", "e.released_at"])
+    .where("e.tester_id", "=", testerId)
+    .where("e.status", "=", "released")
+    .where("e.released_at", ">", new Date(now.getTime() - 7 * 86_400_000))
+    .where("c.status", "=", "live")
+    .where("c.paused_at", "is", null)
+    .orderBy("e.released_at", "desc")
+    .execute();
+  if (!rows.length) return [];
+  // A blocked tester cannot come back, so there is nothing to offer them.
+  const blocked = await blockedBy(db, testerId);
+  const open = rows.filter((r) => !blocked.has(r.builder_id));
+  const places = await placesOf(db, open.map((r) => r.id), now);
+  return open.map((r) => ({ campaignId: r.id, slug: r.slug, title: r.title, at: r.released_at!.toISOString(), slotsLeft: freePlaces(r, places, now) }));
 }

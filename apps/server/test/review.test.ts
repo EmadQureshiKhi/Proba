@@ -298,6 +298,24 @@ describe("races", () => {
     expect((await env.h.db.selectFrom("submission").select("status").where("id", "=", bugId).executeTakeFirstOrThrow()).status).toBe("approved");
   });
 
+  it("never deadlocks a reproduction submit against somebody asking for the same bug", async () => {
+    const reproStep = stepOf(bugs, "reproduction");
+    for (let i = 0; i < 8; i++) {
+      const [reporter, reproducer, other] = [await tester(bugs), await tester(bugs), await tester(bugs)];
+      const bugId = (await bugReport(reporter)).res.body.id;
+      const c = await claim(env.h, reproducer, reproStep.id, bugId);
+      const up = (await upload(env.h, reproducer, c.id, fakeWebm(1500), { durationS: 20 })).body;
+      const inv = testerInvoice(reproducer, bugs.id, c.id, up.sha256, BigInt(reproStep.payoutShannons));
+      const body = { uploadId: up.uploadId, evidenceSha256: up.sha256, durationS: 20, form: { reproduced: true, notes: "Same freeze." }, payoutInvoice: inv.invoice };
+      const [done, asked] = await Promise.all([
+        call(env.h, "POST", `/api/claims/${c.id}/submit`, { user: reproducer, body }),
+        call(env.h, "POST", "/api/claims", { user: other, body: { stepId: reproStep.id, occurrenceKey: bugId } }),
+      ]);
+      expect([done.status, asked.status, errorCode(asked)]).toEqual([201, 409, "no_target"]);
+      await reject(bugId, "step_not_completed");
+    }
+  });
+
   it("keeps the appeal when the builder picks the duplicate reason by hand", async () => {
     const reporter = await tester(bugs);
     const bug = await bugReport(reporter);

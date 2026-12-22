@@ -59,6 +59,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
   // Between its last minute and the job that closes it, a campaign takes nobody new either.
   const over = c.status === "live" && Boolean(c.closesAt) && Date.parse(c.closesAt!) <= Date.now();
   const live = c.status === "live" && !over;
+  const place = isTester ? (c.place?.state ?? null) : null;
   const slotsPct = Math.round(((c.testerCap - Math.max(0, c.slotsLeft)) / Math.max(1, c.testerCap)) * 100);
 
   async function join() {
@@ -69,9 +70,10 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       onEnrolled();
       navigate(`/c/${c.slug}/welcome`);
     } catch (err) {
-      if (errorCode(err) === "campaign_full") setFull(true);
-      // Paused or ended since this page was opened.
-      if (errorCode(err) === "paused" || errorCode(err) === "not_live") onEnrolled();
+      const code = errorCode(err);
+      if (code === "campaign_full") setFull(true);
+      // Paused, ended or closed to this tester since the page was opened.
+      if (code === "paused" || code === "not_live" || code === "blocked") onEnrolled();
       setError(errorMessage(err));
       setBusy(false);
     }
@@ -85,7 +87,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     next.delete("join");
     setParams(next, { replace: true });
     if (c.enrolled) navigate(`/c/${c.slug}/welcome`, { replace: true });
-    else if (live && !full && !c.pause) void join();
+    else if (live && !full && !c.pause && place !== "blocked") void join();
   }, [params, status, isTester]);
 
   let cta: React.ReactNode;
@@ -102,13 +104,19 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         {over || c.status === "closed" || c.status === "closing" ? "This campaign has closed" : "Not open yet"}
       </button>
     );
+  } else if (place === "blocked") {
+    cta = (
+      <button type="button" className="btn btn-lg btn-block" disabled>
+        Closed to you
+      </button>
+    );
   } else if (full) {
     cta = (
       <div className="stack stack-2">
         <button type="button" className="btn btn-lg btn-block" disabled>
           Campaign full
         </button>
-        <p className="small ink-2 center-text">Every place is taken. Places open again if the builder adds budget or a tester drops out.</p>
+        <p className="small ink-2 center-text">Every place is taken. A place nobody uses for a day opens again, so look back later.</p>
       </div>
     );
   } else if (c.pause) {
@@ -127,7 +135,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     cta = (
       <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void join()} disabled={busy}>
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
-        Join and start step 1
+        {place === "released" ? "Take a place again" : "Join and start step 1"}
       </button>
     );
   } else {
@@ -140,7 +148,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     );
   }
 
-  const joined = c.testerCap - Math.max(0, c.slotsLeft);
+  const taken = c.testerCap - Math.max(0, c.slotsLeft);
   return (
     <div className="page tp-page campaign-page">
       <PageHead eyebrow={`${c.builderName} is paying testers`} title={c.title}>
@@ -171,6 +179,20 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         </div>
       ) : null}
 
+      {place === "blocked" ? (
+        <div className="campaign-paused">
+          <Banner tone="info" icon="users" title={`${c.builderName} takes no new steps from you`}>
+            {c.enrolled ? "What you handed in is still decided and paid, and steps in progress can be finished." : "Other campaigns are open to you."}
+          </Banner>
+        </div>
+      ) : place === "released" && live ? (
+        <div className="campaign-paused">
+          <Banner tone="info" icon="users" title="Your place went to somebody else">
+            Nothing was handed in for a day, so the next tester took it. {full ? "When a place is free again, you can take it here." : "There is a place free now."}
+          </Banner>
+        </div>
+      ) : null}
+
       <div className="campaign-layout">
         <section className="card earn-card campaign-summary" aria-label="What you can earn">
           <div className="stack stack-1">
@@ -184,7 +206,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
           <div className="stack stack-2">
             <div className="row row-between small">
               <span className="strong">{full ? "Campaign full" : `${c.slotsLeft} of ${c.testerCap} places left`}</span>
-              <span className="ink-2 num">{joined} joined</span>
+              <span className="ink-2 num">{taken} taken</span>
             </div>
             <div className="progress" aria-hidden="true">
               <span style={{ width: `${slotsPct}%` }} />
@@ -264,13 +286,16 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
               <Icon name="fingerprint" size={16} /> A passkey on this device. It also unlocks the wallet Proba sets up for you.
             </li>
             <li>
+              <Icon name="clock" size={16} /> A first step within a day of joining. After a day without one, your place can go to somebody else.
+            </li>
+            <li>
               <Icon name="shield" size={16} /> Nothing here asks for a rating, a review, a follow or a public install.
             </li>
           </ul>
         </section>
 
         {/* Pin the call to action on phones only when there is something to do. */}
-        <div className={`campaign-cta${live && !full && !c.pause && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
+        <div className={`campaign-cta${live && !full && !c.pause && place !== "blocked" && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
           {error ? <div className="form-error">{error}</div> : null}
           {cta}
         </div>

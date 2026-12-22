@@ -8,6 +8,7 @@ import type { Db } from "../db/index.js";
 import type { Campaign } from "../db/types.js";
 import { campaignBudget } from "./budget.js";
 import { campaignSteps } from "./campaigns.js";
+import { sharedBrowser } from "./devices.js";
 import { campaignDto } from "./dto.js";
 import { testerLabels } from "./pseudonym.js";
 
@@ -21,7 +22,7 @@ export function median(xs: number[]): number | null {
 const round = (n: number, d: number) => Math.round(n * 10 ** d) / 10 ** d;
 
 export async function buildReport(db: Db, c: Campaign, now: Date): Promise<ReportDto> {
-  const [steps, builder, subs, enrollments, payouts, appeals, rejections, budget, head] = await Promise.all([
+  const [steps, builder, subs, enrollments, payouts, appeals, rejections, budget, head, own] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),
     db.selectFrom("submission").selectAll().where("campaign_id", "=", c.id).orderBy("created_at").orderBy("id").execute(),
@@ -41,6 +42,7 @@ export async function buildReport(db: Db, c: Campaign, now: Date): Promise<Repor
     db.selectFrom("ledger_event").select(["ref_id", "data"]).where("campaign_id", "=", c.id).where("type", "=", "submission.rejected").orderBy("seq").execute(),
     campaignBudget(db, c.id),
     db.selectFrom("ledger_event").select(["seq", "hash"]).where("campaign_id", "=", c.id).orderBy("seq", "desc").limit(1).executeTakeFirst(),
+    db.selectFrom("submission as s").select("s.tester_id").distinct().innerJoin("campaign as c", "c.id", "s.campaign_id").where("c.id", "=", c.id).where(sharedBrowser("c.builder_id", "s.tester_id")).execute(),
   ]);
   const stepMap = new Map(steps.map((s) => [s.id, s]));
   const enrollmentByTester = new Map(enrollments.map((e) => [e.tester_id, e]));
@@ -97,6 +99,7 @@ export async function buildReport(db: Db, c: Campaign, now: Date): Promise<Repor
       costPerVerifiedStepUsd: costs.length ? round(costs.reduce((a, b) => a + b, 0) / costs.length, 4) : null,
       testersByCountry,
       trancheSummary: { locked: budget.locked.toString(), settled: budget.settled.toString(), returned: budget.returned.toString() },
+      ownBrowserTesters: own.length,
     },
     rows,
     ledgerHead: head ? { seq: head.seq, hash: head.hash } : null,

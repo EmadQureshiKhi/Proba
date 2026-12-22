@@ -72,6 +72,8 @@ async function countWrongAnswer(db: Db, claimId: string): Promise<number> {
     .set({
       wrong_answers: sql<number>`wrong_answers + 1`,
       status: sql<ClaimStatus>`CASE WHEN status = 'active' AND wrong_answers + 1 >= ${MAX_WRONG_ANSWERS} THEN 'released' ELSE status END`,
+      // Nothing runs any more, so nothing waits for its time to run out.
+      expires_at: sql<Date>`CASE WHEN status = 'active' AND wrong_answers + 1 >= ${MAX_WRONG_ANSWERS} THEN least(expires_at, now()) ELSE expires_at END`,
     })
     .where("id", "=", claimId)
     .returning("wrong_answers")

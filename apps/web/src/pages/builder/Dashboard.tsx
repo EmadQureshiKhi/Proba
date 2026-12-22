@@ -180,7 +180,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
         {isLive ? <ReminderOffer title="Know when a step waits for you">Proba tells you when a tester hands something in, when your app isn't working for them, and when your wallet is needed.</ReminderOffer> : null}
 
         <section className="kpis" aria-label="Counts">
-          <Kpi label="Testers" value={c.counts.testers} sub={`of ${c.testerCap} places`} />
+          <Kpi label="Testers" value={c.counts.testers} sub={`of ${c.testerCap} places${c.counts.idle ? `, ${c.counts.idle} unused for a day` : ""}`} />
           <Kpi label="In review" value={c.counts.pendingReview} sub={c.counts.pendingReview ? "Waiting for you" : "All caught up"} tone={c.counts.pendingReview ? "attention" : undefined} />
           <Kpi label="Approved" value={c.counts.approved} />
           <Kpi label="Rejected" value={c.counts.rejected} sub="Reasons are public" />

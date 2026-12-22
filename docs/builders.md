@@ -169,6 +169,35 @@ You always look at late work yourself, also on a step Proba normally checks alon
 If you do not decide in time it is approved, like every other step.
 A step done once a day takes no late work.
 
+### Places
+
+Your campaign has as many places as you chose.
+A tester who does nothing for a day keeps no place from others: when the campaign is full, the next tester takes the place that was unused longest.
+A step in progress, a report that your app isn't working, a pause and anything handed in all keep the place.
+Somebody who lost their place can take one again while there is one.
+
+One tester has at most 3 steps in progress at a time, over all campaigns.
+A step started 3 times without being handed in opens for that tester again once those tries are a day old, or as soon as you answer their report that the app isn't working.
+A step done once a day has its own tries each day.
+
+### Your testers
+
+**Testers** lists everybody who joined: what they handed in, what was approved and paid, and how their steps went in all campaigns.
+The same facts stand next to their work in the review queue.
+Three things are pointed out, because they can mean one person with several accounts:
+
+- they share a browser with another tester of the campaign;
+- they joined from the same network as another tester;
+- you have signed in from their browser yourself. The public report counts these, without saying who.
+
+Families and offices share computers and networks, so look at the work before you decide.
+One browser can bring 3 accounts to a campaign on testnet and 1 on mainnet; an account counts for every browser it was used in.
+
+**Block tester** in the menu of a row stops somebody from joining your campaigns and from starting new steps in them, also with another account in the same browser.
+It never touches pay: what they handed in still waits for your decision, and a step in progress and daily steps they began can be finished.
+Their place is free for the next tester as soon as nothing of theirs is open.
+Your note about it is for you alone. You can unblock them at any time.
+
 ### The end
 
 A campaign ends by itself on the day shown at the top of its page.
