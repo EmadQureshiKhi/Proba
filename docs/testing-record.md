@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 292 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 51 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and passkey requests a browser refuses at once), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 294 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 63 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,13 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## Passkeys in every browser (22 Dec)
+
+- `passkeys.ts` drives the real sign-up, sign-in and unlock screens with virtual passkeys: a computer with its own unlock, one without (phone first), Telegram on Android and Instagram on iPhone (a link to a full browser before the form), a passkey without key support on testnet and under mainnet rules, a passkey Proba does not know, a refused unlock that offers another way, and a passkey that opens another wallet.
+- The same pages opened without errors in Firefox and in WebKit 26 at Mac and iPhone sizes.
+- Finding: under mainnet rules, a passkey that answered with a different key would have replaced the account's wallet with an empty one. No mainnet account was affected; the server now refuses the swap and the page says how to unlock the right wallet.
+- Finding: Retry on a wallet that failed to start did nothing; it now restarts the node.
 
 ## A page that leaves as a payout starts (17 Dec)
 

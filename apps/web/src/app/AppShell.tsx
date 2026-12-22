@@ -5,13 +5,13 @@ import { useOnline, useStreamEvents, useStreamStatus } from "../api/stream";
 import { campaigns as campaignsApi } from "../api/endpoints";
 import { useResource } from "../api/useResource";
 import { useAuth } from "../auth/AuthProvider";
-import { passkeyErrorMessage } from "../auth/ceremony";
 import { fmtUsdFromShannons, initials } from "../lib/format";
 import { chipFor } from "../wallet/phases";
 import { useWallet } from "../wallet/WalletProvider";
 import { Icon, type IconName } from "../ui/Icon";
 import { Logo } from "../ui/Logo";
 import { ErrorState, PageLoading } from "../ui/States";
+import { UnlockProblem } from "../ui/PasskeyRoutes";
 import { useToast } from "../ui/Toast";
 import { homeFor } from "./guards";
 import { isActive, navFor, TESTER_TABS, type NavGroup, type NavItem } from "./nav";
@@ -81,6 +81,7 @@ export function AppShell() {
             <MainnetBanner />
             {wide ? null : <PhoneBar groups={groups} />}
             <GlobalStrips />
+            <UnlockProblem />
             <main id="main" className="site-main" tabIndex={-1}>
               {content}
             </main>
@@ -338,13 +339,12 @@ function PublicBar({ loading }: { loading: boolean }) {
 function WalletChip({ detailed = false }: { detailed?: boolean }) {
   const { state, mode } = useWallet();
   const { unlockWallet, walletIssue } = useAuth();
-  const toast = useToast();
   const chip = chipFor(state);
   if (walletIssue) {
     return (
       <Link to="/wallet" className="wallet-chip problem">
         <span className="dot" aria-hidden="true" />
-        <span className="label-long">{walletIssue === "retired" ? "Wallet replaced" : "Set up wallet"}</span>
+        <span className="label-long">{walletIssue === "retired" ? "Wallet replaced" : walletIssue === "other_wallet" ? "Wallet locked" : "Set up wallet"}</span>
         <span className="label-short" aria-hidden="true">
           Wallet
         </span>
@@ -368,7 +368,7 @@ function WalletChip({ detailed = false }: { detailed?: boolean }) {
         type="button"
         className="wallet-chip locked"
         onClick={() => {
-          unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"));
+          void unlockWallet();
         }}
       >
         <Icon name="lock" size={14} />
@@ -473,7 +473,6 @@ function GlobalStrips() {
   const stream = useStreamStatus();
   const { status, me, newWallet, dismissNewWallet, unlockWallet } = useAuth();
   const { state } = useWallet();
-  const toast = useToast();
   // Only call it "reconnecting" if it lasts; a blip during a page load is not worth a banner.
   const [showReconnect, setShowReconnect] = useState(false);
   useEffect(() => {
@@ -525,7 +524,7 @@ function GlobalStrips() {
           tone="danger"
           icon="alert"
           action={
-            <button type="button" className="btn btn-sm" onClick={() => unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"))}>
+            <button type="button" className="btn btn-sm" onClick={() => void unlockWallet()}>
               Retry
             </button>
           }

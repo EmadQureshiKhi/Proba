@@ -404,6 +404,18 @@
     min-width: 0;
   }
 }
+/* A phone has room for the network switch and one action: pages reached from a link carry their own sign-up button. */
+@media (max-width: 480px) {
+  .public-bar-inner {
+    gap: var(--s2);
+  }
+  .public-actions .btn-primary {
+    display: none;
+  }
+  .public-bar .net-toggle.compact .net-opt {
+    padding: 0 9px;
+  }
+}
 
 /* Account */
 .account-menu {

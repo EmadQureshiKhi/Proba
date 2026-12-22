@@ -10,7 +10,9 @@ The mechanics behind each point are in [how the money moves](architecture.md).
   Proba's server verifies the passkey but never sees the PRF output or the keys.
 - On mainnet the derivation is fixed per passkey, so clearing site data or signing in on another device with a synced passkey brings back the same wallet.
   A mainnet wallet runs on one device at a time, so its channel never splits into two diverging copies.
-- A passkey without PRF cannot hold a mainnet wallet; on testnet such a device keeps a random key in that browser only and says so.
+- On mainnet the server never swaps an account's wallet for another: if a passkey answers with a different key (some phones do when used by QR code instead of on the phone itself), the wallet stays locked, its balance untouched, and the page asks to unlock the way the account was made.
+- Unlocking asks only for the signed-in account's own passkeys, so a second account's passkey never opens its wallet here.
+- A passkey without PRF cannot hold a mainnet wallet, so no mainnet account is made with one; on testnet such a device keeps a random key in that browser only and says so.
 
 ## Channel keys are backed up, encrypted
 

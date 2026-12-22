@@ -11,19 +11,27 @@
  * UI says so.
  */
 import type { MeDto, RegisterOptionsBody } from "@proba/shared";
-import { api } from "../api/client";
+import { api, ApiCallError } from "../api/client";
 import type { NodeKeys } from "../wallet/node";
 import { RULES } from "../lib/network";
 
 export interface PasskeyResult {
   me: MeDto;
-  /** Node keys derived from the passkey PRF; null when the authenticator does not support PRF. */
+  /** Node keys derived from the passkey PRF; null when they are not available, for the reason in `noKeys`. */
   keys: NodeKeys | null;
+  /**
+   * unsupported: this passkey cannot derive keys. later: it may, but the second prompt was closed or blocked, so the
+   * wallet stays locked until the user unlocks it (never a device key, which would be a different wallet).
+   */
+  noKeys?: "unsupported" | "later";
 }
 
-export interface PasskeySupport {
-  webauthn: boolean;
-  platformAuthenticator: boolean | null;
+/** Mainnet rules: the passkey was made but cannot hold a wallet, so no account was created with it. */
+export class PasskeyNoWalletError extends Error {
+  override readonly name = "PasskeyNoWalletError";
+  constructor() {
+    super("This passkey cannot hold a mainnet wallet.");
+  }
 }
 
 const SALT_STORAGE = "proba.wallet.prf-salt";
@@ -84,19 +92,6 @@ export function deviceKeys(accountId: string): NodeKeys {
   return { fiberKey: bytes.slice(0, 32), ckbKey: bytes.slice(32, 64) };
 }
 
-export async function passkeySupport(): Promise<PasskeySupport> {
-  const webauthn = typeof window !== "undefined" && "PublicKeyCredential" in window && window.isSecureContext;
-  let platformAuthenticator: boolean | null = null;
-  if (webauthn) {
-    try {
-      platformAuthenticator = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-    } catch {
-      platformAuthenticator = null;
-    }
-  }
-  return { webauthn, platformAuthenticator };
-}
-
 interface CreationOptionsJSON {
   rp: PublicKeyCredentialRpEntity;
   user: { id: string; name: string; displayName: string };
@@ -122,7 +117,7 @@ function prfInput(salt: Uint8Array) {
   return { prf: { eval: { first: buf(salt) } } } as AuthenticationExtensionsClientInputs;
 }
 
-/** Where the passkey lives: this device, or the user's phone (Chrome's QR code flow). */
+/** Where the passkey lives: this device, or the user's phone (the browser's QR code flow). */
 export type PasskeyVia = "device" | "phone";
 
 /**
@@ -183,16 +178,29 @@ function serializeCredential(cred: PublicKeyCredential): Record<string, unknown>
   return { id: cred.id, rawId: bytesToB64url(cred.rawId), type: cred.type, response, clientExtensionResults: {}, authenticatorAttachment: cred.authenticatorAttachment ?? undefined };
 }
 
-async function prfAssertion(credentialId: ArrayBuffer, salt: Uint8Array): Promise<ArrayBuffer | null> {
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: buf(crypto.getRandomValues(new Uint8Array(32))),
-      allowCredentials: [{ id: credentialId, type: "public-key" }],
-      userVerification: "required",
-      extensions: prfInput(salt),
-    },
-  })) as PublicKeyCredential | null;
-  return ((cred?.getClientExtensionResults() as PrfResults | undefined)?.prf?.results?.first) ?? null;
+/** Tell the browser or password manager to forget a passkey Proba has no account for (best effort, new browsers). */
+async function forgetPasskey(rpId: string, credentialId: string): Promise<void> {
+  const pkc = globalThis.PublicKeyCredential as unknown as { signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> } | undefined;
+  await pkc?.signalUnknownCredential?.({ rpId, credentialId }).catch(() => undefined);
+}
+
+const prfOutput = (cred: PublicKeyCredential | null): ArrayBuffer | null => (cred?.getClientExtensionResults() as PrfResults | undefined)?.prf?.results?.first ?? null;
+
+/** Ask the passkey just created for its key. Throws when the prompt was closed or blocked. */
+async function prfAssertion(rpId: string | undefined, created: PublicKeyCredential, salt: Uint8Array): Promise<ArrayBuffer | null> {
+  const r = created.response as AuthenticatorAttestationResponse;
+  const transports = (typeof r.getTransports === "function" ? r.getTransports() : []) as AuthenticatorTransport[];
+  return prfOutput(
+    (await navigator.credentials.get({
+      publicKey: {
+        challenge: buf(crypto.getRandomValues(new Uint8Array(32))),
+        rpId,
+        allowCredentials: [{ id: created.rawId, type: "public-key", ...(transports.length ? { transports } : {}) }],
+        userVerification: "required",
+        extensions: prfInput(salt),
+      },
+    })) as PublicKeyCredential | null,
+  );
 }
 
 export async function registerPasskey(input: RegisterOptionsBody, via: PasskeyVia = "device"): Promise<PasskeyResult> {
@@ -223,17 +231,31 @@ export async function registerPasskey(input: RegisterOptionsBody, via: PasskeyVi
     cred = (await ceremony(() => navigator.credentials.create({ publicKey: publicKey({ prf: {} } as AuthenticationExtensionsClientInputs) }))) as PublicKeyCredential | null;
   }
   if (!cred) throw new Error("Passkey creation was cancelled.");
+  let prf = prfOutput(cred);
+  let noKeys: PasskeyResult["noKeys"];
+  // Many authenticators give the key only when the passkey is used, and some do so without saying it at creation:
+  // a second touch settles it, so the wallet made now is the one every later unlock opens. Operators have no wallet.
+  if (!prf && !input.invite) {
+    try {
+      prf = await prfAssertion(options.rp.id, cred, salt);
+      if (!prf) noKeys = "unsupported";
+    } catch {
+      noKeys = "later";
+    }
+    // Real money never rests on this browser's storage, and an account that cannot hold a wallet is a dead end:
+    // say so before there is one, and let the user pick another place for the passkey.
+    if (noKeys === "unsupported" && RULES === "mainnet") {
+      if (options.rp.id) await forgetPasskey(options.rp.id, cred.id);
+      throw new PasskeyNoWalletError();
+    }
+  }
   await api("/api/auth/register/verify", { body: { response: serializeCredential(cred) } });
-  const ext = cred.getClientExtensionResults() as PrfResults;
-  let prf = ext.prf?.results?.first ?? null;
-  // Some authenticators only report PRF support at creation; a second touch evaluates it.
-  if (!prf && ext.prf?.enabled) prf = await prfAssertion(cred.rawId, salt).catch(() => null);
   const me = await api<MeDto>("/api/me");
-  return { me, keys: prf ? await deriveNodeKeys(prf) : null };
+  return { me, keys: prf ? await deriveNodeKeys(prf) : null, ...(noKeys ? { noKeys } : {}) };
 }
 
-export async function signInPasskey(via: PasskeyVia = "device"): Promise<PasskeyResult> {
-  const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { method: "POST" });
+async function assertPasskey(via: PasskeyVia, unlock: boolean): Promise<PasskeyResult> {
+  const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { body: { unlock } });
   const salt = deviceSalt();
   // No lighter retry here: signing in without the key derivation would open a different wallet.
   const cred = (await ceremony(() =>
@@ -243,7 +265,8 @@ export async function signInPasskey(via: PasskeyVia = "device"): Promise<Passkey
           challenge: buf(b64urlToBytes(options.challenge)),
           timeout: options.timeout,
           rpId: options.rpId,
-          allowCredentials: (options.allowCredentials ?? []).map((c) => ({ ...c, id: buf(b64urlToBytes(c.id)) })),
+          // By phone, the stored transports of a passkey made on this computer would hide the QR code.
+          allowCredentials: (options.allowCredentials ?? []).map((c) => ({ type: c.type, id: buf(b64urlToBytes(c.id)), ...(c.transports?.length && via === "device" ? { transports: c.transports } : {}) })),
           userVerification: options.userVerification ?? "required",
           extensions: prfInput(salt),
         },
@@ -252,27 +275,19 @@ export async function signInPasskey(via: PasskeyVia = "device"): Promise<Passkey
     }),
   )) as PublicKeyCredential | null;
   if (!cred) throw new Error("Sign-in was cancelled.");
-  await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
-  const prf = (cred.getClientExtensionResults() as PrfResults).prf?.results?.first ?? null;
+  try {
+    // Verifying opens the session of the passkey's own account, so keys never run under another account's session.
+    await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
+  } catch (err) {
+    if (err instanceof ApiCallError && err.code === "unknown_passkey" && options.rpId) await forgetPasskey(options.rpId, cred.id);
+    throw err;
+  }
+  const prf = prfOutput(cred);
   const me = await api<MeDto>("/api/me");
-  return { me, keys: prf ? await deriveNodeKeys(prf) : null };
+  return { me, keys: prf ? await deriveNodeKeys(prf) : null, ...(prf ? {} : { noKeys: "unsupported" as const }) };
 }
 
+export const signInPasskey = (via: PasskeyVia = "device"): Promise<PasskeyResult> => assertPasskey(via, false);
+
 /** Unlock the wallet of an already signed-in account (new tab, page reload): one passkey touch. */
-export async function unlockWallet(): Promise<NodeKeys | null> {
-  const { options } = await api<{ options: RequestOptionsJSON }>("/api/auth/login/options", { method: "POST" });
-  const salt = deviceSalt();
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: buf(b64urlToBytes(options.challenge)),
-      rpId: options.rpId,
-      userVerification: "required",
-      extensions: prfInput(salt),
-    },
-  })) as PublicKeyCredential | null;
-  if (!cred) return null;
-  // Verifying also refreshes the session, so a stale cookie cannot unlock another account's keys.
-  await api("/api/auth/login/verify", { body: { response: serializeCredential(cred) } });
-  const prf = (cred.getClientExtensionResults() as PrfResults).prf?.results?.first ?? null;
-  return prf ? deriveNodeKeys(prf) : null;
-}
+export const unlockWallet = (via: PasskeyVia = "device"): Promise<PasskeyResult> => assertPasskey(via, true);

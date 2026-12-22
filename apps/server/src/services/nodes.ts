@@ -45,8 +45,12 @@ export async function retireNode(tx: Tx, accountId: string, nodeId: string, newP
 /**
  * Register (or confirm) the account's browser node. A different pubkey means the browser lost its
  * node store: the old node is retired and payouts still waiting on it are asked for new invoices.
+ *
+ * `keepWallet` (mainnet rules): the wallet comes from the passkey alone, so a different pubkey is never a lost store.
+ * It means the passkey answered with a different key (some phones do when used by QR code instead of on the phone
+ * itself). Replacing would hide the wallet that holds the money, so it is refused.
  */
-export async function registerNode(db: Db, accountId: string, pubkeyIn: string, ckbAddress: string, network: Network = "testnet"): Promise<{ node: FiberNode; replaced: boolean }> {
+export async function registerNode(db: Db, accountId: string, pubkeyIn: string, ckbAddress: string, network: Network = "testnet", opts: { keepWallet?: boolean } = {}): Promise<{ node: FiberNode; replaced: boolean }> {
   const pubkey = normalisePubkey(pubkeyIn);
   if (!isAddressOn(network, ckbAddress)) throw badRequest("bad_address", `Expected a CKB ${network} address.`);
   return db.transaction().execute(async (tx) => {
@@ -54,6 +58,7 @@ export async function registerNode(db: Db, accountId: string, pubkeyIn: string, 
     if (owner && owner.account_id !== accountId) throw conflict("node_taken", "This wallet belongs to another account.");
     const current = await tx.selectFrom("fiber_node").selectAll().where("account_id", "=", accountId).where("retired_at", "is", null).forUpdate().executeTakeFirst();
     if (current?.pubkey === pubkey) return { node: current, replaced: false };
+    if (current && opts.keepWallet) throw conflict("other_wallet", "Your passkey opened a different wallet from the one on your account. Unlock it the way you did when you signed up.");
     if (owner) throw conflict("node_retired", "This wallet was retired for your account; reload Proba to set up a new one.");
     let replaced = false;
     if (current) {

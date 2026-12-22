@@ -38,7 +38,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post("/api/me/node", async (req) => {
     const account = await requireAccount(ctx, req);
     const body = z.object({ pubkey: z.string(), ckbAddress: z.string(), deviceId: DeviceId.optional() }).parse(req.body);
-    const { node, replaced } = await registerNode(ctx.db, account.id, body.pubkey, body.ckbAddress, ctx.env.PROBA_NETWORK);
+    const { node, replaced } = await registerNode(ctx.db, account.id, body.pubkey, body.ckbAddress, ctx.env.PROBA_NETWORK, { keepWallet: ctx.env.PROBA_POLICY === "mainnet" });
     await holdDevice(node.id, body.deviceId);
     return { pubkey: node.pubkey, ckbAddress: node.ckb_address, replaced };
   });

@@ -66,6 +66,20 @@ describe("mainnet configuration", () => {
   });
 });
 
+describe("a mainnet wallet is never swapped for another", () => {
+  it("refuses a different wallet for the same account, and keeps the one that holds the money", async () => {
+    const t = await makeTester(env.h, undefined, { node: false });
+    const wallet = { pubkey: `03${randomBytes(32).toString("hex")}`, ckbAddress: `ckb1${"q".repeat(46)}`, deviceId: "device-aaaaaaaaaaaaaaaa" };
+    expect((await call(env.h, "POST", "/api/me/node", { user: t, body: wallet })).status).toBe(200);
+    const other = await call(env.h, "POST", "/api/me/node", { user: t, body: { ...wallet, pubkey: `03${randomBytes(32).toString("hex")}` } });
+    expect(other.status).toBe(409);
+    expect((other.body as { error: { code: string } }).error.code).toBe("other_wallet");
+    const nodes = await env.h.db.selectFrom("fiber_node").selectAll().where("account_id", "=", t.accountId).execute();
+    expect(nodes.map((n) => [n.pubkey, n.retired_at])).toEqual([[wallet.pubkey, null]]);
+    expect((await call(env.h, "POST", "/api/me/node", { user: t, body: wallet })).status).toBe(200);
+  });
+});
+
 describe("mainnet deposits are paid from the tester's own earnings", () => {
   /** A tester whose wallet is registered but has no channel yet: their payouts wait. */
   async function testerWithoutChannel() {

@@ -31,6 +31,25 @@ afterAll(async () => h.close());
 const inject = (method: "GET" | "POST", url: string, cookie?: string, payload?: unknown) =>
   h.app.inject({ method, url, headers: cookie ? { cookie } : {}, ...(payload !== undefined ? { payload: payload as object } : {}) });
 
+describe("passkey options", () => {
+  const passkeyFor = (accountId: string, id: string) =>
+    h.db.insertInto("passkey").values({ account_id: accountId, credential_id: id, public_key: Buffer.from("k"), sign_count: 0, transports: ["internal", "hybrid"], prf_salt: Buffer.alloc(0) }).execute();
+
+  it("offers only the signed-in account's passkeys to unlock, and any passkey to sign in", async () => {
+    const a = await h.login("tester");
+    const b = await h.login("tester");
+    await passkeyFor(a.accountId, "cred-a");
+    await passkeyFor(b.accountId, "cred-b");
+    const unlock = await inject("POST", "/api/auth/login/options", a.cookie, { unlock: true });
+    expect(unlock.json().options.allowCredentials).toEqual([{ id: "cred-a", type: "public-key", transports: ["internal", "hybrid"] }]);
+    const signIn = await inject("POST", "/api/auth/login/options", a.cookie, {});
+    expect(signIn.json().options.allowCredentials ?? []).toEqual([]);
+    const stale = await inject("POST", "/api/auth/login/options", undefined, { unlock: true });
+    expect(stale.statusCode).toBe(200);
+    expect(stale.json().options.allowCredentials ?? []).toEqual([]);
+  });
+});
+
 describe("headers and health", () => {
   it("cross-origin isolates every response, including errors", async () => {
     for (const url of ["/api/health", "/api/me", "/api/nope"]) {
@@ -102,7 +121,8 @@ describe("auth routes", () => {
     const { options } = (await inject("POST", "/api/auth/login/options")).json();
     const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin: "http://localhost:42000" })).toString("base64url");
     const r = await inject("POST", "/api/auth/login/verify", undefined, { response: { id: "unknown", rawId: "unknown", type: "public-key", response: { clientDataJSON, authenticatorData: "AA", signature: "AA" }, clientExtensionResults: {} } });
-    expect(r.statusCode).toBe(401);
+    expect(r.statusCode).toBe(404);
+    expect(r.json().error.code).toBe("unknown_passkey");
   });
 
   it("logs out", async () => {

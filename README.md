@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 292 server, 51 web" src="https://img.shields.io/badge/tests-292%20server%20%C2%B7%2051%20web-b33a08">
+  <img alt="Tests: 294 server, 63 web" src="https://img.shields.io/badge/tests-294%20server%20%C2%B7%2063%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -79,7 +79,8 @@ Do this, and you should see this.
    You see a funded campaign, what each step pays in dollars and testnet CKB, and "Paid per approved step, in about a second".
 2. Tap **Join with a passkey**, enter any name, and confirm with your device's passkey (Touch ID, Windows Hello, Android screen lock).
    One passkey ceremony signs you in and unlocks your wallet; the passkey's PRF output derives your Fiber node keys in your browser.
-   PRF comes with passkeys saved to Google Password Manager, to iCloud Keychain on iOS 18 or macOS 15, or on a security key; any other passkey still works on testnet, with the wallet key kept in that browser.
+   Proba checks what the browser can do before you tap: a computer without its own unlock is offered the phone and a QR code first, and a page opened inside Telegram, X or Instagram gets a link to Chrome or Safari.
+   PRF comes with passkeys saved to Google Password Manager, to iCloud Keychain on iOS 18.4 or macOS 15.4, to Windows Hello on an up-to-date Windows 11, or on a security key; any other passkey still works on testnet, with the wallet key kept in that browser.
 3. Stay on the page.
    A checklist shows your wallet starting, getting free testnet CKB, and opening a private payment channel to the Proba hub.
    The wallet chip (in the sidebar, or the top bar on a phone) turns to **Wallet ready** in about 2 to 3 minutes; most of that is the funding transaction confirming on chain.
@@ -236,6 +237,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts custodial <app-node-pubkey>`: a tester on the custodial wallet earns a payout, then pays the app from that balance.
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
+- `npx tsx tests/e2e/passkeys.ts`: what each kind of browser and passkey is offered, in Chromium, Firefox and WebKit.
 - `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.
 - `npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>`: a budget far beyond the builder's wallet fails to lock; the builder changes the tranches, goes back to the steps with everything kept, lowers the budget, funds and publishes, rewords the live campaign from the campaign list, deletes an unpublished campaign and closes.
 - `npx tsx tests/e2e/journey-real.ts operator-invite <invite-url>`: an operator invite creates an operator account once and refuses a second use.

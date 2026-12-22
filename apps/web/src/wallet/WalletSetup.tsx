@@ -1,11 +1,10 @@
 import { useRef, useState } from "react";
 import { useAuth } from "../auth/AuthProvider";
-import { passkeyErrorMessage } from "../auth/ceremony";
+import { onHandheld } from "../auth/browser";
 import { Icon } from "../ui/Icon";
 import { Banner } from "../ui/States";
 import { NoPrfHelp } from "../ui/PasskeyHelp";
 import { Dialog } from "../ui/Dialog";
-import { useToast } from "../ui/Toast";
 import { SETUP_STEPS, setupIndex } from "./phases";
 import { useWallet } from "./WalletProvider";
 import { explorerTxUrl } from "@proba/shared";
@@ -21,7 +20,7 @@ import { ApiCallError } from "../api/client";
  */
 export function WalletAlternatives() {
   const { state, mode } = useWallet();
-  const { walletIssue, useCustodialWallet, setUpNewWallet } = useAuth();
+  const { walletIssue, useCustodialWallet, setUpNewWallet, unlockWallet } = useAuth();
   const [busy, setBusy] = useState(false);
   if (walletIssue === "retired") {
     return (
@@ -36,6 +35,29 @@ export function WalletAlternatives() {
         }
       >
         Your account now uses a newer wallet, so this one stopped. Set up a new wallet here and payouts queued for you come to it.
+      </Banner>
+    );
+  }
+  if (walletIssue === "other_wallet") {
+    return (
+      <Banner
+        tone="warn"
+        icon="lock"
+        title="Your passkey opened a different wallet"
+        actions={
+          <>
+            {onHandheld() ? null : (
+              <button type="button" className="btn btn-sm" onClick={() => void unlockWallet("phone")}>
+                Unlock with my phone
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => void unlockWallet("device")}>
+              Unlock on this device
+            </button>
+          </>
+        }
+      >
+        Your wallet and its balance are untouched. Some phones give a passkey a different key when it is used by QR code than on the phone itself, so unlock it the same way you signed up.
       </Banner>
     );
   }
@@ -79,7 +101,6 @@ export function WalletAlternatives() {
 export function WalletSetup({ compact = false, depositTarget }: { compact?: boolean; depositTarget?: bigint }) {
   const { state, mode } = useWallet();
   const { unlockWallet, walletIssue } = useAuth();
-  const toast = useToast();
   // On an error, keep the steps that finished ticked and mark the one that stopped.
   const lastIdx = useRef(0);
   const live = setupIndex(state.phase);
@@ -97,7 +118,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
         icon="lock"
         title="Your wallet is locked on this device"
         actions={
-          <button type="button" className="btn btn-sm" onClick={() => unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"))}>
+          <button type="button" className="btn btn-sm" onClick={() => void unlockWallet()}>
             Unlock wallet
           </button>
         }
@@ -113,7 +134,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
         icon="phone"
         title="Your wallet is open on another device"
         actions={
-          <button type="button" className="btn btn-sm" onClick={() => unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"))}>
+          <button type="button" className="btn btn-sm" onClick={() => void unlockWallet()}>
             Use it here
           </button>
         }
@@ -213,7 +234,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
         <p className="device-key-note small">
           <Icon name="key" size={16} />
           <span>
-            <strong>Wallet key kept in this browser.</strong> Your passkey cannot derive one here, so clearing this browser's data loses this wallet. Cash out first, or sign up again with a passkey saved to Google Password Manager, or to iCloud Keychain on iOS 18 or macOS 15.
+            <strong>Wallet key kept in this browser.</strong> Your passkey cannot derive one here, so clearing this browser's data loses this wallet. Cash out first, or sign up again with a passkey saved to Google Password Manager, or to iCloud Keychain on iOS 18.4 or macOS 15.4.
           </span>
         </p>
       ) : null}
@@ -227,7 +248,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
       ) : null}
       {state.phase === "error" ? (
         <Banner tone="danger" title="Setup stopped">
-          {state.error ?? "Something went wrong."}
+          {state.error ?? "Your wallet stopped before it was ready. Reload Proba to try again."}
         </Banner>
       ) : null}
       <WalletAlternatives />

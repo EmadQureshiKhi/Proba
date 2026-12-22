@@ -13,7 +13,10 @@ function fakeKeys(): NodeKeys {
 
 export const mockPasskeys: PasskeyApi = {
   async support() {
-    return { webauthn: true, platformAuthenticator: true };
+    // mock-inapp=Telegram and mock-route=phone|none show the other sign-up routes.
+    const q = new URLSearchParams(location.search);
+    const route = q.get("mock-route");
+    return { os: q.get("mock-inapp") ? "ios" : "windows", webauthn: route !== "none", platformAuthenticator: route !== "phone", phone: true, prf: true, inApp: q.get("mock-inapp") };
   },
   async register(input) {
     await sleep(900);
@@ -31,7 +34,8 @@ export const mockPasskeys: PasskeyApi = {
   },
   async unlock() {
     await sleep(700);
-    return settings.prf ? fakeKeys() : null;
+    const me = signInAs(getDb().sessionId ?? IDS.tester);
+    return { me, keys: settings.prf ? fakeKeys() : null };
   },
   deviceKeys() {
     return fakeKeys();

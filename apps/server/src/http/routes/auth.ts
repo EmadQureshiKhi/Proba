@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import { LoginVerifyBody, RegisterOptionsBody, RegisterVerifyBody } from "@proba/shared";
+import { LoginOptionsBody, LoginVerifyBody, RegisterOptionsBody, RegisterVerifyBody } from "@proba/shared";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Ctx } from "../../context.js";
-import { createSession, destroySession } from "../../services/auth.js";
+import { createSession, destroySession, sessionAccount } from "../../services/auth.js";
 import { authenticationOptions, registrationOptions, verifyAuthentication, verifyRegistration } from "../../services/webauthn.js";
 
 export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
@@ -21,7 +21,11 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
     return { accountId: account.id };
   });
 
-  app.post("/api/auth/login/options", limited, async (req) => ({ options: await authenticationOptions(ctx.db, ctx.env, req.headers.origin) }));
+  app.post("/api/auth/login/options", limited, async (req) => {
+    const { unlock } = LoginOptionsBody.parse(req.body ?? {});
+    const account = unlock ? await sessionAccount(ctx.db, req) : null;
+    return { options: await authenticationOptions(ctx.db, ctx.env, req.headers.origin, account?.id) };
+  });
 
   app.post("/api/auth/login/verify", limited, async (req, reply) => {
     const { response } = LoginVerifyBody.parse(req.body);

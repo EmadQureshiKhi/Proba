@@ -15,7 +15,7 @@ import {
 import type { Env } from "../config/env.js";
 import type { Db } from "../db/index.js";
 import type { Account } from "../db/types.js";
-import { badRequest, unauthorized } from "../http/errors.js";
+import { ApiError, badRequest, unauthorized } from "../http/errors.js";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const RP_NAME = "Proba";
@@ -135,9 +135,15 @@ export async function verifyRegistration(db: Db, env: Env, response: Registratio
   });
 }
 
-export async function authenticationOptions(db: Db, env: Env, requestOrigin?: string) {
+/** `accountId`: a signed-in account unlocking its wallet; the browser then offers that account's passkeys only. */
+export async function authenticationOptions(db: Db, env: Env, requestOrigin?: string, accountId?: string) {
   const { rpID } = rpConfig(env, requestOrigin);
-  const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
+  const own = accountId ? await db.selectFrom("passkey").select(["credential_id", "transports"]).where("account_id", "=", accountId).execute() : [];
+  const options = await generateAuthenticationOptions({
+    rpID,
+    userVerification: "required",
+    ...(own.length ? { allowCredentials: own.map((p) => ({ id: p.credential_id, transports: p.transports as never })) } : {}),
+  });
   await db.deleteFrom("webauthn_challenge").where("expires_at", "<", new Date()).execute();
   await db.insertInto("webauthn_challenge").values({ challenge: options.challenge, purpose: "login", expires_at: new Date(Date.now() + CHALLENGE_TTL_MS) }).execute();
   return options;
@@ -147,7 +153,8 @@ export async function verifyAuthentication(db: Db, env: Env, response: Authentic
   const challenge = challengeFromClientData(response.response?.clientDataJSON ?? "");
   await takeChallenge(db, challenge, "login");
   const passkey = await db.selectFrom("passkey").selectAll().where("credential_id", "=", response.id).executeTakeFirst();
-  if (!passkey) throw unauthorized();
+  // The passkey is real but no account here uses it: made on another Proba site, or its sign-up never finished.
+  if (!passkey) throw new ApiError(404, "unknown_passkey", "No Proba account on this site uses that passkey. Pick another passkey, or create an account.");
   const { rpIDs, origins } = rpConfig(env);
   let verified;
   try {

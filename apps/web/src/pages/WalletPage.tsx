@@ -178,7 +178,7 @@ export function WalletPage() {
                 <p className="device-key-note small">
                   <Icon name="key" size={16} />
                   <span>
-                    <strong>Wallet key kept in this browser.</strong> Your passkey cannot derive one here, so clearing this browser's data loses this wallet. Cash out first, or sign up again with a passkey saved to Google Password Manager, or to iCloud Keychain on iOS 18 or macOS 15.
+                    <strong>Wallet key kept in this browser.</strong> Your passkey cannot derive one here, so clearing this browser's data loses this wallet. Cash out first, or sign up again with a passkey saved to Google Password Manager, or to iCloud Keychain on iOS 18.4 or macOS 15.4.
                   </span>
                 </p>
               ) : null}

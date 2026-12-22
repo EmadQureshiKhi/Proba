@@ -20,6 +20,8 @@ export type RegisterOptionsBody = z.infer<typeof RegisterOptionsBody>;
 /** Response: { options: PublicKeyCredentialCreationOptionsJSON, prfSalt: base64url } */
 export const RegisterVerifyBody = z.object({ response: z.record(z.string(), z.unknown()) });
 /** Response: { options: PublicKeyCredentialRequestOptionsJSON, prfSalt: base64url } */
+/** `unlock`: ask only for the signed-in account's own passkeys, so its wallet never opens with another account's. */
+export const LoginOptionsBody = z.object({ unlock: z.boolean().optional() });
 export const LoginVerifyBody = z.object({ response: z.record(z.string(), z.unknown()) });
 
 export interface MeDto {

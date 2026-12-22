@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import type { PasskeySupport } from "../auth/passkey";
+import { passkeyRoute, type PasskeySupport } from "../auth/browser";
 import { useAuth } from "../auth/AuthProvider";
-import { passkeyErrorDetail, passkeyErrorMessage, passkeyRefused, type PasskeyVia } from "../auth/ceremony";
+import { passkeyHasNoWallet, type PasskeyVia } from "../auth/ceremony";
 import { homeFor, useTitle } from "../app/guards";
 import { allCountries } from "../lib/format";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { LogoMark } from "../ui/Logo";
-import { Banner } from "../ui/States";
-import { NoPrfHelp } from "../ui/PasskeyHelp";
+import { NoPrfHelp, NoWalletPasskey } from "../ui/PasskeyHelp";
+import { BrowserWalletNote, LeaveBrowser, PasskeyButtons, PasskeyProblem, SiteHint } from "../ui/PasskeyRoutes";
 import { RULES } from "../lib/network";
 
 function safeNext(next: string | null): string | null {
@@ -23,7 +23,7 @@ function useSupport(): PasskeySupport | null {
     passkeys
       .support()
       .then(setS)
-      .catch(() => setS({ webauthn: typeof PublicKeyCredential !== "undefined", platformAuthenticator: null }));
+      .catch(() => setS({ os: "other", webauthn: typeof PublicKeyCredential !== "undefined", platformAuthenticator: null, phone: null, prf: null, inApp: null }));
   }, [passkeys]);
   return s;
 }
@@ -72,8 +72,8 @@ export function SignUp() {
   const [name, setName] = useState("");
   const [country, setCountry] = useState("");
   const [errors, setErrors] = useState<{ role?: string; name?: string }>({});
-  const [formError, setFormError] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<{ detail: string | null } | null>(null);
+  const [problem, setProblem] = useState<unknown>(null);
+  const [stay, setStay] = useState(false);
   const flow = useSignupFlow();
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || (flow !== null && !flow.done);
@@ -112,7 +112,7 @@ export function SignUp() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    await create("device");
+    await create(support && passkeyRoute(support) === "phone" ? "phone" : "device");
   }
 
   async function create(via: PasskeyVia) {
@@ -127,8 +127,7 @@ export function SignUp() {
       return;
     }
     setSubmitting(true);
-    setFormError(null);
-    setRefusal(null);
+    setProblem(null);
     const dest = destination(as);
     setSignupFlow({ dest, deviceKey: false, done: false });
     try {
@@ -136,8 +135,7 @@ export function SignUp() {
       setSignupFlow({ dest, deviceKey: r.deviceKey && !invite, done: true });
     } catch (err) {
       setSignupFlow(null);
-      setFormError(passkeyErrorMessage(err));
-      if (passkeyRefused(err)) setRefusal({ detail: passkeyErrorDetail(err) });
+      setProblem(err);
     } finally {
       setSubmitting(false);
     }
@@ -167,6 +165,11 @@ export function SignUp() {
     );
   }
 
+  const route = support ? passkeyRoute(support) : null;
+  if (support && !busy && status !== "signed_in" && ((route === "in_app" && !stay) || route === "none")) {
+    return <LeavePage title={invite ? "Set up your operator account" : "Create your Proba account"} support={support} onStay={() => setStay(true)} />;
+  }
+
   return (
     <div className="page auth-page">
       <div className="card auth-card">
@@ -180,11 +183,6 @@ export function SignUp() {
                 : "One account, one role. Testers get a wallet in this browser; builders fund campaigns from theirs."}
             </p>
           </div>
-          {support && !support.webauthn ? (
-            <Banner tone="danger" title="This browser cannot use passkeys">
-              Use desktop Chrome or Android Chrome to sign up.
-            </Banner>
-          ) : null}
           {invite ? null : (
             <fieldset className="fieldset" aria-describedby={errors.role ? "role-err" : undefined}>
               <legend className="field-label">I want to</legend>
@@ -231,16 +229,9 @@ export function SignUp() {
             </select>
           </Field>
           <PasskeyNote wallet={!invite} />
-          {formError ? (
-            <div className="form-error" role="alert">
-              {formError}
-            </div>
-          ) : null}
-          {refusal ? <PhoneFallback detail={refusal.detail} busy={busy} onPhone={() => void create("phone")} /> : null}
-          <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
-            {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="fingerprint" size={20} />}
-            {busy ? "Waiting for your passkey" : "Create passkey and continue"}
-          </button>
+          {invite ? null : <BrowserWalletNote support={support} />}
+          {problem ? passkeyHasNoWallet(problem) ? <NoWalletPasskey /> : <PasskeyProblem error={problem} /> : null}
+          <PasskeyButtons support={support} busy={busy} label="Create passkey and continue" submit onGo={(via) => void create(via)} />
           <p className="small ink-2 center">
             Already have an account? <Link to={`/signin${next ? `?next=${encodeURIComponent(next)}` : ""}`}>Sign in</Link>
           </p>
@@ -257,28 +248,28 @@ export function SignIn() {
   const { signIn, status, me } = useAuth();
   const support = useSupport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<unknown>(null);
+  const [stay, setStay] = useState(false);
   const next = safeNext(params.get("next"));
 
   useEffect(() => {
     if (status === "signed_in" && me && !busy) navigate(next ?? homeFor(me.account.role), { replace: true });
   }, [status, me, busy, next, navigate]);
 
-  const [refusal, setRefusal] = useState<{ detail: string | null } | null>(null);
-
   async function go(via: PasskeyVia = "device") {
     setBusy(true);
-    setError(null);
-    setRefusal(null);
+    setProblem(null);
     try {
       const m = await signIn(via);
       navigate(next ?? homeFor(m.account.role), { replace: true });
     } catch (err) {
-      setError(passkeyErrorMessage(err));
-      if (passkeyRefused(err)) setRefusal({ detail: passkeyErrorDetail(err) });
+      setProblem(err);
       setBusy(false);
     }
   }
+
+  const route = support ? passkeyRoute(support) : null;
+  if (support && !busy && ((route === "in_app" && !stay) || route === "none")) return <LeavePage title="Sign in to Proba" support={support} onStay={() => setStay(true)} />;
 
   return (
     <div className="page auth-page">
@@ -289,22 +280,14 @@ export function SignIn() {
             <h1>Sign in to Proba</h1>
             <p className="ink-2">Use the passkey you created on this device or one synced to it.</p>
           </div>
-          {support && !support.webauthn ? (
-            <Banner tone="danger" title="This browser cannot use passkeys">
-              Use desktop Chrome or Android Chrome to sign in.
-            </Banner>
-          ) : null}
           <PasskeyNote />
-          {error ? (
-            <div className="form-error" role="alert">
-              {error}
-            </div>
-          ) : null}
-          {refusal ? <PhoneFallback detail={refusal.detail} busy={busy} onPhone={() => void go("phone")} /> : null}
-          <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void go()} disabled={busy}>
-            {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="fingerprint" size={20} />}
-            {busy ? "Waiting for your passkey" : "Sign in with passkey"}
-          </button>
+          {problem ? <PasskeyProblem error={problem} signingIn /> : null}
+          <PasskeyButtons support={support} busy={busy} label="Sign in with passkey" onGo={(via) => void go(via)} />
+          {problem ? null : (
+            <p className="small ink-2">
+              <SiteHint />
+            </p>
+          )}
           <p className="small ink-2 center">
             New to Proba? <Link to={`/signup${next ? `?next=${encodeURIComponent(next)}` : ""}`}>Create an account</Link>
           </p>
@@ -314,19 +297,19 @@ export function SignIn() {
   );
 }
 
-/**
- * Shown when this computer refused to open its passkey window: the passkey can live on the user's phone instead
- * (Chrome shows a QR code to scan), and what the browser said is kept small for a report.
- */
-function PhoneFallback({ detail, busy, onPhone }: { detail: string | null; busy: boolean; onPhone: () => void }) {
+/** This browser cannot make or use the passkey: the way out, before any form is filled in. */
+function LeavePage({ title, support, onStay }: { title: string; support: PasskeySupport; onStay: () => void }) {
   return (
-    <div className="stack stack-2">
-      <button type="button" className="btn btn-block" onClick={onPhone} disabled={busy}>
-        <Icon name="phone" size={18} />
-        Use my phone instead
-      </button>
-      <p className="small ink-2">Chrome shows a QR code: scan it with your phone and confirm there. You can also open this page in Chrome on your phone.</p>
-      {detail ? <p className="xsmall muted mono passkey-detail">Browser said: {detail}</p> : null}
+    <div className="page auth-page">
+      <div className="card auth-card">
+        <div className="card-body stack stack-5">
+          <div className="stack stack-2">
+            <LogoMark size={32} />
+            <h1>{title}</h1>
+          </div>
+          <LeaveBrowser support={support} onStay={onStay} />
+        </div>
+      </div>
     </div>
   );
 }

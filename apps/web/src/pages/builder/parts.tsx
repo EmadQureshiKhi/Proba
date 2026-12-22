@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { campaigns as campaignsApi } from "../../api/endpoints";
 import { useAuth } from "../../auth/AuthProvider";
-import { passkeyErrorMessage } from "../../auth/ceremony";
 import { fmtDateTime, sentence, toBig } from "../../lib/format";
 import { SETUP_STEPS, setupIndex } from "../../wallet/phases";
 import { useWallet } from "../../wallet/WalletProvider";
@@ -14,7 +13,6 @@ import { Money } from "../../ui/Money";
 import { QrCode } from "../../ui/QrCode";
 import { Banner } from "../../ui/States";
 import { CampaignStatus, MockTag, TrancheStatus } from "../../ui/Status";
-import { useToast } from "../../ui/Toast";
 
 /** Labels a campaign carries wherever it appears: demo clock, sample merchant, demo-mode steps. */
 export function CampaignTags({ c }: { c: BuilderCampaignDto | { demo: boolean; clockSpeed: number; appNodePubkey: string | null; sampleMerchant?: boolean; steps: Array<{ kind: string }> } }) {
@@ -224,7 +222,6 @@ export function TrancheList({ tranches, rate, progress, onRetry }: { tranches: T
 export function SettlingBanner({ walletReady }: { walletReady: boolean }) {
   const { unlockWallet } = useAuth();
   const { state } = useWallet();
-  const toast = useToast();
   if (walletReady) {
     return (
       <Banner tone="info" icon="refresh" title="Releasing the next tranche">
@@ -239,7 +236,7 @@ export function SettlingBanner({ walletReady }: { walletReady: boolean }) {
       title="Open Proba to release the next tranche"
       actions={
         state.phase === "locked" ? (
-          <button type="button" className="btn btn-sm" onClick={() => unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"))}>
+          <button type="button" className="btn btn-sm" onClick={() => void unlockWallet()}>
             Unlock wallet
           </button>
         ) : undefined
@@ -254,7 +251,6 @@ export function SettlingBanner({ walletReady }: { walletReady: boolean }) {
 export function WalletGate({ action, children, depositTarget }: { action: string; children?: ReactNode; depositTarget?: bigint }) {
   const { state } = useWallet();
   const { unlockWallet, walletIssue } = useAuth();
-  const toast = useToast();
   if (walletIssue) return <WalletAlternatives />;
   if (state.phase === "ready") return <>{children}</>;
   if (state.phase === "locked") {
@@ -264,7 +260,7 @@ export function WalletGate({ action, children, depositTarget }: { action: string
         icon="lock"
         title="Unlock your wallet"
         actions={
-          <button type="button" className="btn btn-sm" onClick={() => unlockWallet().catch((e: unknown) => toast(passkeyErrorMessage(e), "alert"))}>
+          <button type="button" className="btn btn-sm" onClick={() => void unlockWallet()}>
             Unlock
           </button>
         }

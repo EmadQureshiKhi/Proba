@@ -7,6 +7,7 @@
 #   PROBA_DEMO_URL=...     testnet only: the demo site, linked from the landing
 #   PROBA_LIVE_URL=...     demo only: the live site, linked from the demo's bar
 #   PROBA_SITE_URL=...     this site's own address: writes robots.txt and sitemap.xml for it and copies llms.txt
+#   PROBA_OLD_URL=...      the address this site used before its domain, linked at sign-in (passkeys stay on the site they were made on)
 #   PROBA_SITEMAP_PATHS=.. extra paths for the sitemap, space-separated (public campaign and report pages)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -22,7 +23,7 @@ if [ "$NET" = demo ]; then
   VITE_PROBA_MOCK=1 VITE_PROBA_DEMO=1 VITE_PROBA_NETWORK=testnet VITE_PROBA_LIVE_URL="${PROBA_LIVE_URL:-}" npx vite build --outDir "$OUT" --emptyOutDir
   grep -v '"source": "/api/' "$ROOT/deploy/vercel/vercel.json" > "$OUT/vercel.json"
 else
-  VITE_PROBA_NETWORK="$NET" VITE_PROBA_OTHER_NETWORK_URL="${PROBA_OTHER_URL:-}" VITE_PROBA_DEMO_URL="${PROBA_DEMO_URL:-}" npx vite build
+  VITE_PROBA_NETWORK="$NET" VITE_PROBA_OTHER_NETWORK_URL="${PROBA_OTHER_URL:-}" VITE_PROBA_DEMO_URL="${PROBA_DEMO_URL:-}" VITE_PROBA_OLD_SITE_URL="${PROBA_OLD_URL:-}" npx vite build
   cp -R "$ROOT/apps/web/dist/." "$OUT/"
 fi
 if [ "$NET" = demo ]; then
@@ -53,3 +54,14 @@ if [ "$NET" != testnet ] && [ ! -f "$PROJECT" ]; then
 fi
 vercel deploy --yes "$@"
 [ -f "$OUT/.vercel/project.json" ] && cp "$OUT/.vercel/project.json" "$PROJECT"
+
+# A deploy can end without changing the site: check that the address really serves this build.
+if [[ " $* " == *" --prod "* && -n "${PROBA_SITE_URL:-}" ]]; then
+  BUILT="$(grep -oE 'index-[^"]*\.js' "$OUT/index.html" | head -1)"
+  for _ in $(seq 1 20); do
+    if curl -fsS "$PROBA_SITE_URL/?deploy=$RANDOM" | grep -qF "$BUILT"; then echo "live: $PROBA_SITE_URL serves $BUILT"; exit 0; fi
+    sleep 3
+  done
+  echo "NOT LIVE: $PROBA_SITE_URL does not serve $BUILT" >&2
+  exit 1
+fi

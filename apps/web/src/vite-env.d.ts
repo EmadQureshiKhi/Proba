@@ -11,6 +11,8 @@ interface ImportMetaEnv {
   readonly VITE_PROBA_RULES?: string;
   /** The other network's deployment, linked from the network switcher. */
   readonly VITE_PROBA_OTHER_NETWORK_URL?: string;
+  /** The address this site used before its domain; passkeys made there still work only there. */
+  readonly VITE_PROBA_OLD_SITE_URL?: string;
   /** "1" on the sample-data demo site (a mock build): shows its bar with the view switcher. */
   readonly VITE_PROBA_DEMO?: string;
   /** The demo site's link back to the live site. */

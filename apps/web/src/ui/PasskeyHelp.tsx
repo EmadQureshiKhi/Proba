@@ -9,10 +9,10 @@ function PrfSteps() {
   return (
     <ol className="prf-steps">
       <li>
-        <strong>Chrome or Edge:</strong> when the browser asks where to save the passkey, choose Google Password Manager, or use an Android phone by scanning the QR code.
+        <strong>Chrome or Edge:</strong> when the browser asks where to save the passkey, choose Google Password Manager, or use an Android phone by scanning the QR code. Windows Hello has it on Windows 11 with the February 2026 update or later, in a current Chrome.
       </li>
       <li>
-        <strong>iPhone, iPad or Mac:</strong> iCloud Keychain passkeys offer it from iOS 18 and macOS 15 Sequoia, in Safari or Chrome. An older Mac can scan the QR code with an iPhone on iOS 18 instead.
+        <strong>iPhone, iPad or Mac:</strong> iCloud Keychain passkeys offer it from iOS 18.4 and macOS 15.4, in Safari or Chrome.
       </li>
       <li>
         <strong>Security key:</strong> a key with the hmac-secret extension, such as a current YubiKey, works in any of these browsers.
@@ -29,6 +29,24 @@ function StartAgain() {
       <Icon name="refresh" size={16} />
       Sign out and sign up again
     </button>
+  );
+}
+
+/** Mainnet, at sign-up: the passkey just made cannot hold a wallet, so Proba made no account with it. */
+export function NoWalletPasskey() {
+  return (
+    <Banner tone="warn" icon="key" title="That passkey can't hold a mainnet wallet">
+      <p>On mainnet your wallet's keys come from your passkey, so clearing this browser never loses real CKB. The one you just made does not offer that (the WebAuthn PRF extension), so Proba made no account with it. If your device still lists it, you can delete it.</p>
+      <p className="strong prf-lead">Continue again below and save the passkey somewhere that has it:</p>
+      <PrfSteps />
+      {OTHER_NETWORK_URL ? (
+        <div className="row prf-actions">
+          <a className="btn btn-ghost btn-sm" href={`${OTHER_NETWORK_URL}/signup`}>
+            Try Proba on testnet
+          </a>
+        </div>
+      ) : null}
+    </Banner>
   );
 }
 

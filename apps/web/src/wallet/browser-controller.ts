@@ -38,6 +38,14 @@ export class WalletRetiredError extends Error {
   }
 }
 
+/** Mainnet rules: the passkey answered with another key, so this is not the wallet on the account. */
+export class WalletMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WalletMismatchError";
+  }
+}
+
 async function fingerprint(keys: NodeKeys): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", keys.fiberKey as unknown as ArrayBuffer);
   return [...new Uint8Array(d).slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -73,7 +81,11 @@ export class BrowserWalletController implements WalletController {
   }
 
   async start(keys: NodeKeys, opts: { deviceKey?: boolean } = {}): Promise<void> {
-    if (this.node) return;
+    if (this.node) {
+      // Trying again after setup stopped: begin from a clean node, or the retry would do nothing.
+      if (this.state.phase !== "error") return;
+      await this.shutDown();
+    }
     this.keys = { keys, opts };
     this.stopTakeover();
     this.set({ ...LOCKED_STATE, phase: "starting", detail: "Starting your wallet", deviceKey: Boolean(opts.deviceKey) });
@@ -102,6 +114,12 @@ export class BrowserWalletController implements WalletController {
       } catch (err) {
         if (err instanceof ApiCallError && err.code === "node_retired") throw new WalletRetiredError();
         if (err instanceof ApiCallError && err.code === "wallet_open_elsewhere") return this.yieldToOtherDevice();
+        if (err instanceof ApiCallError && err.code === "other_wallet") {
+          // Stop it: a wallet that is not the account's must not run, and the next unlock starts the right one.
+          await this.shutDown();
+          this.set({ ...LOCKED_STATE });
+          throw new WalletMismatchError(err.message);
+        }
         throw err;
       }
       if ((await this.ensureChannel(node)) === "ready") this.set({ phase: "ready", detail: null, error: null });
@@ -110,7 +128,7 @@ export class BrowserWalletController implements WalletController {
       await this.presence().catch(() => undefined);
       await this.fulfilInvoiceRequests().catch(() => undefined);
     } catch (err) {
-      this.set({ phase: "error", error: (err as Error).message, detail: null });
+      if (!(err instanceof WalletMismatchError)) this.set({ phase: "error", error: (err as Error).message, detail: null });
       throw err;
     }
   }
@@ -124,8 +142,8 @@ export class BrowserWalletController implements WalletController {
     }
   }
 
-  /** Mainnet rules: the wallet runs on another device; stop here so two copies never diverge. */
-  private async yieldToOtherDevice(): Promise<void> {
+  /** Stop the node and everything around it, and let go of this wallet's lock. */
+  private async shutDown(): Promise<void> {
     this.watchPage(false);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
@@ -136,6 +154,11 @@ export class BrowserWalletController implements WalletController {
     await node?.stop().catch(() => undefined);
     this.release?.();
     this.release = null;
+  }
+
+  /** Mainnet rules: the wallet runs on another device; stop here so two copies never diverge. */
+  private async yieldToOtherDevice(): Promise<void> {
+    await this.shutDown();
     this.set({ ...LOCKED_STATE, phase: "other_device", detail: "Your wallet is open on another device" });
     // Take over by itself once the other device has been quiet long enough: the server says so by accepting this
     // device's presence. While the other device keeps reporting, this one keeps waiting.
@@ -592,18 +615,9 @@ export class BrowserWalletController implements WalletController {
   async stop(): Promise<void> {
     // Signing out or locking stops the node: say goodbye first, as a closing page does.
     if (this.node) this.goodbye();
-    this.watchPage(false);
     this.stopTakeover();
     this.keys = null;
-    for (const t of this.timers) clearInterval(t);
-    this.timers = [];
-    this.events?.close();
-    this.events = null;
-    const node = this.node;
-    this.node = null;
-    await node?.stop().catch(() => undefined);
-    this.release?.();
-    this.release = null;
+    await this.shutDown();
     this.set({ ...LOCKED_STATE });
   }
 
