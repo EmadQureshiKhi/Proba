@@ -505,16 +505,8 @@ function GlobalStrips() {
         </Strip>
       ) : null}
       {usesWallet && state.phase === "other_tab" ? (
-        <Strip
-          tone="warn"
-          icon="tabs"
-          action={
-            <button type="button" className="btn btn-sm" onClick={() => location.reload()}>
-              Use this tab
-            </button>
-          }
-        >
-          <strong>Proba is open in another tab.</strong> Your wallet runs there. Close the other tab, then use this one.
+        <Strip tone="warn" icon="tabs">
+          <strong>Proba is open in another tab.</strong> Your wallet runs there. Close that tab and it opens here by itself.
         </Strip>
       ) : null}
       {usesWallet && state.phase === "other_device" ? (

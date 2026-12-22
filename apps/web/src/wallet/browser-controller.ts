@@ -15,7 +15,7 @@ import { backUpChannels, listBackups } from "./channel-backup";
 import { claimChannel } from "./channel-restore";
 import type { ChannelDto, InvoiceRequestDto } from "@proba/shared";
 import { ChannelGaveUpError, ChannelNotFundedError, NEGOTIATING, WalletNode, reopenDelayMs, sleep, type ChannelView, type HubSide, type NodeKeys } from "./node";
-import { acquireNodeLock } from "./leader";
+import { acquireNodeLock, nodeLockFree } from "./leader";
 import { LOCKED_STATE, type PayResult, type WalletController, type WalletState } from "./controller";
 import { NETWORK } from "../lib/network";
 import { deviceId } from "../lib/device";
@@ -82,7 +82,23 @@ export class BrowserWalletController implements WalletController {
     for (const l of this.listeners) l(this.state);
   }
 
-  async start(keys: NodeKeys, opts: { deviceKey?: boolean } = {}): Promise<void> {
+  private starting: Promise<void> | null = null;
+  /** Goes up whenever the wallet stops: a start that was still on its way then ends by itself. */
+  private stops = 0;
+
+  /**
+   * One start at a time. Unlock pressed while sign-in is still starting the wallet joins that start: a second one
+   * would find this wallet's lock taken (by the first), and say that Proba is open in another tab.
+   */
+  start(keys: NodeKeys, opts: { deviceKey?: boolean } = {}): Promise<void> {
+    if (this.starting) return this.starting;
+    const run = this.run(keys, opts).finally(() => {
+      if (this.starting === run) this.starting = null;
+    });
+    return (this.starting = run);
+  }
+
+  private async run(keys: NodeKeys, opts: { deviceKey?: boolean }): Promise<void> {
     if (this.node) {
       // Trying again after setup stopped: begin from a clean node, or the retry would do nothing.
       if (this.state.phase !== "error") return;
@@ -90,25 +106,17 @@ export class BrowserWalletController implements WalletController {
     }
     this.keys = { keys, opts };
     this.stopTakeover();
+    const stops = this.stops;
+    const left = () => this.stops !== stops;
     this.set({ ...LOCKED_STATE, phase: "starting", detail: "Starting your wallet", deviceKey: Boolean(opts.deviceKey) });
     try {
-      this.release = await acquireNodeLock(this.opts.accountId);
-      if (!this.release) {
-        this.set({ phase: "other_tab", detail: "Proba is open in another tab" });
-        return;
-      }
-      const hub = await api<HubInfo>("/api/hub");
-      if (hub.network !== NETWORK) throw new Error(`This page is built for ${NETWORK} but the server runs ${hub.network}. Reload Proba.`);
-      this.hub = hub;
-      setDisplayRate(hub.ckbUsdRate);
-      // The channel's keys live only in this browser's storage: ask the browser not to evict it under pressure.
-      void navigator.storage?.persist?.().catch(() => false);
-      this.dbPrefix = `/proba-${await fingerprint(keys)}`;
-      const node = new WalletNode(hub, this.dbPrefix);
-      await node.start(keys);
-      this.node = node;
+      const boot = this.boot(keys, left);
+      this.booting = boot;
+      const node = await boot.finally(() => (this.booting = null));
+      if (!node) return;
       this.set({ phase: "connecting", pubkey: node.pubkey, ckbAddress: node.ckbAddress, detail: "Connecting to the Proba hub" });
       await node.ensureConnected();
+      if (left()) return;
       this.set({ online: true, phase: "registering", detail: "Registering your wallet" });
       try {
         const reg = await api<{ replaced: boolean }>("/api/me/node", { body: { pubkey: node.pubkey, ckbAddress: node.ckbAddress, deviceId: deviceId() } });
@@ -124,15 +132,70 @@ export class BrowserWalletController implements WalletController {
         }
         throw err;
       }
-      if ((await this.ensureChannel(node)) === "ready") this.set({ phase: "ready", detail: null, error: null });
+      const channel = await this.ensureChannel(node);
+      if (left()) return;
+      if (channel === "ready") this.set({ phase: "ready", detail: null, error: null });
       await this.refreshChannel();
+      if (left()) return;
       this.startLoops();
       await this.presence().catch(() => undefined);
       await this.fulfilInvoiceRequests().catch(() => undefined);
     } catch (err) {
+      // Signed out or locked meanwhile: what the stopped node complains about is nobody's problem.
+      if (left() && !(err instanceof WalletMismatchError)) return;
       if (!(err instanceof WalletMismatchError)) this.set({ phase: "error", error: (err as Error).message, detail: null });
       throw err;
     }
+  }
+
+  private booting: Promise<WalletNode | null> | null = null;
+
+  /**
+   * Take this wallet's lock and start its node. Only a wallet that runs keeps the lock: when the start fails, or the
+   * wallet was stopped meanwhile, it goes back at once, or the next try would find it taken by nobody. Null: not started.
+   */
+  private async boot(keys: NodeKeys, left: () => boolean): Promise<WalletNode | null> {
+    const release = await acquireNodeLock(this.opts.accountId);
+    if (!release) {
+      if (!left()) this.waitForOtherTab();
+      return null;
+    }
+    try {
+      const hub = await api<HubInfo>("/api/hub");
+      if (left()) return null;
+      if (hub.network !== NETWORK) throw new Error(`This page is built for ${NETWORK} but the server runs ${hub.network}. Reload Proba.`);
+      this.hub = hub;
+      setDisplayRate(hub.ckbUsdRate);
+      // The channel's keys live only in this browser's storage: ask the browser not to evict it under pressure.
+      void navigator.storage?.persist?.().catch(() => false);
+      this.dbPrefix = `/proba-${await fingerprint(keys)}`;
+      const node = new WalletNode(hub, this.dbPrefix);
+      await node.start(keys);
+      if (left()) {
+        await node.stop();
+        return null;
+      }
+      this.node = node;
+      this.release = release;
+      return node;
+    } finally {
+      if (this.release !== release) release();
+    }
+  }
+
+  private otherTab: AbortController | null = null;
+
+  /** Another tab runs this wallet: say so, and start here as soon as that tab closes or signs out. */
+  private waitForOtherTab(): void {
+    this.set({ phase: "other_tab", detail: "Proba is open in another tab" });
+    const waiting = new AbortController();
+    this.otherTab = waiting;
+    void nodeLockFree(this.opts.accountId, waiting.signal).then(
+      () => {
+        if (!waiting.signal.aborted && this.keys && this.state.phase === "other_tab") void this.start(this.keys.keys, this.keys.opts).catch(() => undefined);
+      },
+      () => undefined,
+    );
   }
 
   /** Presence heartbeat; under mainnet rules it also keeps this device the wallet's holder. */
@@ -146,6 +209,10 @@ export class BrowserWalletController implements WalletController {
 
   /** Stop the node and everything around it, and let go of this wallet's lock. */
   private async shutDown(): Promise<void> {
+    this.stops++;
+    this.otherTab?.abort();
+    // A node that is just booting stops itself and gives the lock back; the next wallet has to wait for that.
+    await Promise.race([this.booting?.catch(() => undefined), sleep(this.booting ? 15_000 : 0)]);
     this.watchPage(false);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];

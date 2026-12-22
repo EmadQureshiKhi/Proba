@@ -106,7 +106,7 @@ export function AuthProvider({ passkeys, children }: { passkeys: PasskeyApi; chi
       knownPubkey.current = null;
       setWalletIssue(null);
       const c = await bind({ accountId: m.account.id, role: m.account.role, mode: "custodial" });
-      void c.start(NO_KEYS).catch(() => undefined);
+      void c?.start(NO_KEYS).catch(() => undefined);
     },
     [bind],
   );
@@ -131,7 +131,7 @@ export function AuthProvider({ passkeys, children }: { passkeys: PasskeyApi; chi
       knownPubkey.current = m.node && !m.node.custodial ? m.node.pubkey.replace(/^0x/, "") : null;
       const c = await bind({ accountId: m.account.id, role: m.account.role, mode: "browser" });
       // Setup runs in the background; the wallet's own state reports progress and errors.
-      void c.start(keys ?? passkeys.deviceKeys(m.account.id), { deviceKey: !keys }).catch((err: unknown) => {
+      void c?.start(keys ?? passkeys.deviceKeys(m.account.id), { deviceKey: !keys }).catch((err: unknown) => {
         const name = (err as { name?: string })?.name;
         if (name === "WalletRetiredError") setWalletIssue("retired");
         if (name === "WalletMismatchError") setWalletIssue("other_wallet");

@@ -278,7 +278,7 @@ export function WalletGate({ action, children, depositTarget }: { action: string
   if (state.phase === "other_tab") {
     return (
       <Banner tone="warn" icon="tabs" title="Proba is open in another tab">
-        Your wallet runs in that tab. {action} from there, or close it and reload this one.
+        Your wallet runs in that tab. {action} from there, or close it and your wallet opens here by itself.
       </Banner>
     );
   }

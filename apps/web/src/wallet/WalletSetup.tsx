@@ -164,7 +164,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
     if (compact) return null;
     return (
       <Banner tone="warn" icon="tabs" title="Proba is open in another tab">
-        Your wallet runs there. Close the other tab, then reload this one.
+        Your wallet runs there. Close that tab and it opens here by itself.
       </Banner>
     );
   }

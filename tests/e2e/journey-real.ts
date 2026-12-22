@@ -897,24 +897,50 @@ async function custodial(appPubkey: string) {
 /** Sign out and back in with the same passkey: the same wallet (node public key) comes back and unlocks. */
 async function signInAgain() {
   const { ctx, page } = await profile("tester-signin");
+  // The wallet's code is the largest download: on a slow line it takes a while, and nobody may be told to unlock meanwhile.
+  await page.route(/browser-controller/, async (route) => {
+    await new Promise((r) => setTimeout(r, 8000));
+    await route.continue();
+  });
   await page.goto(`${BASE}/signup?role=tester`);
   await page.getByLabel("Display name").fill("Returning Tester");
   await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.locator(".wallet-chip")).toContainText("Starting wallet", { timeout: 6000 });
+  await snap(page, "si-loading");
   await waitWalletReady(page);
-  await nav(page, "Wallet");
-  const key = page.locator("dd").filter({ hasText: /^0[23][0-9a-f]{20}/ }).first();
-  const before = (await key.innerText()).replace(/\s+/g, "");
-  await page.getByRole("button", { name: "Returning Tester" }).click();
-  await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page.getByRole("link", { name: "Sign in" }).first()).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("link", { name: "Sign in" }).first().click();
-  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  const pubkey = async () => {
+    await nav(page, "Wallet");
+    return (await page.locator("dd").filter({ hasText: /^0[23][0-9a-f]{20}/ }).first().innerText({ timeout: 30_000 })).replace(/\s+/g, "");
+  };
+  const signOut = async () => {
+    await page.getByRole("button", { name: "Returning Tester" }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await expect(page.getByRole("link", { name: "Sign in" }).first()).toBeVisible({ timeout: 30_000 });
+  };
+  const signIn = async () => {
+    await page.getByRole("link", { name: "Sign in" }).first().click();
+    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  };
+  const before = await pubkey();
+  await signOut();
+  await signIn();
   await waitWalletReady(page);
-  await nav(page, "Wallet");
-  const after = (await key.innerText()).replace(/\s+/g, "");
-  if (after !== before) throw new Error(`wallet changed after sign-in: ${before} -> ${after}`);
+  if ((await pubkey()) !== before) throw new Error("wallet changed after sign-in");
   console.log("  same wallet after signing back in");
   await snap(page, "si-wallet");
+  // Out again while the wallet is still starting, and straight back in: nothing may be left holding it.
+  await signOut();
+  for (const pause of [0, 400, 1500]) {
+    await signIn();
+    await expect(page.getByRole("button", { name: "Returning Tester" })).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(pause);
+    console.log(`  signs out ${pause} ms after signing in: ${(await page.locator(".wallet-chip").first().innerText()).replace(/\s+/g, " ")}`);
+    await signOut();
+  }
+  await signIn();
+  await waitWalletReady(page, 60_000);
+  if ((await pubkey()) !== before) throw new Error("wallet changed after signing out in the middle");
+  console.log("  same wallet after signing out while it was starting");
   await ctx.close();
 }
 

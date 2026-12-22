@@ -1,10 +1,10 @@
-/** The controller in place before anyone signs in: always locked, never touches a node. */
+/** The controller in place while there is no wallet: before anyone signs in, and while its code loads or when it did not. */
 import { LOCKED_STATE, type PayResult, type WalletController, type WalletState } from "./controller";
 
 const MESSAGE = "Your wallet is locked. Sign in or unlock it first.";
 
 export class IdleWalletController implements WalletController {
-  private readonly state: WalletState = { ...LOCKED_STATE };
+  constructor(private readonly state: WalletState = { ...LOCKED_STATE }) {}
 
   getState(): WalletState {
     return this.state;
