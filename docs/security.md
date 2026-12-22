@@ -58,6 +58,8 @@ What each side trusts Proba to do, and how it is checked:
 
 ## Evidence and privacy
 
+- A payment step passes only with an invoice the app's own node signed; an unsigned invoice, one signed by another key, or one that names the app as a second payee is refused.
+  So is a receipt from before the tester started the step.
 - Each payout invoice is issued by the tester's own node and carries the evidence hash in its description, so the paid preimage proves which evidence was paid for.
 - The server re-checks evidence hashes and lengths, refuses evidence it has seen before, and keeps a hash-chained ledger anyone can verify from its export.
 - Recordings are personal data: testers can delete their own once the step is decided, operators can delete one on request, and every recording is deleted 30 days after its campaign closes. The evidence hash stays on the public report.

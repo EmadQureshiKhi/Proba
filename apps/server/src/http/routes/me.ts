@@ -10,6 +10,7 @@ import { ckbClient } from "../../ckb/l1.js";
 import { appendLedger } from "../../services/ledger.js";
 import { sql } from "../../db/index.js";
 import { InvoiceRejected } from "../../services/payouts.js";
+import { closeChannels } from "../../services/recovery.js";
 
 /** Each side of a Fiber channel keeps 100 CKB in reserve; a close returns it with the balance. */
 const CHANNEL_RESERVE_SHANNONS = 100n * 100_000_000n;
@@ -211,17 +212,18 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     const sending = await ctx.db.selectFrom("payout").select("id").where("payee_pubkey", "=", node.pubkey).where("status", "=", "sending").executeTakeFirst();
     if (sending) throw conflict("payment_in_flight", "A payout to you is being sent right now. Try again in a minute.");
     const now = new Date();
-    const claimed = await ctx.db
-      .updateTable("fiber_node")
-      .set({ recovery_requested_at: now })
-      .where("id", "=", node.id)
-      .where((eb) => eb.or([eb("recovery_requested_at", "is", null), eb("recovery_requested_at", "<", new Date(now.getTime() - 10 * 60_000))]))
-      .executeTakeFirst();
-    if (claimed.numUpdatedRows !== 1n) throw conflict("recovery_in_progress", "Your old channel is already closing.");
-    for (const c of open) await ctx.hub.closeChannel(c.channelId, true);
     // The wallet's side, reserve included: claimed back from the backup, or left locked with the old channel.
     const side = open.reduce((a, c) => a + c.remoteBalance + CHANNEL_RESERVE_SHANNONS, 0n);
+    // Recorded before the first close, in one transaction: if the hub's answer is lost, the wallet still knows which
+    // channels to claim, and the channel-closes job finishes the closing.
     await ctx.db.transaction().execute(async (tx) => {
+      const claimed = await tx
+        .updateTable("fiber_node")
+        .set({ recovery_requested_at: now })
+        .where("id", "=", node.id)
+        .where((eb) => eb.or([eb("recovery_requested_at", "is", null), eb("recovery_requested_at", "<", new Date(now.getTime() - 10 * 60_000))]))
+        .executeTakeFirst();
+      if (claimed.numUpdatedRows !== 1n) throw conflict("recovery_in_progress", "Your old channel is already closing.");
       await appendLedger(tx, {
         campaignId: null,
         type: restore ? "wallet.channel_restoring" : "wallet.channel_abandoned",
@@ -232,6 +234,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
       });
       await closeSponsorships(tx, account.id);
     });
+    await closeChannels(ctx.hub, open.map((c) => c.channelId), (msg, err) => req.log.error({ err }, msg));
     return restore ? { closing: open.length, restoring: true, shannons: side.toString() } : { closing: open.length, strandedShannons: side.toString() };
   });
 

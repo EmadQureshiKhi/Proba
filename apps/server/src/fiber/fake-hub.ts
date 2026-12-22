@@ -14,6 +14,9 @@ export interface FakeInvoiceFields {
   description: string;
   payeePubkey: string;
   hashAlgorithm?: "sha256" | "ckb_hash";
+  /** False for an invoice without a signature, which anyone can write in any payee's name. */
+  signed?: boolean;
+  udt?: boolean;
   expiresInS?: number;
   createdAt?: Date;
   /** Preimage known to the payee; the fake hub reveals it on a successful payment. */
@@ -121,6 +124,8 @@ export class FakeHub implements HubFiber {
       createdAt,
       expiresAt: new Date(createdAt.getTime() + (f.expiresInS ?? 7 * 86_400) * 1000),
       payeePubkey: f.payeePubkey,
+      signed: f.signed ?? true,
+      udt: f.udt ?? false,
       hashAlgorithm: f.hashAlgorithm ?? "sha256",
       finalExpiryDeltaMs: 9_600_000n,
     };

@@ -2,11 +2,11 @@
 
 Proba was built against the real Fiber network from day one.
 Every number below comes from a run on CKB testnet with fnn v0.10.1 nodes and fiber-js 0.10.1 browser nodes, through the real screens unless it says otherwise.
-Runs happened between 13 and 17 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
+Runs happened between 13 and 22 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
 
 ## Automated suites
 
-- Server: 272 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Server: 292 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 51 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and passkey requests a browser refuses at once), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -19,6 +19,16 @@ Runs happened between 13 and 17 December 2026, on a local stack and on the hoste
 - A tab closed with payouts queued: all five waited, then paid within 4 to 6 s of reopening.
 - A tab closed 40, 120 and 250 ms after the hub started a payout, offline for 25 s: one send each time, paid on reopen, no force-close.
 - A burst of 30 approvals at once: 1.4 s median and 2.7 s p95 from approval to paid, no HTTP 429.
+
+## Forged payment proofs (22 Dec)
+
+- Finding: fnn v0.10.1's `parse_invoice` accepts an unsigned invoice, so a tester could write one in the app's name with a secret of their own. A second forgery signed the invoice with the tester's key and named the app as a second payee.
+- Reproduced on the local testnet stack with invoices built by Fiber's own library: both were approved and paid 815 testnet CKB. None of the payment proofs on the hosted networks was forged.
+- Fix: a proof counts only when the app's node signed the invoice, and a repeated invoice field is read as fnn reads it.
+- The same drill after the fix: unsigned, two payees (in both orders), another signer and no payee were all refused, for the sample shop and for an app with its own node; a browser wallet that really paid the app was approved and paid.
+- Server tests replay the node's recorded answers to each forgery.
+- A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
+- An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
 
 ## A page that leaves as a payout starts (17 Dec)
 

@@ -100,6 +100,17 @@ describe("custodial wallet", () => {
     expect(await custody.balance(tester)).toBe(50n * CKB);
   });
 
+  it("spends a payout that has just arrived, before the periodic credit check has run", async () => {
+    const account = (await h.login("tester")).accountId;
+    await custody.enable(account);
+    const credit = await custody.issueInvoice(account, 50n * CKB, "just paid");
+    node.paid.add(credit.paymentHash);
+    const { paymentHash, preimage } = newPreimage();
+    const paid = await custody.pay(account, fakeInvoice({ amount: 10n * CKB, paymentHash, preimage, description: "app purchase", payeePubkey: "02".padEnd(66, "9") }), h.hub.pubkey);
+    expect(paid.status).toBe("Success");
+    expect(await custody.balance(account)).toBe(40n * CKB - 1000n);
+  });
+
   it("pays from the balance, refuses overdrafts, and returns a failed payment's amount", async () => {
     const big = newPreimage();
     const tooMuch = fakeInvoice({ amount: 60n * CKB, paymentHash: big.paymentHash, description: "app", payeePubkey: "02".padEnd(66, "4") });

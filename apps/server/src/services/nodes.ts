@@ -167,15 +167,16 @@ export async function sponsorNode(
     return { txHash: existing.tx_hash, status: existing.status, amountShannons: existing.amount_shannons };
   }
   const id = claimed.newId;
+  let coveredPaid: Payout[];
+  let sent: string;
   try {
     const { txHash } = await pool.sponsor(node.ckb_address);
-    const coveredPaid = await db.transaction().execute(async (tx) => {
+    sent = txHash;
+    coveredPaid = await db.transaction().execute(async (tx) => {
       await tx.updateTable("sponsorship").set({ status: "sent", tx_hash: txHash }).where("id", "=", id).execute();
       await appendLedger(tx, { campaignId: null, type: "sponsorship.sent", refId: id, data: { node: node.pubkey, txHash, amountShannons: pool.amount.toString(), fromEarnings: Boolean(limits.fromEarnings) } });
       return limits.fromEarnings ? applyDeposit(tx, accountId, id, pool.amount, txHash) : [];
     });
-    if (limits.onDepositPaid) for (const p of coveredPaid) await limits.onDepositPaid(p);
-    return { txHash, status: "sent", amountShannons: pool.amount };
   } catch (err) {
     await db.updateTable("sponsorship").set({ status: "failed", error: (err as Error).message }).where("id", "=", id).execute();
     if (err instanceof SponsorPoolEmptyError) {
@@ -188,6 +189,10 @@ export async function sponsorNode(
     }
     throw err;
   }
+  // Outside the catch above: the money has left, so nothing after this may mark the top-up failed (a failed one is
+  // sent again). Settling the tranche these payouts used is also done by the deadline guard and at close.
+  for (const p of coveredPaid) await limits.onDepositPaid?.(p).catch((err: unknown) => console.error("after a deposit paid a payout", err));
+  return { txHash: sent, status: "sent", amountShannons: pool.amount };
 }
 
 /** Refresh a sent sponsorship's status from the chain. */

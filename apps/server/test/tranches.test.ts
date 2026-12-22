@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createHarness, type Harness } from "./harness.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
+import { RpcTransportError } from "../src/fiber/rpc.js";
 import { PayoutService } from "../src/services/payouts.js";
 import { TrancheService, holdPlan, sha256Hex } from "../src/services/tranches.js";
 import { SecretBox } from "../src/services/secrets.js";
@@ -84,6 +85,19 @@ describe("hold plan", () => {
 });
 
 describe("tranche service", () => {
+  it("never leaves more than the budget to pay when the hub stops answering half way through", async () => {
+    const c = await campaign(100n, 10);
+    const issue = h.hub.newHoldInvoice.bind(h.hub);
+    let n = 0;
+    const down = vi.spyOn(h.hub, "newHoldInvoice").mockImplementation((p) => (++n === 2 ? Promise.reject(new RpcTransportError("new_invoice", "timeout", "timed out")) : issue(p)));
+    await expect(tranches.requestTranches(c.id, builderId, 3)).rejects.toBeInstanceOf(RpcTransportError);
+    down.mockRestore();
+    const retried = await tranches.requestTranches(c.id, builderId, 3);
+    const payable = await h.db.selectFrom("tranche").select(["id"]).where("campaign_id", "=", c.id).where("status", "in", ["requested", "received"]).execute();
+    expect(payable.map((t) => t.id).sort()).toEqual(retried.map((t) => t.id).sort());
+    expect((await h.db.selectFrom("campaign").select(["status", "tranche_count"]).where("id", "=", c.id).executeTakeFirstOrThrow())).toEqual({ status: "funding", tranche_count: 3 });
+  });
+
   it("splits the budget into tranches, seals preimages and moves the campaign to funding", async () => {
     const c = await campaign(100n, 10); // budget 1,000 CKB
     const created = await tranches.requestTranches(c.id, builderId, 3);

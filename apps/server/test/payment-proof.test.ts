@@ -2,9 +2,10 @@
  * make_payment proofs are spent once platform-wide, whatever the encoding: the payment hash is claimed inside the
  * submission transaction, and the evidence hash is computed over the normalised proof.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { paymentProofEvidenceSha256, type BuilderCampaignDto, type SubmissionDetailDto } from "@proba/shared";
-import { call, claim, enroll, liveCampaign, makeTester, setup, stepOf, testerInvoice, type TestEnv, type Tester, type User } from "./fixtures.js";
+import { call, claim, errorCode, enroll, liveCampaign, makeTester, setup, stepOf, testerInvoice, type TestEnv, type Tester, type User } from "./fixtures.js";
+import { RpcTransportError } from "../src/fiber/rpc.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
 import { SampleMerchant } from "../src/services/merchant.js";
 
@@ -116,5 +117,57 @@ describe("payment proof reuse", () => {
     const row = await env.h.db.selectFrom("submission").select(["payment_proof", "evidence_sha256"]).where("id", "=", r.body.id).executeTakeFirstOrThrow();
     expect(row.payment_proof).toEqual({ invoice: pay.invoice, preimage: pay.preimage, paymentHash: pay.paymentHash });
     expect(row.evidence_sha256).toBe(await paymentProofEvidenceSha256({ invoice: pay.invoice, preimage: pay.preimage }));
+  });
+});
+
+describe("forged payment proofs", () => {
+  const forge = (patch: { signed?: boolean; payeePubkey?: string }) => {
+    const p = newPreimage();
+    return { invoice: fakeInvoice({ amount: 10n * 100_000_000n, paymentHash: p.paymentHash, payeePubkey: APP_NODE, description: "test purchase", ...patch }), preimage: p.preimage };
+  };
+
+  it("never approves or pays an invoice the app did not sign, and the tester can still prove a real payment", async () => {
+    const { t, claimId } = await claimedTester();
+    for (const proof of [forge({ signed: false }), forge({ payeePubkey: t.pubkey }), forge({ signed: false, payeePubkey: t.pubkey })]) {
+      const r = await submitProof(t, claimId, proof);
+      expect(r.status).toBe(400);
+      expect(errorCode(r)).toBe("payment_not_verified");
+      expect(r.raw).toContain("not issued by the app under test");
+    }
+    expect(await env.h.db.selectFrom("submission").select("id").where("claim_id", "=", claimId).execute()).toEqual([]);
+    const real = appPayment();
+    expect((await submitProof(t, claimId, { invoice: real.invoice, preimage: real.preimage })).body.status).toBe("approved");
+  });
+
+  it("refuses a receipt from before the tester started the step", async () => {
+    const { t, claimId } = await claimedTester();
+    const p = newPreimage();
+    const invoice = fakeInvoice({ amount: 10n * 100_000_000n, paymentHash: p.paymentHash, payeePubkey: APP_NODE, description: "last month", createdAt: new Date(Date.now() - 30 * 86_400_000) });
+    const r = await submitProof(t, claimId, { invoice, preimage: p.preimage });
+    expect(errorCode(r)).toBe("payment_not_verified");
+    expect(r.raw).toContain("older than this step");
+  });
+
+  it("refuses an unsigned payout invoice", async () => {
+    const { t, claimId } = await claimedTester();
+    const pay = appPayment();
+    const proof = { invoice: pay.invoice, preimage: pay.preimage };
+    const evidenceSha256 = await paymentProofEvidenceSha256(proof);
+    const inv = testerInvoice(t, campaign.id, claimId, evidenceSha256, BigInt(stepOf(campaign, "make_payment").payoutShannons), { signed: false });
+    const r = await call(env.h, "POST", `/api/claims/${claimId}/submit`, { user: t, body: { evidenceSha256, payoutInvoice: inv.invoice, paymentProof: proof } });
+    expect(errorCode(r)).toBe("wrong_payee");
+  });
+
+  it("asks the tester to try again when Proba's node does not answer, and keeps the claim open", async () => {
+    const { t, claimId } = await claimedTester();
+    const pay = appPayment();
+    // Only the app's invoice fails: the payout invoice is checked first, on another path.
+    const parse = env.h.hub.parseInvoice.bind(env.h.hub);
+    const down = vi.spyOn(env.h.hub, "parseInvoice").mockImplementation((i) => (i === pay.invoice ? Promise.reject(new RpcTransportError("parse_invoice", "timeout", "timed out")) : parse(i)));
+    const r = await submitProof(t, claimId, { invoice: pay.invoice, preimage: pay.preimage });
+    down.mockRestore();
+    expect(r.status).toBe(503);
+    expect(errorCode(r)).toBe("node_unavailable");
+    expect((await submitProof(t, claimId, { invoice: pay.invoice, preimage: pay.preimage })).body.status).toBe("approved");
   });
 });

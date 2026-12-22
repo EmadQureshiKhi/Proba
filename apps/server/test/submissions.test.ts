@@ -47,7 +47,7 @@ class FakePaymentSteps implements PaymentSteps {
   async invoiceForClaim(_c: Campaign, claimId: string) {
     return { invoice: `fake-app-invoice:${claimId}`, amountShannons: 1n * CKB };
   }
-  async verifyProof(_c: Campaign, _claimId: string, proof: PaymentProof) {
+  async verifyProof(_c: Campaign, _claim: { id: string }, proof: PaymentProof) {
     if (!proof.invoice.startsWith("fake-app-invoice:")) return { ok: false as const, reason: "not the app's invoice" };
     const hash = `0x${createHash("sha256").update(Buffer.from(proof.preimage.slice(2), "hex")).digest("hex")}`;
     if (this.used.has(hash)) return { ok: false as const, reason: "payment already used" };

@@ -2,7 +2,7 @@
  * Seams between the campaign domain and the Fiber-facing services.
  * The tranche service implements CampaignFunding; the sample-merchant service implements PaymentSteps.
  */
-import type { Campaign } from "../db/types.js";
+import type { Campaign, Claim } from "../db/types.js";
 
 export interface CampaignFunding {
   /**
@@ -23,8 +23,8 @@ export interface PaymentSteps {
   invoiceForClaim(campaign: Campaign, claimId: string): Promise<{ invoice: string; amountShannons: bigint }>;
   /**
    * Verify a make_payment proof: the preimage matches the invoice's payment hash under its hash algorithm, the
-   * payee is the campaign's app node, and a sample-merchant invoice was issued for this claim. Returns the payment
-   * hash. Reuse is not checked here: the submission transaction claims the hash in payment_proof_seen.
+   * campaign's app node signed it, for CKB, after the claim started; a sample-merchant invoice also names the claim.
+   * Returns the payment hash. Reuse is not checked here: the submission transaction claims the hash in payment_proof_seen.
    */
-  verifyProof(campaign: Campaign, claimId: string, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }>;
+  verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }>;
 }

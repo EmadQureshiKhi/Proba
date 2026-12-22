@@ -19,8 +19,20 @@ export interface ParsedInvoice {
   createdAt: Date;
   expiresAt: Date | null;
   payeePubkey: string | null;
+  /**
+   * The invoice carries a signature, which fnn has checked against `payeePubkey`. fnn's parse_invoice also accepts
+   * unsigned invoices, whose payee and every other field anyone can write: see `issuedBy`.
+   */
+  signed: boolean;
+  /** Asks for another token (a UDT) rather than CKB; its amount is then not in shannons. */
+  udt: boolean;
   hashAlgorithm: HashAlgorithm;
   finalExpiryDeltaMs: bigint | null;
+}
+
+/** True only when the node `pubkey` really issued this invoice: it names that node as payee and carries its signature. */
+export function issuedBy(parsed: Pick<ParsedInvoice, "payeePubkey" | "signed">, pubkey: string): boolean {
+  return parsed.signed && parsed.payeePubkey !== null && parsed.payeePubkey.toLowerCase() === pubkey.replace(/^0x/i, "").toLowerCase();
 }
 
 export interface PaymentState {
@@ -110,16 +122,27 @@ const date = (msHex: unknown): Date => new Date(Number(big(msHex)));
 
 type Attr = Record<string, unknown>;
 
+/**
+ * The shape of a Fiber invoice: network prefix, amount, separator, then data that cannot be shorter than its payment
+ * hash and signature. Checked before asking fnn: v0.10.1 panics on a signed invoice with no data and drops the
+ * connection, which would read as a node that is down.
+ */
+const INVOICE_RE = /^fib[btd]\d*1[ac-hj-np-z02-9]{150,}$/i;
+
 export function normaliseInvoice(invoiceAddress: string, raw: {
   currency: string;
   amount?: string | null;
+  signature?: string | null;
   data: { timestamp: string; payment_hash: string; attrs: Attr[] };
 }): ParsedInvoice {
-  const attrs: Record<string, unknown> = {};
+  const attrs: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const a of raw.data.attrs) {
     for (const [k, v] of Object.entries(a)) {
       // fnn emits snake_case keys; older fiber-js typings show PascalCase. Accept both.
-      attrs[k.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase()] = v;
+      // The first of a repeated attribute counts, as in fnn: it checks the signature against the first payee key and
+      // pays that one, so an invoice naming a second payee must never read as that payee's.
+      const key = k.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+      if (!(key in attrs)) attrs[key] = v;
     }
   }
   const createdAt = date(raw.data.timestamp);
@@ -134,6 +157,8 @@ export function normaliseInvoice(invoiceAddress: string, raw: {
     createdAt,
     expiresAt: expiry === undefined ? null : new Date(createdAt.getTime() + Number(durationSeconds(expiry)) * 1000),
     payeePubkey: typeof attrs.payee_public_key === "string" ? attrs.payee_public_key.replace(/^0x/, "") : null,
+    udt: attrs.udt_script !== undefined,
+    signed: typeof raw.signature === "string" && raw.signature.length > 0,
     hashAlgorithm: algo === "sha256" || algo === "1" ? "sha256" : "ckb_hash",
     finalExpiryDeltaMs: attrs.final_htlc_minimum_expiry_delta === undefined ? null : big(attrs.final_htlc_minimum_expiry_delta),
   };
@@ -239,6 +264,7 @@ export class RpcHub implements HubFiber {
   }
 
   async parseInvoice(invoice: string): Promise<ParsedInvoice> {
+    if (!INVOICE_RE.test(invoice)) throw new RpcRemoteError("parse_invoice", -32602, "not a Fiber invoice");
     const r = await this.rpc.call<{ invoice: Parameters<typeof normaliseInvoice>[1] }>("parse_invoice", [{ invoice }]);
     return normaliseInvoice(invoice, r.invoice);
   }

@@ -126,6 +126,14 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     const steps = await this.db.selectFrom("step_def").select(["kind"]).where("campaign_id", "=", campaignId).execute();
     const longestTimeoutS = Math.max(0, ...steps.map((s) => STEP_RULES[s.kind].autoApproveAfterS ?? 0));
     const plan = holdPlan(campaign, longestTimeoutS);
+    // A draft has no active tranche unless an earlier request stopped half way (the hub did not answer). Those would
+    // come on top of the ones made now, and the builder would lock more than the budget: cancel them first.
+    if (campaign.status === "draft") {
+      const stray = await this.db.selectFrom("tranche").selectAll().where("campaign_id", "=", campaignId).where("status", "not in", ENDED).orderBy("idx").execute();
+      for (const t of stray) {
+        if (!(await this.cancelHold(t, "funding restarted"))) throw conflict("holds_pending", "Proba could not cancel an earlier hold just now. Nothing was changed; please try again in a minute.");
+      }
+    }
     const existing = await this.db.selectFrom("tranche").select(["idx", "status"]).where("campaign_id", "=", campaignId).orderBy("idx", "desc").execute();
     // Holds cancelled by a budget change, or that expired or failed, no longer count; their numbers are not reused.
     const activeCount = existing.filter((t) => !ENDED.includes(t.status)).length;

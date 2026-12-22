@@ -89,7 +89,8 @@ With no Received tranche left, nothing is fronted.
 ## make_payment steps
 
 The tester's node pays the app's own invoice through the hub as a trampoline (a browser node has no network graph).
-The preimage it learns proves the payment; Proba checks it under the invoice's own hash algorithm (SHA-256 or CKB's blake2b), checks the payee is the campaign's app node, and accepts each payment hash once.
+The preimage it learns proves the payment; Proba checks it under the invoice's own hash algorithm (SHA-256 or CKB's blake2b), checks that the campaign's app node signed the invoice, and accepts each payment hash once.
+fnn's `parse_invoice` also reads unsigned invoices, and checks a signature against the first payee key it finds, so Proba requires the signature and reads the same first key.
 Measured: browser node to sample merchant through the hub in 0.69 s.
 
 ## Mainnet rules

@@ -280,9 +280,13 @@ export class CustodyService {
     const invoice = invoiceIn.trim();
     const parsed = await this.hub.parseInvoice(invoice);
     if (parsed.currency !== NETWORK_INFO[this.hub.network].invoiceCurrency) throw badRequest("wrong_network", "This invoice is for another network.");
+    if (parsed.udt) throw badRequest("wrong_asset", "This invoice asks for another token, not CKB.");
     const amount = parsed.amount;
     if (!amount || amount <= 0n) throw badRequest("bad_amount", "The invoice has no amount.");
     const maxFee = amount / 100n + 1000n;
+    // A payout shows as paid the moment the hub sends it, up to one refresh before it is credited here: look for money
+    // that has just arrived before calling the balance too low.
+    if ((await this.balance(accountId)) < amount + maxFee) await this.refresh(accountId);
     let entryId: string;
     try {
       entryId = await this.db.transaction().execute(async (tx) => {

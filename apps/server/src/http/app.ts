@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import { ZodError } from "zod";
 import type { Ctx } from "../context.js";
+import { RpcTransportError } from "../fiber/rpc.js";
 import { ApiError } from "./errors.js";
 import { hubRoutes } from "./routes/hub.js";
 import { meRoutes } from "./routes/me.js";
@@ -57,6 +58,9 @@ export async function buildApp(ctx: Ctx, extraRoutes: RouteModule[] = []): Promi
       return reply.status(status).send({ error: { code: "request_error", message: (err as Error).message } });
     }
     app.log.error(err);
+    if (err instanceof RpcTransportError) {
+      return reply.status(503).send({ error: { code: "node_unavailable", message: "Proba's Fiber node is not answering right now. Try again in a minute." } });
+    }
     return reply.status(500).send({ error: { code: "internal", message: "Something went wrong on our side." } });
   });
 

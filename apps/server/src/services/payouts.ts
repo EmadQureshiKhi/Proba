@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import type { Db, Tx } from "../db/index.js";
 import { sql } from "../db/index.js";
 import type { Payout, PayoutStatus } from "../db/types.js";
-import type { HubFiber, ParsedInvoice, PaymentState } from "../fiber/hub.js";
+import { issuedBy, type HubFiber, type ParsedInvoice, type PaymentState } from "../fiber/hub.js";
 import { RpcRemoteError, RpcTransportError } from "../fiber/rpc.js";
 import type { EventBus } from "./events.js";
 import { appendLedger } from "./ledger.js";
@@ -116,11 +116,12 @@ export class PayoutService {
       throw err;
     }
     if (parsed.currency !== NETWORK_INFO[this.hub.network].invoiceCurrency) throw new InvoiceRejected("wrong_network", "This invoice is for another network.");
+    if (parsed.udt) throw new InvoiceRejected("wrong_asset", "This invoice asks for another token, not CKB.");
     if (parsed.amount !== expect.amount) {
       throw new InvoiceRejected("wrong_amount", `Invoice amount ${parsed.amount ?? "none"} does not match ${expect.amount}.`);
     }
     if (parsed.description !== expect.description) throw new InvoiceRejected("wrong_description", "Invoice description does not carry this evidence hash.");
-    if (!parsed.payeePubkey || normPubkey(parsed.payeePubkey) !== normPubkey(expect.payeePubkey)) {
+    if (!issuedBy(parsed, normPubkey(expect.payeePubkey))) {
       throw new InvoiceRejected("wrong_payee", "Invoice was not issued by your registered wallet.");
     }
     if (parsed.hashAlgorithm !== "sha256") throw new InvoiceRejected("wrong_hash_algorithm", "Invoice must use sha256.");

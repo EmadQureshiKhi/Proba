@@ -142,8 +142,8 @@ export async function submitClaim(ctx: Ctx, account: Account, claimId: string, b
   let paymentProof: { invoice: string; preimage: string; paymentHash: string } | null = null;
   if (step.kind === "make_payment" && ctx.paymentSteps && body.paymentProof) {
     const proof = normalisePaymentProof(body.paymentProof);
-    const v = await ctx.paymentSteps.verifyProof(campaign, claim.id, proof);
-    if (!v.ok) throw badRequest("payment_not_verified", "The payment could not be verified.", { reason: v.reason });
+    const v = await ctx.paymentSteps.verifyProof(campaign, claim, proof);
+    if (!v.ok) throw badRequest("payment_not_verified", v.reason);
     paymentProof = { ...proof, paymentHash: v.paymentHash.toLowerCase() };
   }
 

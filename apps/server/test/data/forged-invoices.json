@@ -1,0 +1,142 @@
+{
+  "about": "fnn v0.10.1 parse_invoice answers for genuine and forged invoices, made with throwaway keys.",
+  "appNode": "03705ed4532f98d6c5f7b2d28af244dc279a75a83a6d0502b7fdbdcaff0e9d41f0",
+  "invoices": {
+    "genuine": {
+      "invoice": "fibt10000000001pcg7uy03dewgfw0pmm6vkdeugy8cajrxey2ghd5mfwre35e9smkz3tglumh0hyjcgk90l4h9sywen7smvdwa3gkk2wad2mwy8vaprccuangl6lyunv3cuzngsa3wvkyskdz0xg3sadqguptqy8kcj6hkq7a7skknw8qjkc5zazu9ume9qysqpc3eh28rqynjuz4tjyw7pc960ce0t33efjx0ythm0g7aaqzvp4d6708fkwvxvgarckgxxj34dpe47s5l86guzhk2zqzt3a4qy8zhsgxkcnksd6puhsuxdjc4a5c594k8tjwzr6wvy36wv9ysk9vh7ghrwv6t2jr7mezgqgptvev",
+      "preimage": "0x81f4d4daae8a12d7a998b7ef2ae5451ee78e626a79b9773b85423afe77fc5d1c",
+      "parsed": {
+        "currency": "Fibt",
+        "amount": "0x3b9aca00",
+        "signature": "081d0318160806061211150d0119151e10141f071a081c0217160a0200020b111d15000407021710080616181316100d1a011c17101c060d1218151d141814051516070b120e02031a0e0c04111a0e0c05041016050c171e0817030e0c1a0b0a12031e1b19020800",
+        "data": {
+          "timestamp": "0x1a29afc2744",
+          "payment_hash": "0x592e115afe92e6cbcb9c3aecc7ccdc4691a185ce4d849af8c24c1eeb36dfeede",
+          "attrs": [
+            {
+              "description": "test purchase"
+            },
+            {
+              "expiry_time": "0xe10"
+            },
+            {
+              "hash_algorithm": "sha256"
+            },
+            {
+              "final_htlc_minimum_expiry_delta": "0x927c00"
+            },
+            {
+              "payee_public_key": "03705ed4532f98d6c5f7b2d28af244dc279a75a83a6d0502b7fdbdcaff0e9d41f0"
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    "unsigned": {
+      "invoice": "fibt10000000001qcg7uy03dewgfw0pmm6vk3ex8vhxr9ycc5e47v9m9dkjmxgxfrn95qxlaqwy6lu33skghmtjzkwdl4ttj2kv6mgj9q33mzzsjwp3vwsgjt4pz6en99030f79z4ssyqlhyu0mus8suvpf20kxgklmph0dltpua7g08x072kd8nl8u735px50qzfefpjy5u6fpmyggv45udahnyyv2flevml4tqf8gr0886km2a9j8kwee7yf58f5dwhz",
+      "preimage": "0xa4ab1b720e4af01c4e5c964e62bd7bd476992bbed9e8946b54c337b5ee5780fb",
+      "parsed": {
+        "currency": "Fibt",
+        "amount": "0x3b9aca00",
+        "signature": null,
+        "data": {
+          "timestamp": "0x1a29afc2764",
+          "payment_hash": "0xdf1916e43bc2d7bac3126efa31167593f033997da782becc1d4f9ddae59e06c9",
+          "attrs": [
+            {
+              "description": "test purchase"
+            },
+            {
+              "expiry_time": "0xe10"
+            },
+            {
+              "hash_algorithm": "sha256"
+            },
+            {
+              "final_htlc_minimum_expiry_delta": "0x927c00"
+            },
+            {
+              "payee_public_key": "03705ed4532f98d6c5f7b2d28af244dc279a75a83a6d0502b7fdbdcaff0e9d41f0"
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    "double": {
+      "invoice": "fibt10000000001p7uy0wztzj6gfw0pmm6vkj4pd8j3lvtxey297vp858cjp2tgt5t3nn5m2yjynn40exk5ns4k4j0t859dlr3sq3t4gp0zk5yv2yrcet2ghgyg5ecaw9ylp32kwn5aeyq4vxc566h2htxnnp0kjzvyecs6342jns7anvg5tz2ecrrrvlj2g0trlxfqlhkfdprcrq3ca3qnqar7megp7zllkdl2pjut8rhuzddm095wf2veud7qzgws7ew9mhrd2tlmmprcptypxms7skkkdukkp58h3jyq7qgjlychle5a5x0n8x5u4t7uqm4acy5hzwm7ys5qdk3ztg55zern4rcy2mapszdfr46xjqnmyztthrefkkmj5mdu0ks6q09vleepj6evxuh02g8k8d08u9rkpj7fcaesq9ysnm5",
+      "preimage": "0xe307660ecb297af3764190e45b0cc4482c27354ec88ca49606f0663af9630945",
+      "parsed": {
+        "currency": "Fibt",
+        "amount": "0x3b9aca00",
+        "signature": "1b151d18041417020e1b1e041014000d1611020b08141402190313150318040a1b1d0110020d0903151a061200131b04020b0b1703190916161b12141b0d1c0f16101a000f050c1f191901121a190c061c170f0a080716070d0f071c05031601121e09181d191000",
+        "data": {
+          "timestamp": "0x1a29afc276b",
+          "payment_hash": "0x8e2d49438f1efdcc100ceeb930d239d95aaf639bf807758c09d75cc3567687b2",
+          "attrs": [
+            {
+              "description": "test purchase"
+            },
+            {
+              "expiry_time": "0xe10"
+            },
+            {
+              "hash_algorithm": "sha256"
+            },
+            {
+              "final_htlc_minimum_expiry_delta": "0x927c00"
+            },
+            {
+              "payee_public_key": "03c3c6617f2c3a9c7f8c03f23306582e0540f8e5638f27e4727bd2fb4c3900040e"
+            },
+            {
+              "payee_public_key": "03705ed4532f98d6c5f7b2d28af244dc279a75a83a6d0502b7fdbdcaff0e9d41f0"
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    "double-app-first": {
+      "invoice": "fibt10000000001p7uy0wztzj6gfw0pmm6vk5yey7c2a0nxey297vqepatj6zm9pw6nh6q9slgfm7xa2rsck8xw9nzj34mr7ysq06faw09gs3hevshxkk48ecg6wfuk7ny8tlcjf4hh467je78gx6zjseswzln6jl0dhk4yw936z3xrp9hyr4pm9fnvz43gd7c965utjns05ewdmlm7zrpc5vlq226hzmp0fz7wclvrck0equua4udfrpznvkxtvgfpakm9039uj6570u8mp5vnezkml7j64u20clvga2hys2jg8nyflzwllc2ul04dmvgp7qscfmk3jq27lhynasjkj6km4tjxxw3jnqljezysk7k7hp3gxu38pneujyszrdy6m93eqm840n759cjj2zd25z6nj8smcr86n0g67wnqqp0cg0jx",
+      "preimage": "0x440a4b89d3febc6e58b53de3923f364439cf99f5ad9f0cd2e7292db1af3afec5",
+      "parsed": null,
+      "error": "Invalid signature"
+    },
+    "wrong-key": {
+      "invoice": "fibt10000000001pcg7uy03dewgfw0pmm6vkkvvc33q25txey297d5mn2cvlqflm74gjgvfqawxxkk4acpa8grmta8vklv8a75wac48ghskzargtdfagwcs3lcelshm3xtdxykejqf0zg67l8uwcp29qx9w956knnd525mquhae6wa5tw7h8js5r6pc67e9ceprqdvnl78d4j3xxld7cge0y2t69tcusw79nh4u9mmsmw8e4kp4a0ls7gl8jz0zq45wf229xx6lhjnqdarggcurw6hnsnxsgmss2g08j8rg3a95egpskyfcx3tazhstwwed3xqyjpjks605el7txs2p6v73ldwxvt7hxjvgqvsautn",
+      "preimage": "0x8cd77ba2c5c85820ca2d6055441e2738ad9d0a83cbf0764a5b883d835431cb10",
+      "parsed": null,
+      "error": "Invalid signature"
+    },
+    "no-payee": {
+      "invoice": "fibt10000000001p34eg6uheqzgfw0pnm6vkcqr68l0yzqnar7n7v96z8rj7u04vr82katl0rcatsvwqxyjc0226nsmc02yeg5e29e7nww5dddaqtcvnwpqxqttyq5jpna8zj8y6yaf4jf568sfp25p5vn506etdhhu03rzklqg33gksethe2zu8sqcvk8vexjaauhz2mqup8qajpqlqawlv3w98628wm93m6rms3av72x23yfcqqlyjflmfz2ks7w27hwpau9fyxtkww7wfzvd8rr6n699kcq0r29ks",
+      "preimage": "0xf418b9d1befff64c1c07d5e701836d6d961d7c9d99b0408938f9285af50e9c35",
+      "parsed": {
+        "currency": "Fibt",
+        "amount": "0x3b9aca00",
+        "signature": "180c16070c1906121d1d1c17020a1b001c0107001d1201001f001d0e1f0c110e05071a0a070e1b05111b1a031b10111d0c1e0a060a1104091800001f0412091f1b09020a16101e0e0a1e170e011d1c050904060b160e0e1e0e09020c0d0703031a131a0505161800",
+        "data": {
+          "timestamp": "0x1a29afc2795",
+          "payment_hash": "0xda65985c2bb75211f2c619fa31d2514a1c7577a1841de833368558fe6f89348e",
+          "attrs": [
+            {
+              "description": "test purchase"
+            },
+            {
+              "expiry_time": "0xe10"
+            },
+            {
+              "hash_algorithm": "sha256"
+            },
+            {
+              "final_htlc_minimum_expiry_delta": "0x927c00"
+            }
+          ]
+        }
+      },
+      "error": null
+    }
+  }
+}

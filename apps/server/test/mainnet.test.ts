@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { NETWORK_INFO } from "@proba/shared";
 import { ccc } from "@ckb-ccc/core";
@@ -7,9 +7,10 @@ import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
 import type { SponsorPool } from "../src/ckb/sponsor-pool.js";
 import { MAINNET_TESTER_DEPOSIT_SHANNONS, testerDepositShannons } from "../src/ckb/sponsor-pool.js";
 import { CKB, call, enroll, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
-import { closeSponsorships, registerNode } from "../src/services/nodes.js";
+import { closeSponsorships, registerNode, sponsorNode } from "../src/services/nodes.js";
+import { retryChannelCloses } from "../src/services/recovery.js";
 import { DemoFunder } from "../src/services/demo-funder.js";
-import type { FiberRpc } from "../src/fiber/rpc.js";
+import { RpcTransportError, type FiberRpc } from "../src/fiber/rpc.js";
 
 /** Mainnet rules on a mainnet deployment: real money, so no free top-ups, no custodial wallet, deposits after work. */
 let env: TestEnv;
@@ -301,6 +302,49 @@ describe("channel-key backups and restore", () => {
     expect(after.body.restoring?.channels[0]?.claimTxHash).toBe(claim);
     const events = await env.h.db.selectFrom("ledger_event").select("type").where("type", "=", "wallet.channel_restored").execute();
     expect(events.length).toBe(1);
+  });
+});
+
+describe("closing a lost channel when the hub does not answer", () => {
+  it("records the restore before closing, and closes the channel on a later run", async () => {
+    const t = await makeTester(env.h);
+    const channel = env.h.hub.channels.get(t.pubkey)!;
+    await call(env.h, "POST", "/api/me/channel-backups", { user: t, body: { channelId: channel.channelId, ciphertext: "A".repeat(40), iv: "B".repeat(16), version: 1 } });
+    const down = vi.spyOn(env.h.hub, "closeChannel").mockRejectedValue(new RpcTransportError("shutdown_channel", "timeout", "timed out"));
+    const r = await call<{ closing: number }>(env.h, "POST", "/api/me/channel/recover", { user: t, body: { confirm: true, restore: true } });
+    expect(r.status).toBe(200);
+    expect(r.body.closing).toBe(1);
+    // The wallet already knows what to claim once the channel has closed.
+    const during = await call<{ restoring: { channels: Array<{ channelId: string }> } | null }>(env.h, "GET", "/api/me/channel", { user: t });
+    expect(during.body.restoring?.channels.map((c) => c.channelId)).toEqual([channel.channelId]);
+    const errors: string[] = [];
+    await retryChannelCloses(env.h.db, env.h.hub, (m) => errors.push(m));
+    expect(errors.some((m) => m.includes(channel.channelId))).toBe(true);
+    expect(channel.stateName).toBe("ChannelReady");
+    down.mockRestore();
+
+    const other = await makeTester(env.h);
+    await retryChannelCloses(env.h.db, env.h.hub, (m) => errors.push(m));
+    expect(channel.stateName).toBe("Closed");
+    // Nobody else's channel is touched, and there is nothing left to close.
+    expect(env.h.hub.channels.get(other.pubkey)!.stateName).toBe("ChannelReady");
+    expect(await retryChannelCloses(env.h.db, env.h.hub, () => undefined)).toBe(0);
+  });
+
+  it("does not send a second deposit when only the work after a sent one fails", async () => {
+    const t = await makeTester(env.h);
+    await env.h.db
+      .insertInto("payout")
+      .values({ campaign_id: null, submission_id: null, tranche_id: null, payee_account_id: t.accountId, payee_pubkey: t.pubkey, kind: "base", amount_shannons: 262n * CKB, deposit_shannons: 0n, deposit_sponsorship_id: null, description: `proba:v1:test:${randomBytes(4).toString("hex")}`, invoice: null, invoice_expires_at: null, invoice_final_delta_ms: null, payment_hash: null, status: "needs_invoice", last_error: null, preimage: null, fee_shannons: null, first_sent_at: null, paid_at: null })
+      .execute();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const before = sends.length;
+    const ask = () => sponsorNode(env.h.db, pool, t.accountId, null, { perIpPerDay: 100, perHour: 1000, fromEarnings: true, onDepositPaid: () => Promise.reject(new RpcTransportError("settle_invoice", "timeout", "timed out")) });
+    const first = await ask();
+    expect(first.status).toBe("sent");
+    expect((await ask()).txHash).toBe(first.txHash);
+    expect(sends.length).toBe(before + 1);
+    quiet.mockRestore();
   });
 });
 

@@ -3,18 +3,21 @@
  * learns is cryptographic proof that the payment completed, so the step verifies itself.
  *
  * Proba runs a labelled sample merchant (its own fnn node) for demos. A partner app supplies its own node
- * pubkey on the campaign; its invoices are verified the same way (payee must be that node).
+ * pubkey on the campaign; its invoices are verified the same way (that node must have signed them).
  */
 import { NETWORK_INFO } from "@proba/shared";
 import { createHash, randomBytes } from "node:crypto";
 import { blake2b } from "@noble/hashes/blake2.js";
-import type { Campaign } from "../db/types.js";
-import type { HubFiber, ParsedInvoice } from "../fiber/hub.js";
+import type { Campaign, Claim } from "../db/types.js";
+import { issuedBy, type HubFiber, type ParsedInvoice } from "../fiber/hub.js";
 import { FiberRpc, RpcRemoteError } from "../fiber/rpc.js";
 import type { PaymentProof, PaymentSteps } from "./funding.js";
 
 const CKB = 100_000_000n;
 export const SAMPLE_PURCHASE_SHANNONS = 10n * CKB;
+
+/** How far behind an app server's clock may run when it dates an invoice. */
+const APP_CLOCK_SKEW_MS = 5 * 60_000;
 
 /** CKB's default hash: blake2b-256 personalised with "ckb-default-hash". */
 export function ckbHash(bytes: Uint8Array): string {
@@ -66,18 +69,25 @@ export class SampleMerchant implements PaymentSteps {
    * Checks the proof itself. Whether the payment was already used is decided inside the submission transaction
    * (payment_proof_seen), where concurrent submissions of one payment cannot both pass.
    */
-  async verifyProof(campaign: Campaign, claimId: string, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }> {
+  async verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | { ok: false; reason: string }> {
     let parsed: ParsedInvoice;
     try {
       parsed = await this.hub.parseInvoice(proof.invoice.trim());
-    } catch {
+    } catch (err) {
+      // Only the node's own answer says the invoice is bad; an unreachable node says nothing about the payment.
+      if (!(err instanceof RpcRemoteError)) throw err;
       return { ok: false, reason: "That is not a valid Fiber invoice." };
     }
     if (parsed.currency !== NETWORK_INFO[this.hub.network].invoiceCurrency) return { ok: false, reason: "This invoice is for another network." };
     const appNode = campaign.app_node_pubkey?.replace(/^0x/, "").toLowerCase();
-    if (!appNode || parsed.payeePubkey?.toLowerCase() !== appNode) return { ok: false, reason: "This invoice was not issued by the app under test." };
+    if (!appNode || !issuedBy(parsed, appNode)) return { ok: false, reason: "This invoice was not issued by the app under test." };
+    if (parsed.udt) return { ok: false, reason: "This invoice is for another token, not CKB." };
+    // An old receipt (the tester's own or a friend's) says nothing about this step.
+    if (parsed.createdAt.getTime() < claim.created_at.getTime() - APP_CLOCK_SKEW_MS) {
+      return { ok: false, reason: "This invoice is older than this step. Pay a new invoice in the app, then submit that one." };
+    }
     // The sample merchant issues one invoice per claim; a payment for another claim proves nothing about this one.
-    if (this.merchant && appNode === this.merchant.pubkey && parsed.description !== sampleMerchantDescription(claimId)) {
+    if (this.merchant && appNode === this.merchant.pubkey && parsed.description !== sampleMerchantDescription(claim.id)) {
       return { ok: false, reason: "This invoice was issued for another claim." };
     }
     if (!preimageMatches(parsed, proof.preimage)) return { ok: false, reason: "The preimage does not match the invoice, so the payment is not proven." };
