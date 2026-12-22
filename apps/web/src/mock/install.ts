@@ -69,14 +69,14 @@ function patchFetch() {
 
 function patchXhr() {
   const Real = window.XMLHttpRequest;
-  type MockState = { method: string; path: string; headers: Record<string, string>; status: number; text: string; ready: number; aborted: boolean };
+  type MockState = { method: string; path: string; query: URLSearchParams; headers: Record<string, string>; status: number; text: string; ready: number; aborted: boolean };
   const state = new WeakMap<XMLHttpRequest, MockState>();
 
   class MockXhr extends Real {
     override open(method: string, url: string | URL, async?: boolean, user?: string | null, password?: string | null): void {
       const u = new URL(String(url), location.origin);
       if (isApi(u)) {
-        state.set(this, { method, path: u.pathname, headers: {}, status: 0, text: "", ready: 1, aborted: false });
+        state.set(this, { method, path: u.pathname, query: u.searchParams, headers: {}, status: 0, text: "", ready: 1, aborted: false });
         return;
       }
       super.open(method, url, async ?? true, user ?? null, password ?? null);
@@ -112,7 +112,7 @@ function patchXhr() {
         }
         void (async () => {
           const m = /^\/api\/claims\/([^/]+)\/evidence$/.exec(s.path);
-          const res = m ? await handleEvidence(decodeURIComponent(m[1]!), blob, s.headers["x-proba-duration-s"] ?? null) : await handle({ method: s.method, path: s.path, query: new URLSearchParams(), body: undefined, headers: s.headers });
+          const res = m ? await handleEvidence(decodeURIComponent(m[1]!), blob, s.headers["x-proba-duration-s"] ?? null, s.query.get("proof")) : await handle({ method: s.method, path: s.path, query: new URLSearchParams(), body: undefined, headers: s.headers });
           if (s.aborted) return;
           s.status = res.status;
           s.text = res.text ?? JSON.stringify(res.json ?? {});

@@ -302,7 +302,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                     aria-invalid={attestError || undefined}
                     aria-describedby={attestError ? "attest-err" : undefined}
                   />
-                  <span className="small">No step in this campaign rewards a rating, a review or a public install. If an appeal is not decided in time, it is paid to the tester from this budget.</span>
+                  <span className="small">No step in this campaign rewards a rating, a review, a follow or a public install. If an appeal is not decided in time, it is paid to the tester from this budget.</span>
                 </label>
                 {attestError ? (
                   <div className="field-error" id="attest-err" role="alert">

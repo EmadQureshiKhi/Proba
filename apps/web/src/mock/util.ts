@@ -63,7 +63,7 @@ export function sessionCode(r: () => number = Math.random): string {
   const A = "ACDEFHJKMNPQRTUVWXY3479";
   let s = "";
   for (let i = 0; i < 6; i++) s += A[Math.floor(r() * A.length)];
-  return `${s.slice(0, 3)} ${s.slice(3)}`;
+  return s;
 }
 
 export function slugify(title: string): string {

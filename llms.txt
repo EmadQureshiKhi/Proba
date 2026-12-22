@@ -2,7 +2,7 @@
 
 > Proba pays real testers per verified step over Fiber Network (Nervos CKB), in about a second, and builders pay only for steps that pass.
 > Builders lock a test budget as Fiber hold invoices in their own channel; each approved step is paid to an invoice the tester's own browser Fiber node issued, with the evidence hash in its description; unused budget is cancelled or refunded.
-> No step may reward a rating, a review or a public install.
+> No step may reward a rating, a review, a follow or a public install.
 
 Proba runs on Fiber mainnet with real CKB and on testnet with free test CKB, as two separate sites with their own accounts.
 Every wallet is a Fiber node (fiber-js 0.10.1) running in the owner's browser, with keys derived from their passkey through the WebAuthn PRF extension.
@@ -20,7 +20,7 @@ Every wallet is a Fiber node (fiber-js 0.10.1) running in the owner's browser, w
 
 - MCP server (Streamable HTTP, stateless, read-only): https://proba.fyi/api/mcp for mainnet and https://testnet.proba.fyi/api/mcp for testnet.
   Tools: get_overview, get_live_stats, get_hub, get_step_rules, get_campaign (by slug), get_public_report (by slug), verify_preimage (checks that SHA-256 of a receipt's preimage equals its payment hash).
-  Resources: proba://docs/readme, architecture, security, how-it-runs, testing-record, judges-guide, llms.
+  Resources: proba://docs/readme, architecture, builders, security, how-it-runs, testing-record, judges-guide, llms.
   Add it to a client with, for example, `claude mcp add --transport http proba https://testnet.proba.fyi/api/mcp`.
 - `GET /api/stats`: testers paid, steps approved, median Fiber payout time, countries, budget totals and the latest paid steps with their public report slugs.
 - `GET /api/hub`: the hub's node public key, WebSocket address, network and rules.
@@ -31,6 +31,7 @@ Every wallet is a Fiber node (fiber-js 0.10.1) running in the owner's browser, w
 
 - [README](https://github.com/EmadQureshiKhi/Proba/blob/main/README.md): what Proba is, how to try it in about 4 minutes, mainnet transactions, how it is built, how to verify it
 - [Architecture](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/architecture.md): money flow, hold-invoice tranches, the exactly-once payout outbox, measured Fiber behaviour
+- [Building a campaign](https://github.com/EmadQureshiKhi/Proba/blob/post-hackathon-updates/docs/builders.md): own steps, the kinds of proof, the one-time code, apps with their own Fiber node
 - [Security](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/security.md): who controls each payment, keys, channel-key backup and recovery
 - [How Proba runs](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/how-it-runs.md): what is live and the two parts that run in demo mode
 - [Testing record](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/testing-record.md): every end-to-end run with numbers and on-chain transaction links

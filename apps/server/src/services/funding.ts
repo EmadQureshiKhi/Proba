@@ -19,6 +19,13 @@ export interface PaymentProof {
   preimage: string;
 }
 
+/** What a step asks of a payment beyond coming from the app's node. */
+export interface PaymentRules {
+  /** The tester's one-time code, which the invoice's description must carry. */
+  code?: string;
+  minShannons?: bigint;
+}
+
 /** Why a payment proves nothing for this step: a stable code and a sentence that says what to do. */
 export interface ProofRefusal {
   ok: false;
@@ -34,7 +41,7 @@ export interface PaymentSteps {
    * campaign's app node signed it, for CKB, after the claim started; a sample-merchant invoice also names the claim.
    * Returns the payment hash. Reuse is not checked here: the submission transaction claims the hash in payment_proof_seen.
    */
-  verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | ProofRefusal>;
+  verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof, rules?: PaymentRules): Promise<{ ok: true; paymentHash: string; amountShannons: bigint | null; description: string | null } | ProofRefusal>;
   /** The same checks on the invoice alone, before the tester pays it. */
-  checkInvoice(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, invoice: string): Promise<{ ok: true; parsed: ParsedInvoice } | ProofRefusal>;
+  checkInvoice(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, invoice: string, rules?: PaymentRules): Promise<{ ok: true; parsed: ParsedInvoice } | ProofRefusal>;
 }

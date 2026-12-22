@@ -3,7 +3,7 @@
  * clock_speed campaign seconds, so every timeout, window and day length divides by clock_speed.
  * Services take `now` as a parameter so tests drive time without sleeping.
  */
-import { CLAIM_WINDOW_S } from "@proba/shared";
+import { CLAIM_WINDOW_S, TEMPLATES, type TemplateId } from "@proba/shared";
 
 export type Now = () => Date;
 export const systemNow: Now = () => new Date();
@@ -28,11 +28,16 @@ export const CLAIM_REAL_FLOOR_MS = 30 * 60_000;
 export const CLOSE_GRACE_REAL_FLOOR_MS = 10 * 60_000;
 
 /**
- * How long a claim keeps its reservation: CLAIM_WINDOW_S of campaign time, but never less than
- * 30 real minutes, so a tester can record and upload even on a demo campaign.
+ * How long a claim keeps its reservation: the step's own window (2 hours unless it sets one) of campaign time, but
+ * never less than 30 real minutes, so a tester can record and upload even on a demo campaign.
  */
-export function claimExpiry(now: Date, clockSpeed: number): Date {
-  return new Date(now.getTime() + Math.max(realMs(clockSpeed, CLAIM_WINDOW_S), CLAIM_REAL_FLOOR_MS));
+export function claimExpiry(now: Date, clockSpeed: number, windowS: number | null = null): Date {
+  return new Date(now.getTime() + Math.max(realMs(clockSpeed, windowS ?? CLAIM_WINDOW_S), CLAIM_REAL_FLOOR_MS));
+}
+
+/** How many campaign days a campaign runs once published. */
+export function campaignDays(c: { template: TemplateId; duration_days: number | null }): number {
+  return c.duration_days ?? TEMPLATES[c.template].durationDays;
 }
 
 /** Grace in-progress claims get once a campaign starts closing: 2 hours of campaign time, at least 10 real minutes. */

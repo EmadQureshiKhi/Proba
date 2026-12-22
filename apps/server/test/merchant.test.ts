@@ -38,7 +38,7 @@ describe("payment-step proofs", () => {
   it("accepts a CkbHash invoice paid to the app node with the right preimage", async () => {
     const p = pre();
     const invoice = fakeInvoice({ amount: 10n, paymentHash: p.ckb, description: "test purchase", payeePubkey: APP, hashAlgorithm: "ckb_hash" });
-    expect(await merchant.verifyProof(campaign, claimOf(), { invoice, preimage: p.preimage })).toEqual({ ok: true, paymentHash: p.ckb });
+    expect(await merchant.verifyProof(campaign, claimOf(), { invoice, preimage: p.preimage })).toMatchObject({ ok: true, paymentHash: p.ckb });
   });
 
   it.each([
@@ -66,7 +66,7 @@ describe("payment-step proofs", () => {
     const p = pre();
     const claimId = randomUUID();
     const proofFor = (description: string) => ({ invoice: fakeInvoice({ amount: 10n, paymentHash: p.ckb, description, payeePubkey: APP, hashAlgorithm: "ckb_hash" }), preimage: p.preimage });
-    expect(await sample.verifyProof(campaign, claimOf(claimId), proofFor(sampleMerchantDescription(claimId)))).toEqual({ ok: true, paymentHash: p.ckb });
+    expect(await sample.verifyProof(campaign, claimOf(claimId), proofFor(sampleMerchantDescription(claimId)))).toMatchObject({ ok: true, paymentHash: p.ckb });
     for (const description of [sampleMerchantDescription(randomUUID()), "test purchase", `${sampleMerchantDescription(claimId)} and more`]) {
       const res = await sample.verifyProof(campaign, claimOf(claimId), proofFor(description));
       expect(res).toEqual({ ok: false, code: "other_claim", reason: "This invoice was issued for another claim." });
@@ -114,7 +114,7 @@ describe("forged invoices, as fnn v0.10.1 parses them", () => {
   const verify = (kind: Kind) => new SampleMerchant(node(kind), null).verifyProof(app, claimOf(undefined, new Date(0)), { invoice: forged.invoices[kind].invoice, preimage: forged.invoices[kind].preimage });
 
   it("accepts the invoice the app's node really signed", async () => {
-    expect(await verify("genuine")).toEqual({ ok: true, paymentHash: forged.invoices.genuine.parsed!.data.payment_hash });
+    expect(await verify("genuine")).toMatchObject({ ok: true, paymentHash: forged.invoices.genuine.parsed!.data.payment_hash });
   });
 
   it.each([

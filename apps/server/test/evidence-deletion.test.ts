@@ -103,6 +103,7 @@ describe("operator lookup by evidence hash", () => {
     const r = await firstRun(t);
     // As a payment or daily-open submission: a hash and no upload.
     const hash = sha256(randomBytes(32));
+    await env.h.db.updateTable("evidence_upload").set({ submission_id: null }).where("submission_id", "=", r.res.body.id).execute();
     await env.h.db.updateTable("submission").set({ evidence_upload_id: null, evidence_sha256: hash }).where("id", "=", r.res.body.id).execute();
     const res = await lookup(hash);
     expect(res.status).toBe(404);
@@ -232,7 +233,7 @@ describe("tester deletes their own recording", () => {
     const t = await tester();
     const r = await firstRun(t);
     await approve(r.res.body.id);
-    await env.h.db.updateTable("submission").set({ evidence_upload_id: null }).where("id", "=", r.res.body.id).execute();
+    await env.h.db.updateTable("evidence_upload").set({ submission_id: null }).where("submission_id", "=", r.res.body.id).execute();
     const res = await ownDelete(r.res.body.id, t);
     expect(res.status).toBe(409);
     expect(errorCode(res)).toBe("no_recording");

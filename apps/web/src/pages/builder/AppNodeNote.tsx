@@ -7,7 +7,7 @@ import { Banner } from "../../ui/States";
 const NODE_KEY = /^(0x)?(02|03)[0-9a-f]{64}$/;
 
 /** Says, while the builder is still editing, how a payment step will work with this node, or that it cannot. */
-export function AppNodeNote({ pubkey }: { pubkey: string }) {
+export function AppNodeNote({ pubkey, onSampleShop }: { pubkey: string; onSampleShop: (v: boolean) => void }) {
   const key = pubkey.trim().toLowerCase();
   const valid = NODE_KEY.test(key);
   const [node, setNode] = useState<{ key: string; dto: AppNodeDto } | null>(null);
@@ -23,6 +23,8 @@ export function AppNodeNote({ pubkey }: { pubkey: string }) {
       clearTimeout(t);
     };
   }, [key, valid]);
+  const sampleShop = valid && node?.key === key && node.dto.sampleMerchant;
+  useEffect(() => onSampleShop(sampleShop), [sampleShop, onSampleShop]);
   if (!valid || node?.key !== key) return null;
   const n = node.dto;
   if (n.sampleMerchant) {

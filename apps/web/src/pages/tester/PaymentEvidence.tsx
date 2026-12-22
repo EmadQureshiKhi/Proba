@@ -2,6 +2,7 @@ import type { PaymentCheckDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { tester, type PaymentInvoiceDto } from "../../api/endpoints";
 import { errorCode, errorMessage } from "../../api/errors";
+import type { PaidInvoice } from "../../lib/claimDraft";
 import { invoiceNetwork, paymentProofHash } from "../../lib/evidence";
 import { fmtDateTime } from "../../lib/format";
 import { NET, NETWORK } from "../../lib/network";
@@ -16,18 +17,15 @@ import { MockTag } from "../../ui/Status";
 import { Banner } from "../../ui/States";
 import { WalletGate } from "../builder/parts";
 
-export interface PaymentProof {
-  invoice: string;
-  preimage: string;
-  paymentHash: string;
-  evidenceSha256: string;
-}
 
 interface Props {
   claimId: string;
   rate: number;
-  proof: PaymentProof | null;
-  onProof: (p: PaymentProof) => void;
+  proof: PaidInvoice | null;
+  onProof: (p: PaidInvoice) => void;
+  /** The one-time code the app has to put in its invoice, when the step asks for it. */
+  code?: string | null;
+  minCkb?: number;
 }
 
 /**
@@ -39,12 +37,12 @@ export function PaymentEvidence({ sample, ...props }: Props & { sample: boolean 
   return sample ? <SamplePayment {...props} /> : <AppPayment {...props} />;
 }
 
-function Paid({ proof }: { proof: PaymentProof }) {
+function Paid({ proof }: { proof: PaidInvoice }) {
   return (
     <div className="stack stack-3">
       <div className="uploaded-line" role="status">
         <Icon name="checkCircle" size={18} />
-        Paid. The preimage proves it, so this step verifies itself.
+        Paid. The preimage proves the payment.
       </div>
       <dl className="dl">
         <dt>Payment hash</dt>
@@ -169,7 +167,7 @@ function InvoiceCard({ payee, sample, amountShannons, rate, invoice }: { payee: 
 }
 
 /** The app issues its own invoices: paste one, then pay it here or paste the preimage of a payment made in the app. */
-function AppPayment({ claimId, rate, onProof }: Props) {
+function AppPayment({ claimId, rate, onProof, code, minCkb }: Props) {
   const [text, setText] = useState("");
   const [preimage, setPreimage] = useState("");
   const [checked, setChecked] = useState<{ invoice: string; dto: PaymentCheckDto } | null>(null);
@@ -229,7 +227,13 @@ function AppPayment({ claimId, rate, onProof }: Props) {
     <div className="stack stack-4">
       <p className="small ink-2">
         This app shows its own invoice. Open the app, start the payment, and copy the invoice here before you pay. The preimage of the payment proves it happened.
+        {minCkb ? ` It has to be ${minCkb} CKB or more.` : ""}
       </p>
+      {code ? (
+        <p className="small ink-2">
+          The invoice has to carry your code <span className="session-code">{code}</span>. Open the app from the button above and it knows the code; if it asks for one, type it in.
+        </p>
+      ) : null}
       <Field label="The app's invoice" hint={`A long text that starts with "${NET.invoiceCurrency.toLowerCase()}".`} error={invoiceError}>
         <textarea
           className="textarea mono-input"

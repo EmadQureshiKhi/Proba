@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 303 server, 68 web" src="https://img.shields.io/badge/tests-303%20server%20%C2%B7%2068%20web-b33a08">
+  <img alt="Tests: 378 server, 88 web" src="https://img.shields.io/badge/tests-378%20server%20%C2%B7%2088%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -32,13 +32,13 @@ To look around every screen without signing up, the [demo](https://demo.proba.fy
 
 It is a testing marketplace on [Fiber Network](https://www.fiber.world), the payment channel network of Nervos CKB.
 A builder locks a test budget as Fiber hold invoices that stay in the builder's own channel.
-Testers complete steps and submit evidence: a screen recording, a bug report, or a payment made inside the app under test.
+Testers complete steps and submit evidence: a screen recording, a bug report, a payment made inside the app under test, or whatever proof the builder asks for in a step of their own.
 Each approved step is paid within about a second to an invoice the tester's own in-browser Fiber node issued, with the evidence hash in the invoice description.
 Unused budget is cancelled and never leaves the builder.
 
 The first use case is Google Play's rule that personal developer accounts created after 13 November 2023 must run a closed test with at least 12 testers opted in continuously for 14 days before they can apply for production access.
 Proba pays per verified day of use, so a tester who stops opening the app stops earning and the builder stops paying.
-Hard policy line, enforced in code: no step may ever reward a rating, a review or a public install.
+Hard policy line, enforced in code: no step may ever reward a rating, a review, a follow or a public install.
 
 <p align="center"><img src="assets/readme/pipeline.png" alt="How one step gets paid: the builder locks budget as Fiber hold invoices from their own browser node, the tester submits evidence and a payout invoice that binds its hash, then approval pays it over Fiber in about a second, settles the tranche and refunds unused budget at close" width="960"></p>
 
@@ -167,7 +167,7 @@ Details: [docs/security.md](docs/security.md).
 
 <p align="center"><img src="assets/readme/tree.png" alt="Annotated file tree with the browser wallet subtree in apps/web/src/wallet highlighted" width="960"></p>
 
-More detail: [how the money moves](docs/architecture.md), [security and safety of funds](docs/security.md), [the judges' guide](docs/judges-guide.md), [what runs live and what runs in demo mode](docs/how-it-runs.md).
+More detail: [how the money moves](docs/architecture.md), [building a campaign](docs/builders.md), [security and safety of funds](docs/security.md), [the judges' guide](docs/judges-guide.md), [what runs live and what runs in demo mode](docs/how-it-runs.md).
 
 ## For AI agents
 
@@ -237,6 +237,8 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts custodial <app-node-pubkey>`: a tester on the custodial wallet earns a payout, then pays the app from that balance.
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
+- `npx tsx tests/e2e/journey-real.ts custom`: a campaign written from scratch: three steps of the builder's own with recordings, answers, single-use codes, links and payments that carry the tester's code, through review, an appeal and payouts.
+- `npx tsx tests/e2e/journey-real.ts partner-pay`: an app with its own Fiber node, paid from the Proba wallet and from another wallet.
 - `npx tsx tests/e2e/passkeys.ts`: what each kind of browser and passkey is offered, in Chromium, Firefox and WebKit.
 - `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.
 - `npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>`: a budget far beyond the builder's wallet fails to lock; the builder changes the tranches, goes back to the steps with everything kept, lowers the budget, funds and publishes, rewords the live campaign from the campaign list, deletes an unpublished campaign and closes.

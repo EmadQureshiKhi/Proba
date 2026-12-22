@@ -24,6 +24,7 @@ const DOCS: Array<[name: string, file: string, title: string]> = [
   ["llms", "llms.txt", "Proba in one page for language models"],
   ["readme", "README.md", "README: what Proba is, how to try it, how it is built"],
   ["architecture", "docs/architecture.md", "Architecture: money flow and exactly-once rules"],
+  ["builders", "docs/builders.md", "Building a campaign: own steps, proofs, the one-time code, apps with their own node"],
   ["security", "docs/security.md", "Security: who controls each payment, keys and recovery"],
   ["how-it-runs", "docs/how-it-runs.md", "What is live and what runs in demo mode"],
   ["testing-record", "docs/testing-record.md", "Testing record with on-chain transaction links"],
@@ -36,7 +37,7 @@ const OVERVIEW = `Proba pays real testers per verified step over Fiber Network (
 - Each step needs evidence (a screen recording, the preimage of a payment made in the app, a daily device check, or a reproducible bug). The builder approves or rejects with a fixed reason; most steps are approved automatically when their review window ends.
 - An approved step is paid by Proba's hub to an invoice the tester's own node issued, whose description carries the evidence hash; the receipt shows the payment hash and the preimage that proves it.
 - At close, unused tranches are cancelled and the unused part of a settled tranche is refunded to the builder.
-- Policy enforced in code: no step may reward a rating, a review or a public install.
+- Policy enforced in code: no step may reward a rating, a review, a follow or a public install.
 Use get_live_stats for live numbers, get_campaign and get_public_report for any public campaign (slugs appear in get_live_stats under recent), get_step_rules for the rules, and verify_preimage to check a receipt yourself.`;
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
@@ -59,7 +60,7 @@ function buildServer(ctx: Ctx): McpServer {
   );
 
   server.registerTool("get_step_rules", { title: "Step rules and templates", description: "Every step kind with its evidence, reviewer, appeal rule and automatic-approval window, and the campaign templates.", annotations: readOnly }, async () =>
-    json({ steps: STEP_RULES, templates: TEMPLATES, policy: "No step may reward a rating, a review or a public install." }),
+    json({ steps: STEP_RULES, templates: TEMPLATES, policy: "No step may reward a rating, a review, a public install, a follow, a like or a repost, or ask a tester for a password, a seed phrase, a private key, a card number or an identity document." }),
   );
 
   server.registerTool(

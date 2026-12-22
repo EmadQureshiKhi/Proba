@@ -55,7 +55,7 @@ class FakePaymentSteps implements PaymentSteps {
     const hash = `0x${createHash("sha256").update(Buffer.from(proof.preimage.slice(2), "hex")).digest("hex")}`;
     if (this.used.has(hash)) return { ok: false as const, code: "already_used", reason: "payment already used" };
     this.used.add(hash);
-    return { ok: true as const, paymentHash: hash };
+    return { ok: true as const, paymentHash: hash, amountShannons: 1n * CKB, description: null };
   }
 }
 

@@ -73,13 +73,13 @@ async function approvedPayout(campaignId: string, ckb: bigint) {
 
 describe("hold plan", () => {
   it("pins the hold: final delta = H + 220 min, limit = final + 4 h, capped at 8 days", () => {
-    const p = holdPlan({ template: "validation_pack", clock_speed: 1 }, 48 * 3600);
+    const p = holdPlan({ template: "validation_pack", clock_speed: 1, duration_days: null }, 48 * 3600);
     expect(p.holdMs).toBe(BigInt((5 + 2 + 1) * 86_400_000));
     expect(p.finalExpiryDeltaMs).toBe(p.holdMs + 220n * 60_000n);
     expect(p.tlcExpiryLimitMs).toBe(p.finalExpiryDeltaMs + 4n * 3_600_000n);
-    const play = holdPlan({ template: "play_pass", clock_speed: 1 }, 0);
+    const play = holdPlan({ template: "play_pass", clock_speed: 1, duration_days: null }, 0);
     expect(play.holdMs).toBe(8n * 86_400_000n);
-    const demo = holdPlan({ template: "validation_pack", clock_speed: 3600 }, 48 * 3600);
+    const demo = holdPlan({ template: "validation_pack", clock_speed: 3600, duration_days: null }, 48 * 3600);
     expect(demo.holdMs).toBe(86_400_000n);
   });
 });

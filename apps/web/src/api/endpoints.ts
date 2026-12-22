@@ -107,10 +107,6 @@ export const submissions = {
   appeal: (id: string, note: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/appeal`, { body: { note } }),
 };
 
-export const tranches = {
-  /** Builder's node issues an invoice for the unused remainder of a partly used tranche. */
-};
-
 // ---------- Tester ----------
 export interface PaymentInvoiceDto {
   invoice: string;
@@ -123,7 +119,7 @@ export interface PaymentInvoiceDto {
 export const tester = {
   campaign: (slug: string) => api<PublicCampaignDto>(`/api/c/${enc(slug)}`),
   enroll: (campaignId: string) => api<EnrollmentDto>(`/api/campaigns/${enc(campaignId)}/enroll`, { body: {} }),
-  claim: (stepId: string, occurrenceKey?: string) => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey } }),
+  claim: (stepId: string, occurrenceKey: string | undefined, device: "phone" | "desktop") => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey, device } }),
   /** Upload path; use uploadEvidence() for progress. */
   evidencePath: (claimId: string) => `/api/claims/${enc(claimId)}/evidence`,
   submit: (claimId: string, body: SubmitClaimBody) => api<SubmissionDto>(`/api/claims/${enc(claimId)}/submit`, { body }),

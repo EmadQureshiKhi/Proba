@@ -1,4 +1,4 @@
-import { REJECT_REASONS, STEP_RULES, type PublicCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
+import { REJECT_REASONS, type PublicCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
 import { useState } from "react";
 import { Link } from "react-router";
 import { me as meApi, submissions as subApi } from "../../api/endpoints";
@@ -91,16 +91,16 @@ const STATUS: Record<SubmissionDto["status"], [string, string]> = {
 };
 
 function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaignDto | null; onChange: (s: SubmissionDto) => void }) {
-  const rule = STEP_RULES[s.stepKind];
+  const { disputeRule, timeoutS } = s.rules;
   const [appealing, setAppealing] = useState(false);
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
-  // The operator decides an appeal on the recording, so a deleted one cannot be appealed; a reproduction needs only the bug report.
-  const operatorAppeal = rule.dispute === "one_appeal_operator";
-  const canAppeal = s.status === "rejected" && rule.dispute !== "none" && rule.dispute !== "builder_flag_24h" && !s.appeal && !(operatorAppeal && s.evidenceDeleted);
+  // The operator decides an appeal on the evidence, so a deleted recording cannot be appealed; a reproduction needs only the bug report.
+  const operatorAppeal = disputeRule === "one_appeal_operator";
+  const canAppeal = s.status === "rejected" && disputeRule !== "none" && disputeRule !== "builder_flag_24h" && !s.appeal && !(operatorAppeal && s.evidenceDeleted);
   const rate = c?.ckbUsdRate;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -181,7 +181,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
           <p className="small row">
             <Icon name="clock" size={15} />
             <span>
-              <strong>Auto-approved after {hoursLabel(rule.autoApproveAfterS ?? 172800)}</strong> <span className="ink-2">because the builder did not decide in time.</span>
+              <strong>Auto-approved after {hoursLabel(timeoutS ?? 172_800)}</strong> <span className="ink-2">because the builder did not decide in time.</span>
             </span>
             {c?.demo ? <MockTag kind="demoClock" clockSpeed={c.clockSpeed} /> : null}
           </p>
@@ -236,13 +236,13 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
               Appeal this decision
             </button>
             <p className="xsmall muted" style={{ marginTop: 6 }}>
-              One appeal per step. {rule.dispute === "one_appeal_reproduction" ? "A second tester's reproduction decides it." : "Proba's operator decides it within 48 hours."}
+              One appeal per step. {disputeRule === "one_appeal_reproduction" ? "A second tester's reproduction decides it." : "Proba's operator decides it within 48 hours."}
             </p>
           </div>
         ) : null}
         {appealing ? (
           <div className="stack stack-3 appeal-form">
-            <Field label="Why should this be approved?" error={noteError} hint="Point to the moment in your recording, or what the reviewer missed.">
+            <Field label="Why should this be approved?" error={noteError} hint={s.evidenceUrl ? "Point to the moment in your recording, or what the reviewer missed." : "Say what the reviewer missed."}>
               <textarea
                 className="textarea"
                 rows={3}

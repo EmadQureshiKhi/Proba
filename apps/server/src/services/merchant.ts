@@ -5,17 +5,17 @@
  * Proba runs a labelled sample merchant (its own fnn node) for demos. A partner app supplies its own node
  * pubkey on the campaign; its invoices are verified the same way (that node must have signed them).
  */
-import { NETWORK_INFO } from "@proba/shared";
+import { NETWORK_INFO, SAMPLE_SHOP_CKB, mentionsCode, shannonsToCkb } from "@proba/shared";
 import { createHash, randomBytes } from "node:crypto";
 import { blake2b } from "@noble/hashes/blake2.js";
 import type { Campaign, Claim } from "../db/types.js";
 import { issuedBy, type HubFiber, type ParsedInvoice } from "../fiber/hub.js";
 import { FiberRpc, RpcRemoteError } from "../fiber/rpc.js";
 import { conflict } from "../http/errors.js";
-import type { PaymentProof, PaymentSteps, ProofRefusal } from "./funding.js";
+import type { PaymentProof, PaymentRules, PaymentSteps, ProofRefusal } from "./funding.js";
 
 const CKB = 100_000_000n;
-export const SAMPLE_PURCHASE_SHANNONS = 10n * CKB;
+export const SAMPLE_PURCHASE_SHANNONS = BigInt(SAMPLE_SHOP_CKB) * CKB;
 
 /** How far behind an app server's clock may run when it dates an invoice. */
 const APP_CLOCK_SKEW_MS = 5 * 60_000;
@@ -67,7 +67,7 @@ export class SampleMerchant implements PaymentSteps {
   }
 
   /** Whether this invoice, once paid, would prove this step. Every refusal says what the tester can do. */
-  async checkInvoice(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, invoice: string): Promise<{ ok: true; parsed: ParsedInvoice } | ProofRefusal> {
+  async checkInvoice(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, invoice: string, rules: PaymentRules = {}): Promise<{ ok: true; parsed: ParsedInvoice } | ProofRefusal> {
     const no = (code: string, reason: string): ProofRefusal => ({ ok: false, code, reason });
     const text = invoice.trim();
     const here = NETWORK_INFO[this.hub.network];
@@ -94,6 +94,13 @@ export class SampleMerchant implements PaymentSteps {
     if (this.merchant && appNode === this.merchant.pubkey && parsed.description !== sampleMerchantDescription(claim.id)) {
       return no("other_claim", "This invoice was issued for another claim.");
     }
+    if (rules.code && !mentionsCode(parsed.description ?? "", rules.code)) {
+      return no("code_missing", `This invoice does not carry your code ${rules.code}. Open the app with the button in this step, so the app knows it is you, then get a new invoice.`);
+    }
+    if (rules.minShannons && (parsed.amount === null || parsed.amount < rules.minShannons)) {
+      const asked = `The step asks for a payment of ${shannonsToCkb(rules.minShannons)} CKB or more`;
+      return no("amount_too_low", parsed.amount === null ? `${asked}, and this invoice names no amount.` : `${asked}, and this invoice is for ${shannonsToCkb(parsed.amount)} CKB.`);
+    }
     return { ok: true, parsed };
   }
 
@@ -102,12 +109,12 @@ export class SampleMerchant implements PaymentSteps {
    * (payment_proof_seen), where concurrent submissions of one payment cannot both pass. An expired invoice is fine
    * here: the preimage only exists because it was paid.
    */
-  async verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof): Promise<{ ok: true; paymentHash: string } | ProofRefusal> {
-    const inv = await this.checkInvoice(campaign, claim, proof.invoice);
+  async verifyProof(campaign: Campaign, claim: Pick<Claim, "id" | "created_at">, proof: PaymentProof, rules: PaymentRules = {}): ReturnType<PaymentSteps["verifyProof"]> {
+    const inv = await this.checkInvoice(campaign, claim, proof.invoice, rules);
     if (!inv.ok) return inv;
     if (!preimageMatches(inv.parsed, proof.preimage)) {
       return { ok: false, code: "wrong_preimage", reason: "The preimage does not match this invoice, so the payment is not proven. Copy both from the same payment." };
     }
-    return { ok: true, paymentHash: inv.parsed.paymentHash.toLowerCase() };
+    return { ok: true, paymentHash: inv.parsed.paymentHash.toLowerCase(), amountShannons: inv.parsed.amount, description: inv.parsed.description };
   }
 }

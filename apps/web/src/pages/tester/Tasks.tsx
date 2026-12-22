@@ -1,4 +1,4 @@
-import { STEP_RULES, type TaskFeedDetailDto } from "@proba/shared";
+import type { TaskFeedDetailDto } from "@proba/shared";
 import { Link } from "react-router";
 import { me as meApi } from "../../api/endpoints";
 import { useStreamEvents } from "../../api/stream";
@@ -7,6 +7,7 @@ import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { WalletSetup } from "../../wallet/WalletSetup";
 import { Icon } from "../../ui/Icon";
+import { stepLabel } from "../../lib/step-facts";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { EmptyState, ErrorState, Skeleton } from "../../ui/States";
@@ -19,6 +20,7 @@ const BLOCKED: Record<NonNullable<StepEntry["blocked"]>, string> = {
   campaign_full: "Campaign full",
   budget: "Campaign full",
   not_live: "Paused",
+  no_tries: "No tries left",
   done: "Submitted",
   wait_next_day: "Back tomorrow",
   ended: "Days over",
@@ -93,7 +95,7 @@ function TaskRow({ s, campaignId, rate, isNext }: { s: StepEntry; campaignId: st
   const total = s.completed + s.remaining;
   const blocked = s.blocked;
   const label = s.activeClaim ? "Continue" : "Start";
-  const kind = STEP_RULES[s.step.kind].label;
+  const kind = stepLabel(s.step);
   return (
     <li className={`task-row${blocked ? " is-blocked" : ""}${isNext ? " is-next" : ""}`}>
       <span className="task-icon" aria-hidden="true">

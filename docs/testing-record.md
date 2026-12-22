@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 303 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 68 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 378 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 88 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,16 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## Steps a builder writes themself (22 Dec)
+
+- `journey-real.ts custom` on local testnet: a builder wrote a campaign from scratch in the editor (three steps, each with proofs, a rule and a price of its own), locked its budget and published it, and a new tester did all three.
+- Single-use code, checked by Proba alone: a wrong code was refused with "4 tries left", the right one (typed in small letters with spaces around it) was approved and paid 0.2 s later.
+- Recording and a number, reviewed by the builder: the page kept both over a reload; the builder rejected it with a note, the tester appealed, the operator overturned it, and it was paid.
+- Payment and a link, checked by Proba and then the builder: an invoice without the tester's code and one below the smallest amount were each refused with the reason before anything was paid; the right one was paid from the Proba wallet, approved and paid out.
+- Server tests cover every refusal: swapped files, a file handed in twice, codes used twice at the same moment, five wrong answers, the wrong device, a second go on the same day, and days that do not fit a budget hold.
+- Finding: a page opened before its campaign was created did not follow that campaign's events, so holds paid from another wallet only showed after a reload; open pages now follow campaigns created or joined later.
+- Finding: a tester's note was stored but never shown to the builder; it now appears with the evidence of every step.
 
 ## Apps with their own Fiber node (22 Dec)
 

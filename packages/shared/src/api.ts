@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { STEP_KINDS, REJECT_REASON_CODES } from "./steps.js";
+import { CustomStep, SubmittedProof, type ProofConfig, type StepDevice } from "./custom.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
 
@@ -79,6 +80,13 @@ export const StepInput = z.object({
   instructions: z.string().trim().min(1).max(2000),
   priceUsd: z.number().min(0.01).max(100),
   maxPerTester: z.number().int().min(1).max(60),
+  /** Only and always with kind "custom". */
+  custom: CustomStep.optional(),
+  /**
+   * make_payment for an app with its own node: true when the app writes the tester's one-time code into its invoices, so
+   * the payment verifies itself; false sends each payment to the builder's review.
+   */
+  paymentCode: z.boolean().optional(),
 });
 export type StepInput = z.infer<typeof StepInput>;
 
@@ -90,9 +98,11 @@ export const CreateCampaignBody = z.object({
   appNodePubkey: z.string().regex(/^(0x)?(02|03)[0-9a-f]{64}$/).optional(),
   testers: z.number().int().min(1).max(500),
   /** Omit to use the template's default steps. */
-  steps: z.array(StepInput).min(1).max(12).optional(),
+  steps: z.array(StepInput).min(1, "Add at least one step.").max(12, "A campaign has at most 12 steps.").optional(),
   /** Labelled demo clock: timeouts run fast. */
   demoClock: z.boolean().default(false),
+  /** How many days the campaign runs. Only for the custom template; the others have their own. */
+  durationDays: z.number().int().min(1).max(14).optional(),
 });
 export type CreateCampaignBody = z.infer<typeof CreateCampaignBody>;
 export const UpdateCampaignBody = CreateCampaignBody.partial().omit({ template: true });
@@ -117,6 +127,15 @@ export interface StepDto {
   timeoutS: number | null;
   minDurationS: number | null;
   maxDurationS: number | null;
+  /** The proofs to hand in, for custom steps and payments to an app's own node; null for every other built-in step. */
+  proofs?: ProofConfig[] | null;
+  /** Custom steps: what counts as done, in the builder's words. */
+  doneRule?: string | null;
+  /** How long a claim stays reserved, in campaign time; null means the standard 2 hours. */
+  claimWindowS?: number | null;
+  device?: StepDevice;
+  /** Custom steps done once a day. */
+  daily?: boolean;
 }
 
 export interface TrancheDto {
@@ -164,6 +183,8 @@ export interface CampaignDto {
   demo: boolean;
   /** The app under test is Proba's own labelled sample merchant. */
   sampleMerchant?: boolean;
+  /** Campaign days from publishing to its planned end. */
+  durationDays?: number;
   steps: StepDto[];
   createdAt: string;
   publishedAt: string | null;
@@ -202,6 +223,37 @@ export interface SubmissionDto {
   payout: PayoutDto | null;
   /** decisionNote: the operator's note to the tester when deciding an operator-route appeal. */
   appeal: { status: string; dueAt: string; route: string; note: string; decisionNote?: string | null } | null;
+  /** Custom steps, and payments to an app's own node: what was handed in and what Proba checked. */
+  proofs?: SubmittedProofDto[] | null;
+  /** Custom steps: what the builder said counts as done. */
+  doneRule?: string | null;
+  /** This step's own reviewer, appeal rule and review time, which can differ from its kind's. */
+  rules: { reviewer: string; disputeRule: string; timeoutS: number | null };
+}
+
+export interface ProofCheck {
+  ok: boolean;
+  note: string;
+}
+export interface ProofFileDto {
+  uploadId: string;
+  /** Null once deleted. */
+  url: string | null;
+  mime: string;
+  sha256: string;
+  durationS: number | null;
+  deleted: { at: string; reason: "request" | "retention" | "orphan" | null } | null;
+}
+export interface SubmittedProofDto {
+  id: string;
+  type: ProofConfig["type"];
+  label: string;
+  files?: ProofFileDto[];
+  /** Written answers and links, exactly as typed. A link was never opened by Proba. */
+  text?: string;
+  payment?: { invoice: string; preimage: string; paymentHash: string; amountShannons: string | null; description: string | null };
+  /** What Proba could check by itself, in plain words. */
+  checks: ProofCheck[];
 }
 
 export const RejectBody = z.object({ reason: z.enum(REJECT_REASON_CODES as [string, ...string[]]), note: z.string().max(500).optional() });
@@ -216,7 +268,12 @@ export interface PublicCampaignDto extends CampaignDto {
   enrolled: boolean;
 }
 
-export const CreateClaimBody = z.object({ stepId: z.string().uuid(), occurrenceKey: z.string().max(40).optional() });
+export const CreateClaimBody = z.object({
+  stepId: z.string().uuid(),
+  occurrenceKey: z.string().max(40).optional(),
+  /** What the tester is on, for steps meant for phones or computers only. */
+  device: z.enum(["phone", "desktop"]).optional(),
+});
 export interface ClaimDto {
   id: string;
   stepId: string;
@@ -225,6 +282,8 @@ export interface ClaimDto {
   status: "active" | "submitted" | "released" | "expired";
   reservedShannons: string;
   expiresAt: string;
+  /** Wrong answers sent to a checked question, out of MAX_WRONG_ANSWERS. */
+  wrongAnswers?: number;
 }
 
 /** POST /api/claims/:id/evidence - raw body upload; headers: content-type, x-proba-duration-s. */
@@ -259,6 +318,8 @@ export const SubmitClaimBody = z.object({
   paymentProof: z.object({ invoice: z.string(), preimage: z.string().trim().regex(/^(0x)?[0-9a-f]{64}$/i) }).optional(),
   /** daily_open steps (simulated): the attestation token returned by /attest. */
   attestation: z.string().max(4000).optional(),
+  /** custom steps: one entry per proof the step asks for. evidenceSha256 is customEvidenceSha256 of them. */
+  proofs: z.array(SubmittedProof).max(3).optional(),
 });
 export type SubmitClaimBody = z.infer<typeof SubmitClaimBody>;
 
@@ -271,7 +332,7 @@ export interface TaskFeedDto {
       remaining: number;
       activeClaim: ClaimDto | null;
       /** Why the step cannot be started now, if it cannot. */
-      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target";
+      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries";
       nextOccurrenceKey: string | null;
     }>;
   }>;

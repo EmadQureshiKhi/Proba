@@ -34,7 +34,7 @@ async function ticketFor(claimId: string): Promise<UploadTicket | null> {
 export function uploadEvidence(
   claimId: string,
   file: Blob,
-  opts: { contentType: string; durationS: number | null; onProgress?: (fraction: number) => void },
+  opts: { contentType: string; durationS: number | null; proofId?: string; onProgress?: (fraction: number) => void },
 ): UploadHandle {
   const xhr = new XMLHttpRequest();
   let aborted = false;
@@ -42,7 +42,9 @@ export function uploadEvidence(
     (ticket) =>
       new Promise<EvidenceUploadDto>((resolve, reject) => {
         if (aborted) return reject(new ApiCallError(0, "aborted", "Upload cancelled."));
-        xhr.open("POST", ticket?.url ?? tester.evidencePath(claimId));
+        const url = ticket?.url ?? tester.evidencePath(claimId);
+        // Custom steps take several files; the server has to know which proof this one is for.
+        xhr.open("POST", opts.proofId ? `${url}${url.includes("?") ? "&" : "?"}proof=${encodeURIComponent(opts.proofId)}` : url);
         if (ticket) xhr.setRequestHeader("authorization", `Bearer ${ticket.token}`);
         else xhr.withCredentials = true;
         xhr.setRequestHeader("content-type", opts.contentType);

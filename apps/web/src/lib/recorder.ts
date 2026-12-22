@@ -86,6 +86,14 @@ export function isMobileDevice(): boolean {
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 }
 
+/** What a step for phones or computers only counts this device as. Tablets run phone apps, so they count as phones. */
+export function deviceKind(): "phone" | "desktop" {
+  if (isMobileDevice()) return "phone";
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  // iPadOS says it is a Mac; no Mac has a touch screen.
+  return /Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "phone" : "desktop";
+}
+
 /** Desktop browsers with getDisplayMedia and MediaRecorder can record here; phones upload instead. */
 export function canRecordScreen(): boolean {
   if (typeof navigator === "undefined" || isMobileDevice()) return false;

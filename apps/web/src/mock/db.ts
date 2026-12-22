@@ -7,6 +7,7 @@ import {
   STEP_RULES,
   TEMPLATES,
   payoutDescription,
+  stepTerms,
   usdToShannons,
   type BudgetDto,
   type BuilderCampaignDto,
@@ -14,7 +15,9 @@ import {
   type MeDto,
   type PayoutDto,
   type StepDto,
+  type StepInput,
   type SubmissionDto,
+  type SubmittedProofDto,
   type TemplateId,
   type TrancheDto,
 } from "@proba/shared";
@@ -37,6 +40,8 @@ export interface MCampaign {
   status: BuilderCampaignDto["status"];
   ckbUsdRate: number;
   testerCap: number;
+  /** Only on the custom template. */
+  durationDays?: number;
   clockSpeed: number;
   demo: boolean;
   steps: StepDto[];
@@ -73,7 +78,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 6;
+export const DB_VERSION = 7;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -124,23 +129,25 @@ export async function loadDb(reset: boolean): Promise<MDB> {
 
 // ---------- Builders for fixtures ----------
 export function makeStep(kind: StepDto["kind"], title: string, instructions: string, priceUsd: number, maxPerTester: number, position: number, rate: number, r: () => number = Math.random): StepDto {
-  const rule = STEP_RULES[kind];
+  return makeStepFrom({ kind, title, instructions, priceUsd, maxPerTester }, position, rate, true, r);
+}
+
+/** A step as the server stores it, from what the editor sends. */
+export function makeStepFrom(s: StepInput, position: number, rate: number, sampleShop: boolean, r: () => number = Math.random): StepDto {
   return {
     id: uuid(r),
     position,
-    kind,
-    title,
-    instructions,
-    priceUsd,
-    payoutShannons: usdToShannons(priceUsd, rate).toString(),
-    maxPerTester,
-    reviewer: rule.reviewer,
-    disputeRule: rule.dispute,
-    timeoutS: rule.autoApproveAfterS,
-    minDurationS: rule.recording?.minS ?? null,
-    maxDurationS: rule.recording?.maxS ?? null,
+    kind: s.kind,
+    title: s.title,
+    instructions: s.instructions,
+    priceUsd: s.priceUsd,
+    payoutShannons: usdToShannons(s.priceUsd, rate).toString(),
+    maxPerTester: s.maxPerTester,
+    ...stepTerms(s, { sampleShop }),
   };
 }
+
+export const rulesOfStep = (s: StepDto): SubmissionDto["rules"] => ({ reviewer: s.reviewer, disputeRule: s.disputeRule, timeoutS: s.timeoutS });
 
 /** `position` is 0-based; the server numbers tranches from 1, and so does the DTO. */
 export function makeTranche(position: number, amountShannons: bigint, status: TrancheDto["status"], now = Date.now(), r: () => number = Math.random): TrancheDto {
@@ -403,7 +410,79 @@ async function seed(): Promise<MDB> {
     tranches: [makeTranche(0, usd(12), "received", now, r)],
     enrolled: testerIds.slice(0, 10),
   };
-  d.campaigns.push(c1, c2, c3, c4, c5, c6);
+  // c7: a campaign of the builder's own steps, with every kind of proof.
+  const own: StepInput[] = [
+    {
+      kind: "custom",
+      title: "Finish level one",
+      instructions: "Open Lantern, start a new game and play level one to the end. Stay on the score screen for a moment before you stop.",
+      priceUsd: 0.8,
+      maxPerTester: 1,
+      custom: {
+        doneRule: "The recording shows level one finished and the score screen, and the score matches the number you write.",
+        proofs: [
+          { id: "p1", type: "recording", label: "Level one, from the title screen to the score", minS: 30, maxS: 300, voice: false },
+          { id: "p2", type: "text", label: "Your score", format: "number" },
+        ],
+        review: "both",
+        claimWindowS: 7200,
+        reviewWindowS: 86_400,
+        device: "any",
+        daily: false,
+      },
+    },
+    {
+      kind: "custom",
+      title: "Win the daily code",
+      instructions: "Finish today's puzzle. The app shows a code on the last screen.",
+      priceUsd: 0.25,
+      maxPerTester: 3,
+      custom: { doneRule: "The code comes from the last screen of today's puzzle.", proofs: [{ id: "p1", type: "text", label: "The code on the last screen", format: "codes", answers: Array.from({ length: 60 }, (_, i) => `LNTRN-${String(1000 + i * 7)}`) }], review: "automatic", claimWindowS: 3600, reviewWindowS: 43_200, device: "any", daily: true },
+    },
+    {
+      kind: "custom",
+      title: "Share your result page",
+      instructions: "Buy one extra life for 10 CKB, finish the level with it and open your result page. Paste its address.",
+      priceUsd: 1.2,
+      maxPerTester: 1,
+      custom: {
+        doneRule: "The payment reached the app and the result page shows a level finished with an extra life.",
+        proofs: [
+          { id: "p1", type: "payment", label: "The extra life", requireCode: true, minCkb: 10 },
+          { id: "p2", type: "link", label: "Your public result page", host: "lantern.example" },
+          { id: "p3", type: "text", label: "What would make you buy another one?", format: "free" },
+        ],
+        review: "both",
+        claimWindowS: 21_600,
+        reviewWindowS: 172_800,
+        device: "any",
+        daily: false,
+      },
+    },
+  ];
+  const c7: MCampaign = {
+    id: uuid(r),
+    slug: "lantern-levels-t5n7",
+    template: "custom",
+    title: "Lantern: first level and extra life",
+    appUrl: "https://lantern.example/play",
+    appNodePubkey: "02" + "cd".repeat(32),
+    status: "live",
+    ckbUsdRate: RATE,
+    testerCap: 12,
+    durationDays: 4,
+    clockSpeed: 1,
+    demo: false,
+    steps: own.map((s, i) => makeStepFrom(s, i, RATE, false, r)),
+    createdAt: isoAgo(9 * 3600, now),
+    publishedAt: isoAgo(8 * 3600, now),
+    closedAt: null,
+    builderId: IDS.builder,
+    builderName: "Harbor Labs",
+    tranches: [makeTranche(0, usd(11), "received", now, r), makeTranche(1, usd(11), "received", now, r), makeTranche(2, usd(11), "received", now, r)],
+    enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J."].map(tid)],
+  };
+  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7);
 
   // ---------- Submissions and payouts ----------
   type Spec = {
@@ -421,6 +500,8 @@ async function seed(): Promise<MDB> {
     appeal?: SubmissionDto["appeal"];
     duration?: number;
     form?: Record<string, unknown>;
+    proofs?: SubmittedProofDto[];
+    code?: string;
     /** The recording was deleted this many seconds ago. */
     deletedAgo?: number;
   };
@@ -455,6 +536,53 @@ async function seed(): Promise<MDB> {
     { c: c5, step: 1, who: "Kofi A.", ago: 2.2 * 86400, status: "rejected", decidedBy: "builder", reason: "low_effort", duration: 311, appeal: { status: "upheld", dueAt: isoAgo(1.2 * 86400, now), route: "operator", note: "The app was slow, so I waited on the loading screen.", decisionNote: "Most of the recording is the loading screen, with nothing said about the app, so the rejection stands." } },
   ];
 
+  const clip = (id: string, label: string, durationS: number): SubmittedProofDto => ({
+    id,
+    type: "recording",
+    label,
+    files: [{ uploadId: uuid(r), url: "mock:clip", mime: "video/webm", sha256: hex(32, r), durationS, deleted: null }],
+    checks: [{ ok: true, note: `${durationS} seconds long` }],
+  });
+  const paidProof = (label: string, tied: boolean, code: string): SubmittedProofDto => ({
+    id: "p1",
+    type: "payment",
+    label,
+    payment: { invoice: fakeInvoice("fibt", r), preimage: `0x${hex(32, r)}`, paymentHash: `0x${hex(32, r)}`, amountShannons: "1000000000", description: tied ? `Extra life ${code}` : "Extra life" },
+    checks: [
+      { ok: true, note: "Paid to the app's node, 10 CKB" },
+      { ok: tied, note: tied ? "Made for this tester's claim" : "The invoice does not carry the tester's code, so check that this tester made the payment" },
+    ],
+  });
+  specs.push(
+    {
+      c: c7,
+      step: 0,
+      who: "Chidi O.",
+      ago: 5400,
+      status: "pending_review",
+      dueIn: 81_000,
+      duration: 142,
+      form: { note: "The sound cut out once near the end, everything else was smooth." },
+      proofs: [clip("p1", "Level one, from the title screen to the score", 142), { id: "p2", type: "text", label: "Your score", text: "4120", checks: [{ ok: true, note: "Has the right form" }] }],
+    },
+    {
+      c: c7,
+      step: 2,
+      who: "Mai N.",
+      ago: 4100,
+      status: "pending_review",
+      dueIn: 168_000,
+      code: "K7MPQ4",
+      proofs: [
+        paidProof("The extra life", true, "K7MPQ4"),
+        { id: "p2", type: "link", label: "Your public result page", text: "https://lantern.example/r/mai-n/level-1?life=extra", checks: [{ ok: true, note: "A full web address on lantern.example; Proba did not open it" }] },
+        { id: "p3", type: "text", label: "What would make you buy another one?", text: "A bundle of three. One life ran out before I had learned the second half of the level.", checks: [] },
+      ],
+    },
+    { c: c7, step: 1, who: "Ayu P.", ago: 7000, status: "approved", decidedBy: "automatic", payout: "paid", latency: 0.9, occurrence: "d1", proofs: [{ id: "p1", type: "text", label: "The code on the last screen", text: "LNTRN-1063", checks: [{ ok: true, note: "One of your codes, used once" }] }] },
+    { c: c7, step: 0, who: "Otieno J.", ago: 9000, status: "rejected", decidedBy: "builder", reason: "step_not_completed", duration: 61, proofs: [clip("p1", "Level one, from the title screen to the score", 61), { id: "p2", type: "text", label: "Your score", text: "880", checks: [{ ok: true, note: "Has the right form" }] }] },
+  );
+
   for (const s of specs) {
     const step = s.c.steps[s.step]!;
     const testerId = tid(s.who);
@@ -462,7 +590,7 @@ async function seed(): Promise<MDB> {
     const decidedAt = s.status === "pending_review" ? null : isoAgo(Math.max(1, s.ago - (s.decidedBy === "timeout" ? 48 : 300)), now);
     const evidenceSha256 = hex(32, r);
     const claimId = uuid(r);
-    const code = sessionCode(r);
+    const code = s.code ?? sessionCode(r);
     const sub: MSubmission = {
       id: uuid(r),
       claimId,
@@ -477,7 +605,7 @@ async function seed(): Promise<MDB> {
       decidedBy: s.decidedBy ?? null,
       reasonCode: s.reason ?? null,
       evidenceSha256,
-      evidenceUrl: STEP_RULES[step.kind].recording && s.deletedAgo === undefined ? "mock:clip" : null,
+      evidenceUrl: (STEP_RULES[step.kind].recording || s.proofs?.some((p) => p.files)) && s.deletedAgo === undefined ? "mock:clip" : null,
       evidenceDeleted: s.deletedAgo !== undefined ? { at: isoAgo(s.deletedAgo, now), reason: "request" } : null,
       durationS: s.duration ?? null,
       form: s.form ?? (step.kind === "make_payment" ? { paidInvoice: fakeInvoice("fibt", r).slice(0, 60) } : {}),
@@ -487,6 +615,9 @@ async function seed(): Promise<MDB> {
       decidedAt,
       payout: null,
       appeal: s.appeal ?? null,
+      proofs: s.proofs ?? null,
+      doneRule: step.doneRule ?? null,
+      rules: rulesOfStep(step),
       countryDeclared: acct(testerId).country,
       countryByIp: acct(testerId).country,
     };

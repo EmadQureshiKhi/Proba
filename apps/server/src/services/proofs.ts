@@ -1,0 +1,206 @@
+/**
+ * The proofs of a custom step: reading what a tester handed in, checking what a machine can check, and the single-use
+ * codes. A payment and a missing or unusable file always stop a submission. A wrong written answer stops it where Proba
+ * checks first (review "automatic" or "both"); where the builder alone decides, it is noted for them instead.
+ */
+import { sql } from "kysely";
+import {
+  MAX_WRONG_ANSWERS,
+  answerProblem,
+  customEvidenceSha256,
+  linkProblem,
+  mentionsCode,
+  normaliseAnswer,
+  normalisePaymentProof,
+  proofSummary,
+  reviewModeOf,
+  shannonsToCkb,
+  type EvidencePart,
+  type ProofCheck,
+  type ProofConfig,
+  type ProofOf,
+  type SubmittedProof,
+} from "@proba/shared";
+import type { Ctx } from "../context.js";
+import type { Db, Tx } from "../db/index.js";
+import type { Campaign, Claim, ClaimStatus, StepDef, StoredProof } from "../db/types.js";
+import { ApiError, badRequest, conflict } from "../http/errors.js";
+import type { PaymentRules } from "./funding.js";
+import { isSampleMerchant } from "./sample-merchant.js";
+
+/** Whether a step is done once a day: the built-in daily open, and custom steps marked daily. */
+export const isDaily = (s: Pick<StepDef, "kind" | "daily">): boolean => s.kind === "daily_open" || s.daily;
+
+export const stepProof = (step: Pick<StepDef, "proofs">, id: string): ProofConfig | undefined => step.proofs?.find((p) => p.id === id);
+
+/** The payment a step asks for: a proof on custom steps and own-node payment steps, or the built-in rule (null). */
+export function paymentProofOf(step: Pick<StepDef, "kind" | "proofs">): ProofOf<"payment"> | null | undefined {
+  const p = step.proofs?.find((x): x is ProofOf<"payment"> => x.type === "payment");
+  if (p) return p;
+  return step.kind === "make_payment" ? null : undefined;
+}
+
+/** What an invoice must satisfy for this step and claim, beyond being the app's own. */
+export function paymentRules(campaign: Campaign, claim: Pick<Claim, "session_code">, proof: ProofOf<"payment"> | null): PaymentRules {
+  if (!proof) return {};
+  return {
+    // The sample shop binds its invoices to the claim id itself.
+    ...(proof.requireCode && !isSampleMerchant(campaign.app_node_pubkey) ? { code: claim.session_code } : {}),
+    ...(proof.minCkb ? { minShannons: BigInt(Math.round(proof.minCkb * 1e8)) } : {}),
+  };
+}
+
+export interface HandedIn {
+  evidenceSha256: string;
+  stored: StoredProof[];
+  uploadIds: string[];
+  /** Hash of every file: each may count once on all of Proba. */
+  fileHashes: string[];
+  payment: { invoice: string; preimage: string; paymentHash: string } | null;
+  /** Single-use codes to spend in the submission's transaction. */
+  codes: Array<{ proofId: string; code: string }>;
+  durationS: number | null;
+}
+
+/** The last wrong answer also releases the claim, so its money goes back to the campaign at once. */
+async function countWrongAnswer(db: Db, claimId: string): Promise<number> {
+  const r = await db
+    .updateTable("claim")
+    .set({
+      wrong_answers: sql<number>`wrong_answers + 1`,
+      status: sql<ClaimStatus>`CASE WHEN status = 'active' AND wrong_answers + 1 >= ${MAX_WRONG_ANSWERS} THEN 'released' ELSE status END`,
+    })
+    .where("id", "=", claimId)
+    .returning("wrong_answers")
+    .executeTakeFirstOrThrow();
+  return r.wrong_answers;
+}
+
+/** A wrong answer to a checked question, with the tries left; the last one ends the step for this tester. */
+export async function refuseAnswer(db: Db, claimId: string, proof: Pick<ProofConfig, "id" | "label">, why: string): Promise<never> {
+  const n = await countWrongAnswer(db, claimId);
+  const left = MAX_WRONG_ANSWERS - n;
+  if (left <= 0) throw noTriesLeft();
+  throw badRequest("wrong_answer", `${proof.label}: ${why} You have ${left} ${left === 1 ? "try" : "tries"} left.`, { proof: proof.id, triesLeft: left });
+}
+
+export const noTriesLeft = (): ApiError => conflict("no_tries", "You have used every try for this answer, so this step is closed for you.");
+
+async function ownFiles(ctx: Ctx, claim: Claim, proof: ProofConfig, ids: string[]) {
+  const rows = ids.length
+    ? await ctx.db.selectFrom("evidence_upload").selectAll().where("id", "in", ids).where("claim_id", "=", claim.id).where("deleted_at", "is", null).execute()
+    : [];
+  const files = ids.map((id) => rows.find((r) => r.id === id && r.proof_id === proof.id));
+  if (files.some((f) => !f)) throw badRequest("upload_not_found", `${proof.label}: upload the file for this step first.`, { proof: proof.id });
+  return files.map((f) => f!);
+}
+
+/** Read and check every proof a custom step asks for. Remote calls only; the transaction re-checks what can race. */
+export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, claim: Claim, handed: SubmittedProof[]): Promise<HandedIn> {
+  const checksFirst = reviewModeOf(step.reviewer) !== "builder";
+  const configs = step.proofs ?? [];
+  const extra = handed.find((h) => !configs.some((p) => p.id === h.id));
+  if (extra || new Set(handed.map((h) => h.id)).size !== handed.length) throw badRequest("proofs_mismatch", "This step's proofs changed. Reload the page and hand them in again.");
+  const parts: EvidencePart[] = [];
+  const out: Omit<HandedIn, "evidenceSha256"> = { stored: [], uploadIds: [], fileHashes: [], payment: null, codes: [], durationS: null };
+  const wrong: Array<{ proof: ProofConfig; why: string }> = [];
+  for (const p of configs) {
+    const h = handed.find((x) => x.id === p.id);
+    const missing = () => badRequest("proof_missing", `${p.label}: this proof is still missing (${proofSummary(p).toLowerCase()}).`, { proof: p.id });
+    const checks: ProofCheck[] = [];
+    if (!h) throw missing();
+    switch (p.type) {
+      case "recording": {
+        if (h.uploadIds?.length !== 1) throw missing();
+        const [file] = await ownFiles(ctx, claim, p, h.uploadIds);
+        const seconds = file!.duration_s === null ? null : Number(file!.duration_s);
+        if (seconds === null || seconds < p.minS || seconds > p.maxS) {
+          throw badRequest("duration_out_of_range", `${p.label}: the recording must be ${p.minS} to ${p.maxS} seconds long.`, { proof: p.id, minS: p.minS, maxS: p.maxS, durationS: seconds });
+        }
+        checks.push({ ok: true, note: `${Math.round(seconds)} seconds long` });
+        out.durationS = (out.durationS ?? 0) + seconds;
+        if (out.fileHashes.includes(file!.sha256)) throw badRequest("same_file_twice", `${p.label}: this is the same file as another proof. Each proof needs its own recording.`, { proof: p.id });
+        out.uploadIds.push(file!.id);
+        out.fileHashes.push(file!.sha256);
+        parts.push({ id: p.id, type: "recording", sha256: [file!.sha256] });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, uploadIds: [file!.id], checks });
+        break;
+      }
+      case "text": {
+        const value = h.text?.trim() ?? "";
+        if (!value) throw missing();
+        const why = answerProblem(p, value);
+        if (value.length > 2000) throw badRequest("answer_too_long", `${p.label}: ${why}`, { proof: p.id });
+        if (why && checksFirst) {
+          // A typing slip is not a guess: only answers checked against the builder's list use up a try.
+          if (p.format === "list" || p.format === "codes") wrong.push({ proof: p, why });
+          else throw badRequest("wrong_format", `${p.label}: ${why}`, { proof: p.id });
+        }
+        if (why) checks.push({ ok: false, note: why });
+        else if (p.format !== "free") checks.push({ ok: true, note: p.format === "codes" ? "One of your codes, used once" : p.format === "list" ? "One of the accepted answers" : "Has the right form" });
+        if (p.format === "codes" && !why) out.codes.push({ proofId: p.id, code: normaliseAnswer(value) });
+        parts.push({ id: p.id, type: "text", value });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, text: value, checks });
+        break;
+      }
+      case "link": {
+        const value = h.text?.trim() ?? "";
+        const why = linkProblem(p, value);
+        if (why) throw badRequest("wrong_format", `${p.label}: ${why}`, { proof: p.id });
+        // Never fetched: a tester's link could point anywhere, including inside this network.
+        checks.push({ ok: true, note: `A full web address${p.host ? ` on ${p.host}` : ""}; Proba did not open it` });
+        parts.push({ id: p.id, type: "link", value });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, text: value, checks });
+        break;
+      }
+      case "payment": {
+        if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
+        if (!h.payment) throw missing();
+        const proof = normalisePaymentProof(h.payment);
+        const rules = paymentRules(campaign, claim, p);
+        const v = await ctx.paymentSteps.verifyProof(campaign, claim, proof, rules);
+        if (!v.ok) throw badRequest("payment_not_verified", v.reason, { proof: p.id, why: v.code });
+        out.payment = { ...proof, paymentHash: v.paymentHash.toLowerCase() };
+        parts.push({ id: p.id, type: "payment", invoice: proof.invoice, preimage: proof.preimage });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, payment: paymentDetails(out.payment, v), checks: paymentChecks(claim, v, rules, isSampleMerchant(campaign.app_node_pubkey)) });
+        break;
+      }
+    }
+  }
+  // One try is spent however many answers are wrong, and only once every other proof is in order.
+  if (wrong.length) await refuseAnswer(ctx.db, claim.id, wrong[0]!.proof, wrong[0]!.why);
+  return { ...out, evidenceSha256: await customEvidenceSha256(claim.id, parts) };
+}
+
+interface VerifiedPayment {
+  amountShannons: bigint | null;
+  description: string | null;
+}
+
+export function paymentDetails(p: { invoice: string; preimage: string; paymentHash: string }, v: VerifiedPayment): NonNullable<StoredProof["payment"]> {
+  return { ...p, amountShannons: v.amountShannons?.toString() ?? null, description: v.description };
+}
+
+export function paymentChecks(claim: Pick<Claim, "session_code">, v: VerifiedPayment, rules: PaymentRules, sampleShop: boolean): ProofCheck[] {
+  const tied = sampleShop || Boolean(rules.code) || (v.description !== null && mentionsCode(v.description, claim.session_code));
+  return [
+    { ok: true, note: `Paid to the app's node${v.amountShannons === null ? "" : `, ${shannonsToCkb(v.amountShannons)} CKB`}` },
+    tied ? { ok: true, note: "Made for this tester's claim" } : { ok: false, note: "The invoice does not carry the tester's code, so check that this tester made the payment" },
+  ];
+}
+
+/** Spend single-use codes for a submission. Returns the proofs whose code was already used. */
+export async function spendCodes(tx: Tx, step: StepDef, submissionId: string, codes: HandedIn["codes"]): Promise<string[]> {
+  const taken: string[] = [];
+  // One order for every submission, so two that share codes cannot wait on each other.
+  for (const c of [...codes].sort((a, b) => (a.code < b.code ? -1 : 1))) {
+    const row = await tx
+      .insertInto("step_code_used")
+      .values({ step_def_id: step.id, code: c.code, submission_id: submissionId })
+      .onConflict((oc) => oc.columns(["step_def_id", "code"]).doNothing())
+      .returning("code")
+      .executeTakeFirst();
+    if (!row) taken.push(c.proofId);
+  }
+  return taken;
+}

@@ -22,6 +22,7 @@ import type { Appeal, Campaign, Claim, DecidedBy, StepDef, Submission } from "..
 import { conflict, notFound } from "../http/errors.js";
 import { afterCampaignSeconds } from "./clock.js";
 import { appendLedger } from "./ledger.js";
+import { isDaily } from "./proofs.js";
 import { testerRef } from "./pseudonym.js";
 
 export type PostCommit = () => void;
@@ -132,7 +133,7 @@ export async function approveInTx(ctx: Ctx, tx: Tx, submissionId: string, by: De
  */
 async function maybeCompletionBonus(ctx: Ctx, tx: Tx, s: Submission, step: StepDef, campaign: Campaign, claim: Claim, payeePubkey: string): Promise<void> {
   const bonusUsd = TEMPLATES[campaign.template].completionBonusUsd;
-  if (step.kind !== "daily_open" || !bonusUsd) return;
+  if (!isDaily(step) || !bonusUsd) return;
   await sql`SELECT pg_advisory_xact_lock(hashtext(${`bonus:${claim.enrollment_id}`}))`.execute(tx);
   const days = await tx
     .selectFrom("submission")
@@ -243,9 +244,9 @@ export async function openAppeal(ctx: Ctx, testerId: string, submissionId: strin
     if (s.status !== "rejected") throw conflict("not_rejected", "Only a rejected step can be appealed.");
     // The operator decides an operator-route appeal on the recording (a reproduction needs only the bug report).
     // Checked under the submission lock, so a deletion cannot slip in.
-    if (route === "operator" && s.evidence_upload_id) {
-      const up = await tx.selectFrom("evidence_upload").select("deleted_at").where("id", "=", s.evidence_upload_id).executeTakeFirstOrThrow();
-      if (up.deleted_at) throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
+    if (route === "operator") {
+      const gone = await tx.selectFrom("evidence_upload").select("id").where("submission_id", "=", s.id).where("deleted_at", "is not", null).executeTakeFirst();
+      if (gone) throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
     }
     const dueAt = afterCampaignSeconds(now, c.clock_speed, APPEAL_WINDOW_S);
     const appeal = await tx.insertInto("appeal").values({ submission_id: s.id, note, route, due_at: dueAt }).returningAll().executeTakeFirstOrThrow();

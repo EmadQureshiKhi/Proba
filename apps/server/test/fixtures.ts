@@ -161,10 +161,10 @@ export function sha256(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-export async function upload(h: Harness, tester: User, claimId: string, data: Buffer, opts: { mime?: string; durationS?: number } = {}): Promise<Res<EvidenceUploadDto>> {
+export async function upload(h: Harness, tester: User, claimId: string, data: Buffer, opts: { mime?: string; durationS?: number; proof?: string } = {}): Promise<Res<EvidenceUploadDto>> {
   const headers: Record<string, string> = { "content-type": opts.mime ?? "video/webm" };
   if (opts.durationS !== undefined) headers["x-proba-duration-s"] = String(opts.durationS);
-  return call<EvidenceUploadDto>(h, "POST", `/api/claims/${claimId}/evidence`, { user: tester, headers, payload: data });
+  return call<EvidenceUploadDto>(h, "POST", `/api/claims/${claimId}/evidence${opts.proof ? `?proof=${opts.proof}` : ""}`, { user: tester, headers, payload: data });
 }
 
 /** An invoice from the tester's node for this claim's payout, description bound to the evidence hash. */

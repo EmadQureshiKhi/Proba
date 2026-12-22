@@ -93,7 +93,7 @@ export interface ReproductionTargetDto {
 }
 
 type FeedStep = TaskFeedDto["campaigns"][number]["steps"][number];
-/** "no_target": a reproduction step with no bug open for reproduction right now. */
+/** "no_target": no bug is open for reproduction right now. "no_tries": every try at a checked answer is used up. */
 export type TaskBlockedReason = NonNullable<FeedStep["blocked"]> | "no_target";
 
 export interface TaskFeedStepDto {

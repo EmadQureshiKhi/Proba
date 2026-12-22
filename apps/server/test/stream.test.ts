@@ -5,12 +5,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createHarness, type Harness } from "./harness.js";
+import { ALL_ROUTES, createDraft, enroll, makeTester } from "./fixtures.js";
 import { relevant, type ProbaEvent, type StreamViewer } from "../src/services/events.js";
 
 let h: Harness;
 
 beforeAll(async () => {
-  h = await createHarness();
+  h = await createHarness({ routes: ALL_ROUTES });
 });
 afterAll(async () => h.close());
 
@@ -97,6 +98,27 @@ describe("event stream", () => {
     expect(names(streams.b)).toEqual(["b-decided", "b-invoice", "b-probe", "updated", "closed"]);
     expect(names(streams.builder)).toEqual(["a-paid", "a-submitted", "b-decided", "b-invoice", "tranche", "refund", "updated", "closed"]);
     expect(names(streams.operator)).toEqual(["a-paid", "a-submitted", "b-decided", "b-invoice", "tranche", "refund", "b-probe", "elsewhere-paid", "elsewhere-tranche", "updated", "closed"]);
+  });
+
+  it("follows a campaign created or joined after the stream opened", async () => {
+    const builder = await h.login("builder");
+    const tester = await makeTester(h);
+    const b = await openStream(builder.cookie);
+    const t = await openStream(tester.cookie);
+    const { id: campaignId } = await createDraft(h, builder);
+    const received: ProbaEvent = { type: "tranche.received", campaignId, trancheId: randomUUID() };
+    h.bus.publish(received);
+    await until(() => b.events.length > 0);
+    expect(b.events).toEqual([received]);
+    await h.db.updateTable("campaign").set({ status: "live" }).where("id", "=", campaignId).execute();
+    await enroll(h, tester, campaignId);
+    const closed: ProbaEvent = { type: "campaign.closed", campaignId };
+    h.bus.publish(closed);
+    await until(() => t.events.some((e) => e.type === "campaign.closed"));
+    // Joining stays inside the server, and other events of the campaign stay with the builder.
+    expect(t.events).toEqual([{ type: "campaign.updated", campaignId }, closed]);
+    b.close();
+    t.close();
   });
 
   it("stops forwarding events once the client disconnects", async () => {

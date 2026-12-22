@@ -60,18 +60,24 @@ export interface LabCampaign {
   steps: Array<{ id: string; kind: string; title: string; payoutShannons: string }>;
 }
 
+/** Pay a campaign's hold invoices from the local builder node and wait until every one is held. */
+export async function fundHolds(builder: LabUser, campaignId: string): Promise<void> {
+  const check = async () => (await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${campaignId}/tranches/check`, {})).tranches;
+  for (const t of await check()) await rpc("builder", "send_payment", t.sendParams);
+  for (let i = 0; ; i++) {
+    const tranches = await check();
+    if (tranches.every((t) => t.status === "received")) return;
+    if (i > 60) throw new Error(`tranches not locked: ${tranches.map((t) => t.status).join(", ")}`);
+    await sleep(1000);
+  }
+}
+
 /** Create, fund from the local builder node and publish. */
 export async function labCampaign(body: Record<string, unknown>, beforePublish?: (c: { builder: LabUser; id: string }) => Promise<void>): Promise<LabCampaign> {
   const builder = await LabUser.login("builder");
   const c = await builder.call<{ id: string }>("POST", "/api/campaigns", { template: "validation_pack", title: "Journey: lab campaign", appUrl: `${ORIGIN}/sample-shop.html`, testers: 1, demoClock: true, ...body });
-  const { tranches } = await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${c.id}/tranches`, {});
-  for (const t of tranches) await rpc("builder", "send_payment", t.sendParams);
-  for (let i = 0; ; i++) {
-    const r = await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${c.id}/tranches/check`, {});
-    if (r.tranches.every((t) => t.status === "received")) break;
-    if (i > 60) throw new Error(`tranches not locked: ${r.tranches.map((t) => t.status).join(", ")}`);
-    await sleep(1000);
-  }
+  await builder.call("POST", `/api/campaigns/${c.id}/tranches`, {});
+  await fundHolds(builder, c.id);
   await beforePublish?.({ builder, id: c.id });
   const live = await builder.call<{ slug: string; steps: LabCampaign["steps"] }>("POST", `/api/campaigns/${c.id}/publish`, { policyAttested: true });
   console.log(`  lab campaign live: /c/${live.slug}`);

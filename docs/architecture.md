@@ -93,6 +93,14 @@ The preimage it learns proves the payment; Proba checks it under the invoice's o
 fnn's `parse_invoice` also reads unsigned invoices, and checks a signature against the first payee key it finds, so Proba requires the signature and reads the same first key.
 Measured: browser node to sample merchant through the hub in 0.69 s.
 
+## Custom steps
+
+A step row stores its own rules: the proofs it asks for, the reviewer, the review window, the time to finish and the device.
+`stepTerms` in `packages/shared/src/custom.ts` turns a builder's choices into those columns for the server, the editor and the sample-data demo alike; a step with no proofs stored follows the built-in rules of its kind.
+What a tester hands in is hashed as one list, SHA-256 over the JSON `{"v":1,"claim":"<claim id>","proofs":[...]}` with the proofs in id order (`customEvidenceSha256`), so the payout invoice binds every file, answer, link and payment at once.
+The server checks each proof before it stores anything: a file has to belong to this claim and this proof, a single-use code is taken in the same transaction as the submission, and a wrong answer to a listed one counts towards the five tries.
+Days plus the longest review and appeal time have to fit in the 8 days a budget hold is pinned to.
+
 ## Mainnet rules
 
 - Each network is its own deployment with its own hub, keys and database; `PROBA_POLICY=mainnet` runs the same rules on testnet for rehearsal.

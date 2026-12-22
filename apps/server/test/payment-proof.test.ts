@@ -21,6 +21,8 @@ beforeAll(async () => {
   env.h.ctx.paymentSteps = new SampleMerchant(env.h.hub, null);
   builder = await env.h.login("builder");
   campaign = await liveCampaign(env.h, builder, { appNodePubkey: APP_NODE, testers: 50 });
+  // As every campaign from before one-time codes: its payment step has no proof list and must keep working as it did.
+  await env.h.db.updateTable("step_def").set({ proofs: null }).where("campaign_id", "=", campaign.id).execute();
 });
 afterAll(async () => env.close());
 

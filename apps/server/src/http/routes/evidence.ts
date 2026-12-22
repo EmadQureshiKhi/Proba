@@ -13,7 +13,7 @@ import { ownedClaim } from "../../services/claims.js";
 import {
   EVIDENCE_MIME_TYPES,
   MAX_UPLOAD_BYTES,
-  MAX_UPLOADS_PER_CLAIM,
+  MAX_UPLOADS_PER_PROOF,
   UploadTooLarge,
   parseRange,
   uploadDir,
@@ -22,8 +22,9 @@ import {
 } from "../../services/evidence.js";
 import { ApiError, badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
+import { stepProof } from "../../services/proofs.js";
 import { issueUploadTicket, verifyUploadTicket } from "../../services/upload-ticket.js";
-import type { Account } from "../../db/types.js";
+import type { Account, StepDef } from "../../db/types.js";
 import { idParam } from "./params.js";
 
 const ALLOWED = new Set<string>(EVIDENCE_MIME_TYPES);
@@ -38,6 +39,18 @@ function declaredDuration(req: FastifyRequest): number | null {
   const v = Number(Array.isArray(raw) ? raw[0] : raw);
   if (!Number.isFinite(v) || v < 0 || v > 3600) throw badRequest("bad_duration", "The recording length is not valid.");
   return Math.round(v * 100) / 100;
+}
+
+/** Which proof of the step this recording answers (`?proof=p1` on custom steps); null for a built-in step's one recording. */
+function recordingProof(req: FastifyRequest, step: StepDef): string | null {
+  if (step.kind !== "custom") {
+    if (!STEP_RULES[step.kind].recording) throw badRequest("no_recording", "This step takes no recording.");
+    return null;
+  }
+  const id = String((req.query as { proof?: unknown }).proof ?? "");
+  const proof = stepProof(step, id);
+  if (proof?.type !== "recording") throw badRequest("no_recording", "This step takes no recording here.");
+  return proof.id;
 }
 
 function sizeLabel(bytes: number): string {
@@ -107,7 +120,7 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
           const account = await uploader(req);
           const now = new Date();
           const { claim, step } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
-          if (!STEP_RULES[step.kind].recording) throw badRequest("no_recording", "This step takes no recording.");
+          const proofId = recordingProof(req, step);
           if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) {
             throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
           }
@@ -115,9 +128,10 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
             .selectFrom("evidence_upload")
             .select((eb) => eb.fn.countAll<string>().as("n"))
             .where("claim_id", "=", claim.id)
+            .where("proof_id", "is not distinct from", proofId)
             .where("deleted_at", "is", null)
             .executeTakeFirstOrThrow();
-          if (Number(n.n) >= MAX_UPLOADS_PER_CLAIM) throw conflict("too_many_uploads", "Too many uploads for this step.");
+          if (Number(n.n) >= MAX_UPLOADS_PER_PROOF) throw conflict("too_many_uploads", "Too many uploads for this step.");
           const durationS = declaredDuration(req);
           if (!(req.body instanceof Readable)) throw badRequest("no_body", "Send the recording as the request body.");
           const dir = uploadDir(ctx);
@@ -136,7 +150,7 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
           try {
             await ctx.db
               .insertInto("evidence_upload")
-              .values({ id: stored.id, claim_id: claim.id, sha256: stored.sha256, object_key: stored.id, bytes: stored.bytes, mime: mimeOf(req), duration_s: durationS })
+              .values({ id: stored.id, claim_id: claim.id, sha256: stored.sha256, object_key: stored.id, bytes: stored.bytes, mime: mimeOf(req), duration_s: durationS, proof_id: proofId })
               .execute();
           } catch (err) {
             await unlink(uploadPath(dir, stored.id)).catch(() => undefined);

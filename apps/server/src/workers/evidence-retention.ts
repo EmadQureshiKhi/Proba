@@ -30,6 +30,7 @@ export async function runEvidenceRetention(ctx: Ctx, now: Date): Promise<{ reten
     .where("u.deleted_at", "is", null)
     .where("c.status", "<>", "active")
     .where("u.created_at", "<=", new Date(now.getTime() - ORPHAN_AFTER_MS))
+    .where("u.submission_id", "is", null)
     .where((eb) => eb.not(eb.exists(eb.selectFrom("submission as s").select("s.id").whereRef("s.evidence_upload_id", "=", "u.id"))))
     .limit(BATCH)
     .execute();

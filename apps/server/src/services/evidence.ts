@@ -20,7 +20,8 @@ import { testerLabels } from "./pseudonym.js";
 
 export const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 export const EVIDENCE_MIME_TYPES = ["video/webm", "video/mp4", "video/quicktime", "video/x-matroska"] as const;
-export const MAX_UPLOADS_PER_CLAIM = 5;
+/** How often a tester can upload again for one recording before submitting. */
+export const MAX_UPLOADS_PER_PROOF = 5;
 
 export function uploadDir(ctx: Ctx): string {
   return ctx.env.PROBA_UPLOAD_DIR ?? path.join(DATA_DIR, "uploads");
@@ -117,7 +118,7 @@ export async function deleteUploadInTx(ctx: Ctx, tx: Tx, uploadId: string, reaso
     });
   }
   await tx.updateTable("evidence_upload").set({ deleted_at: now, deleted_reason: reason, object_key: null }).where("id", "=", row.id).execute();
-  const used = await tx.selectFrom("submission").select(["id", "campaign_id"]).where("evidence_upload_id", "=", row.id).executeTakeFirst();
+  const used = row.submission_id ? await tx.selectFrom("submission").select(["id", "campaign_id"]).where("id", "=", row.submission_id).executeTakeFirst() : undefined;
   if (used) {
     await appendLedger(tx, {
       campaignId: used.campaign_id,
@@ -130,25 +131,29 @@ export async function deleteUploadInTx(ctx: Ctx, tx: Tx, uploadId: string, reaso
 }
 
 /**
- * A tester deletes their own recording. Only once the submission is decided and no appeal is open: until
+ * A tester deletes their own recordings for one submission. Only once the submission is decided and no appeal is open: until
  * then a reviewer still needs it. The submission row lock orders this against approvals and appeals.
  */
 export async function deleteOwnRecording(ctx: Ctx, testerId: string, submissionId: string, now: Date): Promise<boolean> {
   return ctx.db.transaction().execute(async (tx) => {
-    const s = await tx.selectFrom("submission").select(["id", "tester_id", "status", "evidence_upload_id"]).where("id", "=", submissionId).forUpdate().executeTakeFirst();
+    const s = await tx.selectFrom("submission").select(["id", "tester_id", "status"]).where("id", "=", submissionId).forUpdate().executeTakeFirst();
     if (!s || s.tester_id !== testerId) throw notFound("Submission not found");
-    if (!s.evidence_upload_id) throw conflict("no_recording", "This step has no recording to delete.");
+    const files = await tx.selectFrom("evidence_upload").select("id").where("submission_id", "=", s.id).orderBy("id").execute();
+    if (!files.length) throw conflict("no_recording", "This step has no recording to delete.");
     if (s.status === "pending_review") throw conflict("in_review", "This step is still in review. You can delete the recording once it is decided.");
     const appeal = await tx.selectFrom("appeal").select("status").where("submission_id", "=", s.id).executeTakeFirst();
     if (s.status === "appealed" || appeal?.status === "open") {
       throw conflict("appeal_open", "Your appeal is still open and its reviewer needs the recording. You can delete it once the appeal is decided.");
     }
-    return deleteUploadInTx(ctx, tx, s.evidence_upload_id, "request", now, "tester");
+    let deleted = false;
+    for (const f of files) deleted = (await deleteUploadInTx(ctx, tx, f.id, "request", now, "tester")) || deleted;
+    return deleted;
   });
 }
 
 /**
- * Every upload with this evidence hash (a duplicate submission shares its hash with the original), with what an
+ * Every upload with this hash, its own or its submission's evidence hash, which testers see (a duplicate submission
+ * shares its hash with the original, and a step with several proofs has one hash for all of them), with what an
  * operator needs to recognise it. Testers appear under the pseudonym their campaign's public report uses.
  */
 export async function lookupEvidence(db: Db, sha256: string): Promise<OpsEvidenceDto[]> {
@@ -158,7 +163,7 @@ export async function lookupEvidence(db: Db, sha256: string): Promise<OpsEvidenc
     .innerJoin("step_def", "step_def.id", "claim.step_def_id")
     .innerJoin("campaign", "campaign.id", "step_def.campaign_id")
     .innerJoin("enrollment", "enrollment.id", "claim.enrollment_id")
-    .leftJoin("submission", "submission.evidence_upload_id", "evidence_upload.id")
+    .leftJoin("submission", "submission.id", "evidence_upload.submission_id")
     .leftJoin("appeal", "appeal.submission_id", "submission.id")
     .select([
       "evidence_upload.id as upload_id",
@@ -176,7 +181,7 @@ export async function lookupEvidence(db: Db, sha256: string): Promise<OpsEvidenc
       "submission.status as submission_status",
       "appeal.status as appeal_status",
     ])
-    .where("evidence_upload.sha256", "=", sha256)
+    .where((eb) => eb.or([eb("evidence_upload.sha256", "=", sha256), eb("submission.evidence_sha256", "=", sha256)]))
     .orderBy("evidence_upload.created_at")
     .orderBy("evidence_upload.id")
     .execute();

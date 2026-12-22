@@ -1,5 +1,6 @@
 /** Kysely table types for migrations/*.sql. int8 is parsed to bigint, numeric stays string. */
 import type { ColumnType, Generated, Selectable } from "kysely";
+import type { ProofCheck, ProofConfig, StepDevice, StepKind, TemplateId } from "@proba/shared";
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
@@ -106,7 +107,7 @@ export interface CampaignTable {
   id: Generated<string>;
   slug: string;
   builder_id: string;
-  template: "validation_pack" | "bug_bash" | "play_pass";
+  template: TemplateId;
   title: string;
   app_url: string;
   app_node_pubkey: string | null;
@@ -128,13 +129,15 @@ export interface CampaignTable {
   finalizing_at: NullableTimestamp;
   /** Set when the builder deleted it before publishing; a deleted campaign is gone from every read. */
   deleted_at: NullableTimestamp;
+  /** 020: days the campaign runs, for the custom template; null means the template's own. */
+  duration_days: number | null;
 }
 
 export interface StepDefTable {
   id: Generated<string>;
   campaign_id: string;
   position: number;
-  kind: "first_run" | "make_payment" | "daily_open" | "bug_report" | "think_aloud" | "reproduction";
+  kind: StepKind;
   title: string;
   instructions: string;
   builder_price_usd: Numeric;
@@ -145,6 +148,12 @@ export interface StepDefTable {
   max_per_tester: Generated<number>;
   min_duration_s: number | null;
   max_duration_s: number | null;
+  /** 020: the proofs to hand in; null for a built-in step with its built-in rules. */
+  proofs: Json<ProofConfig[] | null> | null;
+  done_rule: string | null;
+  claim_window_s: number | null;
+  device: Generated<StepDevice>;
+  daily: Generated<boolean>;
 }
 
 export interface TrancheTable {
@@ -189,6 +198,8 @@ export interface ClaimTable {
   status: Generated<ClaimStatus>;
   expires_at: Timestamp;
   created_at: Generated<Date>;
+  /** 020: wrong answers sent to a checked question. */
+  wrong_answers: Generated<number>;
 }
 
 export interface EvidenceUploadTable {
@@ -203,6 +214,10 @@ export interface EvidenceUploadTable {
   deleted_at: NullableTimestamp;
   /** 013: why the file was deleted; null while it is stored (and for some deletions before 013). */
   deleted_reason: ColumnType<EvidenceDeletedReason | null, EvidenceDeletedReason | null | undefined, EvidenceDeletedReason | null>;
+  /** 020: the proof of a custom step this file answers. */
+  proof_id: string | null;
+  /** 020: the submission that used it. */
+  submission_id: string | null;
 }
 
 export type EvidenceDeletedReason = "retention" | "request" | "orphan";
@@ -232,6 +247,25 @@ export interface SubmissionTable {
   payout_payee_pubkey: string | null;
   /** 010: private reviewer note to the tester. */
   decision_note: string | null;
+  /** 020: what was handed in for each proof, and what Proba checked. */
+  proofs: Json<StoredProof[] | null> | null;
+}
+
+export interface StoredProof {
+  id: string;
+  type: ProofConfig["type"];
+  label: string;
+  uploadIds?: string[];
+  text?: string;
+  payment?: { invoice: string; preimage: string; paymentHash: string; amountShannons: string | null; description: string | null };
+  checks: ProofCheck[];
+}
+
+export interface StepCodeUsedTable {
+  step_def_id: string;
+  code: string;
+  submission_id: string;
+  created_at: Generated<Date>;
 }
 
 export interface EvidenceHashSeenTable {
@@ -370,6 +404,7 @@ export interface DB {
   evidence_upload: EvidenceUploadTable;
   submission: SubmissionTable;
   evidence_hash_seen: EvidenceHashSeenTable;
+  step_code_used: StepCodeUsedTable;
   appeal: AppealTable;
   operator_invite: OperatorInviteTable;
   payout: PayoutTable;
@@ -387,6 +422,7 @@ export type Campaign = Selectable<CampaignTable>;
 export type StepDef = Selectable<StepDefTable>;
 export type Submission = Selectable<SubmissionTable>;
 export type Claim = Selectable<ClaimTable>;
+export type EvidenceUpload = Selectable<EvidenceUploadTable>;
 export type Account = Selectable<AccountTable>;
 export type FiberNode = Selectable<FiberNodeTable>;
 export type Enrollment = Selectable<EnrollmentTable>;

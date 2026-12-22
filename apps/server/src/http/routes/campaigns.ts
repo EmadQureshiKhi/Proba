@@ -67,6 +67,7 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const account = await requireAccount(ctx, req, "builder");
     const body = CreateCampaignBody.parse(req.body);
     const c = await createCampaign(ctx, account.id, body);
+    ctx.bus.publish({ type: "campaign.joined", campaignId: c.id, accountId: account.id, as: "builder" });
     reply.status(201);
     return builderCampaignDto(ctx.db, c);
   });

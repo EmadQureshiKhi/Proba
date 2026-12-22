@@ -2,6 +2,7 @@
  * Tester routes: the public campaign card, enrollment, the task feed, claims, attestation, the app invoice
  * for payment steps, submission, the tester's submissions, appeals and deleting their own recordings.
  */
+import { paymentProofOf, paymentRules } from "../../services/proofs.js";
 import { isSampleMerchant } from "../../services/sample-merchant.js";
 import type { FastifyInstance } from "fastify";
 import {
@@ -48,7 +49,10 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
       // The frontend adds x-proba-ip-country (deploy/vercel/middleware.js); the others cover a host that sets them itself.
       country: countryFromHeader(req.headers["x-proba-ip-country"] ?? req.headers["x-vercel-ip-country"] ?? req.headers["cf-ipcountry"]),
     });
-    if (created) ctx.bus.publish({ type: "campaign.updated", campaignId: enrollment.campaign_id });
+    if (created) {
+      ctx.bus.publish({ type: "campaign.joined", campaignId: enrollment.campaign_id, accountId: account.id, as: "tester" });
+      ctx.bus.publish({ type: "campaign.updated", campaignId: enrollment.campaign_id });
+    }
     reply.status(created ? 201 : 200);
     const dto: EnrollmentDto = { id: enrollment.id, campaignId: enrollment.campaign_id, status: enrollment.status, createdAt: enrollment.created_at.toISOString() };
     return dto;
@@ -91,7 +95,7 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     const account = await requireAccount(ctx, req, "tester");
     const now = new Date();
     const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
-    if (step.kind !== "make_payment") throw badRequest("not_payment", "Only payment steps have an app invoice.");
+    if (paymentProofOf(step) === undefined) throw badRequest("not_payment", "Only payment steps have an app invoice.");
     if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
     if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
     const inv = await ctx.paymentSteps.invoiceForClaim(campaign, claim.id);
@@ -105,10 +109,11 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     const body = PaymentCheckBody.parse(req.body);
     const now = new Date();
     const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
-    if (step.kind !== "make_payment") throw badRequest("not_payment", "Only payment steps take a payment.");
+    const proof = paymentProofOf(step);
+    if (proof === undefined) throw badRequest("not_payment", "Only payment steps take a payment.");
     if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
     if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
-    const inv = await ctx.paymentSteps.checkInvoice(campaign, claim, body.invoice);
+    const inv = await ctx.paymentSteps.checkInvoice(campaign, claim, body.invoice, paymentRules(campaign, claim, proof));
     if (!inv.ok) throw badRequest("payment_not_verified", inv.reason, { why: inv.code });
     const { parsed } = inv;
     if (body.preimage) {

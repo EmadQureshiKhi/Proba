@@ -9,6 +9,7 @@
  *   reload-payout: npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>   (a page reload races an approval)
  *   budget-change: npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>   (too big a budget, change it, reword, delete)
  *   partner-pay: npx tsx tests/e2e/journey-real.ts partner-pay   (an app with its own node: paste its invoice, pay both ways; local stack)
+ *   custom: npx tsx tests/e2e/journey-real.ts custom   (a campaign from scratch: own steps, proofs, codes, reviews and an appeal; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -18,7 +19,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { appInvoice, labCampaign, nodePubkey, payFrom } from "./lab.js";
+import { LabUser, appInvoice, fundHolds, labCampaign, nodePubkey, payFrom } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -114,7 +115,7 @@ async function tester(slug: string) {
   await page.getByRole("button", { name: "Get the app's invoice" }).click();
   await snap(page, "payment-step");
   await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
-  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 60_000 });
   await snap(page, "app-paid");
   await page.getByRole("button", { name: "Submit step" }).click();
   await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
@@ -875,7 +876,7 @@ async function custodial(appPubkey: string) {
   await page.getByRole("button", { name: "Start this step" }).click();
   await page.getByRole("button", { name: "Get the app's invoice" }).click();
   await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
-  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Submit step" }).click();
   await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 90_000 });
   await snap(page, "cu-payment-paid");
@@ -1004,7 +1005,7 @@ async function partnerPay() {
   await expect(page.getByText("3 testnet CKB")).toBeVisible();
   await snap(page, "pp-invoice-checked");
   await page.getByRole("button", { name: "Pay with my wallet" }).click();
-  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Submit step" }).click();
   await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
   await snap(page, "pp-paid-from-wallet");
@@ -1020,7 +1021,7 @@ async function partnerPay() {
   await expect(page.getByText(/The preimage does not match this invoice/)).toBeVisible();
   await page.getByLabel("Preimage").fill(preimage);
   await page.getByRole("button", { name: "Check the payment" }).click();
-  await expect(page.getByText(/Paid\. The preimage proves it/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Submit step" }).click();
   await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
   await snap(page, "pp-paid-in-app");
@@ -1029,7 +1030,188 @@ async function partnerPay() {
   await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
 }
 
+/** A signed-in lab account in a browser of its own, for the people whose wallet is not part of the journey. */
+async function labPage(user: LabUser, name: string) {
+  const p = await profile(name);
+  const [key, value] = user.cookie.split(/=(.*)/s);
+  await p.ctx.addCookies([{ name: key!, value: value!, url: BASE }]);
+  return p;
+}
+
+/**
+ * A campaign written from scratch: the builder's own three steps, set up in the editor. A tester records and writes
+ * a number (rejected, appealed, overturned by the operator), gets a single-use code wrong and then right (paid with
+ * nobody looking), and pays the app's own invoice carrying their code and hands in a link (approved by the builder).
+ */
+async function custom() {
+  const lab = await LabUser.login("builder");
+  const b = await labPage(lab, "custom-builder");
+  const page = b.page;
+  await page.goto(`${BASE}/build/new`);
+  await page.getByRole("link", { name: "Start from scratch" }).click();
+  await page.getByLabel("Campaign title").fill("Journey: three steps of our own");
+  await page.getByLabel("App address").fill(`${BASE}/sample-shop.html`);
+  await page.getByLabel("How many testers").fill("1");
+  await page.getByLabel("How many days it runs").fill("2");
+
+  const step = (n: number) => page.locator("article.step-card").nth(n);
+  const write = async (n: number, title: string, instructions: string, done: string, price: string) => {
+    await step(n).getByLabel("Step title").fill(title);
+    await step(n).getByLabel("Instructions for testers").fill(instructions);
+    await step(n).getByLabel("What counts as done").fill(done);
+    await step(n).getByLabel("Pay per approved step").fill(price);
+  };
+  await write(0, "Finish one order", "Buy anything in the shop and stay on the receipt.", "The recording shows the receipt, and the total you write matches it.", "0.10");
+  await step(0).getByLabel("Shortest, in seconds").fill("10");
+  await step(0).getByLabel("Longest, in seconds").fill("30");
+  await step(0).getByRole("button", { name: "Add another proof" }).click();
+  await step(0).getByLabel("Proof 2", { exact: true }).selectOption("text");
+  await step(0).getByLabel("What to ask for").nth(1).fill("The total on the receipt");
+  await step(0).getByLabel("Kind of answer").selectOption("number");
+
+  const add = async () => {
+    await page.getByLabel("Step type to add").selectOption("custom");
+    await page.getByRole("button", { name: "Add step" }).click();
+  };
+  const code = `SHOP-${randomUUID().slice(0, 8).toUpperCase()}`;
+  await add();
+  await write(1, "Find the hidden code", "Open the page of offers. The code is at the bottom.", "The code comes from the page of offers.", "0.05");
+  await step(1).getByLabel("Proof 1", { exact: true }).selectOption("text");
+  await step(1).getByLabel("Kind of answer").selectOption("codes");
+  await step(1).getByLabel("Your codes, one per line").fill(code);
+  await step(1).getByText("Proba alone").click();
+
+  await add();
+  await write(2, "Pay and share the order page", "Pay for one play and paste the address of your order page.", "The payment reached the app and the order page is public.", "0.10");
+  await step(2).getByLabel("Proof 1", { exact: true }).selectOption("payment");
+  await step(2).getByLabel("Smallest payment, in CKB").fill("2");
+  await step(2).getByRole("button", { name: "Add another proof" }).click();
+  await step(2).getByLabel("Proof 2", { exact: true }).selectOption("link");
+  await step(2).getByText("Proba, then you").click();
+  await page.getByLabel("App's Fiber node public key").fill(await nodePubkey("partner"));
+  await snap(page, "cu-b-editor");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: /Create \d+ hold invoices?/ }).click();
+  await expect(page.getByText("Waiting for payment").first()).toBeVisible({ timeout: 30_000 });
+  const id = new URL(page.url()).pathname.split("/")[2]!;
+  await fundHolds(lab, id);
+  await expect(page.getByText("Locked, not sent").first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await expect(page.getByRole("heading", { name: "Your campaign is live" })).toBeVisible({ timeout: 30_000 });
+  const slug = (await page.locator(".share-url").innerText()).replace(/^.*\/c\//, "").trim();
+  console.log(`  campaign from scratch live: /c/${slug}`);
+
+  const { ctx, page: tp } = await joinCampaign(slug, "custom-tester", "Custom Tester");
+  const start = async (title: string) => {
+    await nav(tp, "Tasks");
+    await tp.getByRole("link", { name: `Start: ${title}` }).click();
+    await tp.getByRole("button", { name: "Start this step" }).click();
+    await expect(tp.locator(".session-code").first()).toBeVisible();
+    return (await tp.locator(".code-strip .session-code").innerText()).trim();
+  };
+  const submit = tp.getByRole("button", { name: "Submit step" });
+  const answer = tp.getByRole("textbox", { name: "Your answer" });
+  const link = tp.getByRole("textbox", { name: "Link" });
+  const receipt = (title: string) => tp.locator("article.receipt-card").filter({ hasText: title });
+
+  // A code that is wrong costs one of five tries; the right one pays with nobody looking.
+  await start("Find the hidden code");
+  await answer.fill("SHOP-00000000");
+  await submit.click();
+  await expect(tp.getByText(/You have 4 tries left/).first()).toBeVisible({ timeout: 30_000 });
+  await snap(tp, "cu-t-wrong-code");
+  await answer.fill(` ${code.toLowerCase()} `);
+  await submit.click();
+  await expect(tp.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+  console.log("  single-use code: wrong once, then paid");
+
+  // Two proofs for one step; the page keeps them over a reload.
+  await start("Finish one order");
+  await answer.fill("three");
+  await answer.blur();
+  await expect(tp.getByText("This answer has to be a number.")).toBeVisible();
+  await answer.fill("1840");
+  await chooseUpload(tp);
+  await tp.locator("input[type=file]").setInputFiles(freshRecording("bug-12s.webm"));
+  await tp.getByRole("button", { name: "Upload recording" }).click({ timeout: 30_000 });
+  await expect(submit).toBeEnabled({ timeout: 120_000 });
+  await tp.reload();
+  await waitWalletReady(tp);
+  await expect(submit).toBeEnabled({ timeout: 30_000 });
+  await expect(answer).toHaveValue("1840");
+  await tp.getByLabel("Note for the builder").fill("The shop was quick.");
+  await snap(tp, "cu-t-two-proofs");
+  await submit.click();
+  await expect(tp.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+
+  await page.goto(`${BASE}/build/${id}/review`);
+  await page.locator("button.review-item").first().click();
+  await expect(page.getByText("1840")).toBeVisible();
+  await expect(page.getByText("The shop was quick.")).toBeVisible();
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 30_000 }).toBeGreaterThan(0);
+  await snap(page, "cu-b-review");
+  await page.getByLabel("Reject with a reason").selectOption("step_not_completed");
+  await page.getByLabel("Note to the tester").fill("I cannot see the receipt.");
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(page.getByText(/Rejected/).first()).toBeVisible({ timeout: 30_000 });
+  await nav(tp, "Submissions");
+  await tp.getByRole("button", { name: "Appeal this decision" }).click({ timeout: 60_000 });
+  await tp.getByLabel("Why should this be approved?").fill("The receipt is on screen from second eight.");
+  await tp.getByRole("button", { name: "Send appeal" }).click();
+  await expect(tp.getByText(/Appeal open\./).first()).toBeVisible({ timeout: 30_000 });
+  const op = await labPage(await LabUser.login("operator"), "custom-operator");
+  await op.page.goto(`${BASE}/ops/appeals`);
+  await op.page.locator("button.review-item").filter({ hasText: "Custom Tester" }).first().click({ timeout: 20_000 });
+  await expect(op.page.getByText("The receipt is on screen from second eight.")).toBeVisible();
+  await expect(op.page.getByText("The recording shows the receipt, and the total you write matches it.")).toBeVisible();
+  await snap(op.page, "cu-o-appeal");
+  await op.page.getByRole("button", { name: "Overturn and pay" }).click();
+  await op.ctx.close();
+  await nav(tp, "My payouts");
+  await expect(receipt("Finish one order")).toBeVisible({ timeout: 60_000 });
+  console.log("  recording and number: rejected, appealed, overturned, paid");
+
+  // The app's own invoice has to carry this tester's code and reach the smallest amount.
+  const mine = await start("Pay and share the order page");
+  const href = await tp.getByRole("link", { name: "Open the app" }).first().getAttribute("href");
+  expect(new URL(href!, BASE).searchParams.get("proba")).toBe(mine);
+  const field = tp.getByLabel("The app's invoice");
+  await field.fill(await appInvoice("partner", 3, "One play"));
+  await expect(tp.getByText(`This invoice does not carry your code ${mine}.`)).toBeVisible();
+  await expect(tp.getByRole("button", { name: "Pay with my wallet" })).toHaveCount(0);
+  await snap(tp, "cu-t-invoice-without-code");
+  await field.fill(await appInvoice("partner", 1, `One play ${mine}`));
+  await expect(tp.getByText(/The step asks for a payment of 2(\.00)? CKB or more/)).toBeVisible();
+  await field.fill(await appInvoice("partner", 3, `One play, ${mine.toLowerCase()}`));
+  await expect(tp.getByText("3 testnet CKB").first()).toBeVisible();
+  await tp.getByRole("button", { name: "Pay with my wallet" }).click();
+  await expect(tp.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 60_000 });
+  await link.fill("shop.example/orders/12");
+  await expect(submit).toBeDisabled();
+  await link.fill("https://shop.example/orders/12");
+  await submit.click();
+  await expect(tp.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await page.goto(`${BASE}/build/${id}/review`);
+  await page.locator("button.review-item").first().click();
+  await expect(page.getByRole("link", { name: "Open shop.example" })).toHaveAttribute("rel", /noreferrer/);
+  await snap(page, "cu-b-review-payment");
+  await page.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(tp, "My payouts");
+  await expect(receipt("Pay and share the order page")).toBeVisible({ timeout: 60_000 });
+  await snap(tp, "cu-t-three-receipts");
+  console.log("  payment with the tester's code and a link: approved and paid");
+  await page.goto(`${BASE}/r/${slug}`);
+  await expect(page.getByRole("table")).toBeVisible({ timeout: 30_000 });
+  await snap(page, "cu-public-report");
+  await lab.call("POST", `/api/campaigns/${id}/close`, {});
+  await ctx.close();
+  await b.ctx.close();
+}
+
 if (mode === "tester") await tester(arg!);
+else if (mode === "custom") await custom();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);
 else if (mode === "playpass") await playPass(arg!);

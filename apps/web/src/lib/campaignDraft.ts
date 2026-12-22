@@ -5,13 +5,17 @@
 import {
   FEE_RATE,
   MIN_FEE_USD,
+  STEP_RULES,
   TEMPLATES,
   checkStepPolicy,
+  maxCampaignDays,
   type CampaignDto,
   type CreateCampaignBody,
+  type StepDto,
   type StepKind,
   type TemplateId,
 } from "@proba/shared";
+import { customErrors, customFrom, customFromStep, newCustom, toCustomStep, type DraftCustom } from "./customDraft";
 
 export interface DraftStep {
   key: string;
@@ -20,6 +24,10 @@ export interface DraftStep {
   instructions: string;
   priceUsd: string;
   maxPerTester: string;
+  /** Set exactly on custom steps. */
+  custom?: DraftCustom;
+  /** Payment steps on an app's own node: the app writes the tester's one-time code into its invoice. */
+  paymentCode: boolean;
 }
 
 export interface Draft {
@@ -29,13 +37,23 @@ export interface Draft {
   appNodePubkey: string;
   testers: string;
   demoClock: boolean;
+  /** Only the custom template lets the builder choose. */
+  durationDays: string;
   steps: DraftStep[];
 }
 
+/** What the draft cannot tell by itself. */
+export interface DraftContext {
+  /** The app's node is Proba's own sample shop, whose invoices always name the claim. */
+  sampleShop: boolean;
+}
+
 export type DraftAction =
-  | { type: "field"; field: "title" | "appUrl" | "appNodePubkey" | "testers"; value: string }
+  | { type: "field"; field: "title" | "appUrl" | "appNodePubkey" | "testers" | "durationDays"; value: string }
   | { type: "demoClock"; value: boolean }
   | { type: "step"; key: string; patch: Partial<Omit<DraftStep, "key" | "kind">> }
+  | { type: "custom"; key: string; patch: Partial<DraftCustom> }
+  | { type: "customize"; key: string }
   | { type: "removeStep"; key: string }
   | { type: "moveStep"; key: string; dir: -1 | 1 }
   | { type: "addStep"; kind: StepKind }
@@ -53,7 +71,8 @@ export function draftFromTemplate(id: TemplateId): Draft {
     appNodePubkey: "",
     testers: String(t.testers),
     demoClock: false,
-    steps: t.steps.map((s) => ({ key: nextKey(), kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: String(s.priceUsd), maxPerTester: String(s.maxPerTester) })),
+    durationDays: String(t.durationDays),
+    steps: id === "custom" ? [newStep("custom")] : t.steps.map((s) => ({ key: nextKey(), kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: String(s.priceUsd), maxPerTester: String(s.maxPerTester), paymentCode: true })),
   };
 }
 
@@ -65,8 +84,28 @@ export function draftFromCampaign(c: CampaignDto): Draft {
     appNodePubkey: c.appNodePubkey ?? "",
     testers: String(c.testerCap),
     demoClock: c.demo,
-    steps: c.steps.map((s) => ({ key: nextKey(), kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: String(s.priceUsd), maxPerTester: String(s.maxPerTester) })),
+    durationDays: String(c.durationDays ?? TEMPLATES[c.template].durationDays),
+    steps: c.steps.map(stepFromDto),
   };
+}
+
+function stepFromDto(s: StepDto): DraftStep {
+  const pay = s.kind === "make_payment" ? s.proofs?.[0] : undefined;
+  return {
+    key: nextKey(),
+    kind: s.kind,
+    title: s.title,
+    instructions: s.instructions,
+    priceUsd: String(s.priceUsd),
+    maxPerTester: String(s.maxPerTester),
+    paymentCode: pay?.type === "payment" ? pay.requireCode : true,
+    ...(s.kind === "custom" ? { custom: customFromStep(s) } : {}),
+  };
+}
+
+function newStep(kind: StepKind): DraftStep {
+  const d = DEFAULT_STEP[kind];
+  return { key: nextKey(), kind, title: d.title, instructions: d.instructions, priceUsd: String(d.priceUsd), maxPerTester: String(d.maxPerTester), paymentCode: true, ...(kind === "custom" ? { custom: newCustom() } : {}) };
 }
 
 const DEFAULT_STEP: Record<StepKind, { title: string; instructions: string; priceUsd: number; maxPerTester: number }> = {
@@ -76,6 +115,7 @@ const DEFAULT_STEP: Record<StepKind, { title: string; instructions: string; pric
   bug_report: { title: "Reproducible bug", instructions: "Find a bug, write the steps, expected and actual result, and attach a recording of 60 seconds or less.", priceUsd: 3, maxPerTester: 5 },
   think_aloud: { title: "Think-aloud", instructions: "Record 5 to 10 minutes using the app and say what you expect, what confuses you and what you like.", priceUsd: 1, maxPerTester: 1 },
   reproduction: { title: "Reproduce a bug", instructions: "Follow another tester's steps and record whether the bug happens for you.", priceUsd: 0.5, maxPerTester: 5 },
+  custom: { title: "", instructions: "", priceUsd: 1, maxPerTester: 1 },
 };
 
 export function draftReducer(state: Draft, a: DraftAction): Draft {
@@ -98,11 +138,12 @@ export function draftReducer(state: Draft, a: DraftAction): Draft {
       [steps[i], steps[j]] = [steps[j]!, steps[i]!];
       return { ...state, steps };
     }
-    case "addStep": {
-      if (state.steps.length >= 12) return state;
-      const d = DEFAULT_STEP[a.kind];
-      return { ...state, steps: [...state.steps, { key: nextKey(), kind: a.kind, title: d.title, instructions: d.instructions, priceUsd: String(d.priceUsd), maxPerTester: String(d.maxPerTester) }] };
-    }
+    case "custom":
+      return { ...state, steps: state.steps.map((s) => (s.key === a.key && s.custom ? { ...s, custom: { ...s.custom, ...a.patch } } : s)) };
+    case "customize":
+      return { ...state, steps: state.steps.map((s) => (s.key === a.key && !s.custom ? { ...s, kind: "custom", custom: customFrom(s.kind) } : s)) };
+    case "addStep":
+      return state.steps.length >= 12 ? state : { ...state, steps: [...state.steps, newStep(a.kind)] };
   }
 }
 
@@ -115,11 +156,20 @@ function num(v: string): number {
 }
 
 export function needsAppNode(d: Draft): boolean {
-  return d.steps.some((s) => s.kind === "make_payment");
+  return d.steps.some((s) => s.kind === "make_payment" || s.custom?.proofs.some((p) => p.type === "payment"));
+}
+
+/** The longest this draft may run: its days, its longest review and a day of grace have to fit in one hold. */
+export function maxDays(d: Draft): number {
+  return maxCampaignDays(
+    d.steps
+      .filter((s) => d.template === "custom" || s.custom)
+      .map((s) => (s.custom ? (s.custom.review === "automatic" ? null : s.custom.reviewWindowS) : STEP_RULES[s.kind].autoApproveAfterS)),
+  );
 }
 
 /** Field errors keyed like "title", "steps.<key>.priceUsd". Policy errors use the checker's own message. */
-export function validateDraft(d: Draft): DraftErrors {
+export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false }): DraftErrors {
   const e: DraftErrors = {};
   const title = d.title.trim();
   if (title.length < 3) e.title = "Give the campaign a title of at least 3 characters.";
@@ -138,6 +188,11 @@ export function validateDraft(d: Draft): DraftErrors {
   const testers = num(d.testers);
   if (!Number.isInteger(testers) || testers < 1 || testers > 500) e.testers = "Choose between 1 and 500 testers.";
   if (d.steps.length < 1) e.steps = "Add at least one step.";
+  const days = d.template === "custom" ? num(d.durationDays) : TEMPLATES[d.template].durationDays;
+  const most = maxDays(d);
+  if (d.template === "custom" && (!Number.isInteger(days) || days < 1 || days > most)) {
+    e.durationDays = `Choose between 1 and ${most} days. A locked budget is held for 8 days at most, and the time you have to review counts too.`;
+  }
   for (const s of d.steps) {
     const k = `steps.${s.key}`;
     if (!s.title.trim()) e[`${k}.title`] = "Give the step a title.";
@@ -152,12 +207,26 @@ export function validateDraft(d: Draft): DraftErrors {
       const key = `${k}.${v.field}`;
       e[key] ??= v.message;
     }
+    if (!s.custom) continue;
+    const found = customErrors(s.custom, { testers: testers || 1, times: max || 1, hasAppNode: Boolean(d.appNodePubkey.trim()), sampleShop: ctx.sampleShop });
+    // The missing node is already asked for in "Your app".
+    for (const [field, message] of Object.entries(found)) if (!/^proofs\.\d\.type$/.test(field)) e[`${k}.custom.${field}`] = message;
+    if (s.custom.daily && Number.isInteger(max) && Number.isInteger(days) && max > days) e[`${k}.maxPerTester`] = `Once a day, and the campaign runs for ${days} days.`;
+    if (d.template !== "custom" && d.template !== "play_pass" && days > most) e[`${k}.custom.reviewWindowS`] = "Too long for this template: a locked budget is held for 8 days at most.";
+    const words = { doneRule: s.custom.doneRule, ...Object.fromEntries(s.custom.proofs.map((p, i) => [`proofs.${i}.label`, p.label])) };
+    // Policy comes first: it is the one thing no other fix would make right.
+    for (const v of checkStepPolicy(words)) e[`${k}.custom.${v.field}`] = v.message;
   }
   return e;
 }
 
+/** The messages of the policy checker, shown while the builder types rather than on submit. */
+export function isPolicyError(message: string): boolean {
+  return message.startsWith("This step is not allowed on Proba") || message.startsWith("Proba never lets a step ask");
+}
+
 export function hasPolicyErrors(e: DraftErrors): boolean {
-  return Object.values(e).some((m) => m.startsWith("This step is not allowed on Proba"));
+  return Object.values(e).some(isPolicyError);
 }
 
 export function draftToBody(d: Draft): CreateCampaignBody {
@@ -168,7 +237,16 @@ export function draftToBody(d: Draft): CreateCampaignBody {
     appNodePubkey: needsAppNode(d) && d.appNodePubkey.trim() ? d.appNodePubkey.trim().toLowerCase() : undefined,
     testers: Number(d.testers),
     demoClock: d.demoClock,
-    steps: d.steps.map((s) => ({ kind: s.kind, title: s.title.trim(), instructions: s.instructions.trim(), priceUsd: Number(s.priceUsd), maxPerTester: Number(s.maxPerTester) })),
+    ...(d.template === "custom" ? { durationDays: Number(d.durationDays) } : {}),
+    steps: d.steps.map((s) => ({
+      kind: s.kind,
+      title: s.title.trim(),
+      instructions: s.instructions.trim(),
+      priceUsd: Number(s.priceUsd),
+      maxPerTester: Number(s.maxPerTester),
+      ...(s.custom ? { custom: toCustomStep(s.custom) } : {}),
+      ...(s.kind === "make_payment" ? { paymentCode: s.paymentCode } : {}),
+    })),
   };
 }
 
@@ -189,11 +267,12 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-export const STEP_ICON: Record<StepKind, "video" | "zap" | "calendar" | "bug" | "mic" | "repeat"> = {
+export const STEP_ICON: Record<StepKind, "video" | "zap" | "calendar" | "bug" | "mic" | "repeat" | "edit"> = {
   first_run: "video",
   make_payment: "zap",
   daily_open: "calendar",
   bug_report: "bug",
   think_aloud: "mic",
   reproduction: "repeat",
+  custom: "edit",
 };

@@ -1358,3 +1358,104 @@ a.campaign-ref:hover {
     flex: 1;
   }
 }
+
+/* ---------- Start from scratch ---------- */
+.scratch-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s6);
+  margin-top: var(--s4);
+  padding: var(--s5) var(--panel-x);
+}
+.scratch-card h2 {
+  font-size: var(--text-xl);
+  font-weight: 560;
+  letter-spacing: -0.015em;
+}
+.scratch-points {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.scratch-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.scratch-points svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+@container builder (max-width: 1000px) {
+  .scratch-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+    max-width: 640px;
+  }
+  .scratch-card .btn {
+    justify-self: start;
+  }
+}
+
+/* ---------- Custom steps ---------- */
+.custom-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  align-items: end;
+  gap: var(--s4);
+}
+.choice-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.choice[data-off] {
+  cursor: default;
+  background: var(--surface-sunk);
+}
+.choice[data-off]:hover {
+  border-color: var(--line-strong);
+}
+.choice[data-off] .choice-title {
+  color: var(--ink-3);
+}
+.proof-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-foot);
+}
+.proof-edit-top {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+.proof-edit-top .field {
+  flex: 1;
+  min-width: 0;
+}
+.proof-edit-top .icon-btn {
+  margin-bottom: 4px;
+}
+.code-note {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface-sunk);
+}
+.code-note code {
+  font-family: var(--font-mono);
+  font-size: 0.94em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+@container builder (max-width: 620px) {
+  .choice-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

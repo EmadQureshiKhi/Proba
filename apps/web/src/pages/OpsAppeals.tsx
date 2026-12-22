@@ -56,7 +56,7 @@ export function OpsAppeals() {
   return (
     <div className={`page tp-page appeals-page${selected ? " has-selection" : ""}`}>
       <PageHead title="Appeals">
-        Testers appeal a rejected think-aloud once. Watch the recording, read the builder's reason and the tester's case, then decide. An appeal nobody decides in time is paid to the tester.
+        Testers can appeal a rejected step once. Look at the evidence, read the builder's reason and the tester's case, then decide. An appeal nobody decides in time is paid to the tester.
       </PageHead>
       {state.status === "loading" ? (
         <PageLoading />
@@ -114,7 +114,7 @@ export function OpsAppeals() {
             ) : (
               <div className="card appeals-empty">
                 <EmptyState icon="eye" title="Pick an appeal">
-                  Watch the recording and read both sides before you decide.
+                  Look at the evidence and read both sides before you decide.
                 </EmptyState>
               </div>
             )}

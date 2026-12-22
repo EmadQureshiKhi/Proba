@@ -1288,3 +1288,91 @@
   border-top: 1px solid var(--line);
   line-height: 1.45;
 }
+
+/* ---------- Custom steps: the builder's rule, the proofs handed in ---------- */
+.self-start {
+  align-self: flex-start;
+}
+.file-button {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+.file-button input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.file-button:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.done-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--s3) var(--s4);
+  border-left: 3px solid var(--brand);
+  border-radius: 0 var(--r2) var(--r2) 0;
+  background: var(--surface-sunk);
+  font-size: var(--text-md);
+}
+.proof-view + .proof-view {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+}
+.proof-view-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.proof-answer {
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface-sunk);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+.proof-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface-sunk);
+}
+.proof-link .mono {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proof-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.proof-checks li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ink-2);
+}
+.proof-checks svg {
+  flex: none;
+  margin-top: 2px;
+}
+.proof-checks .ok svg {
+  color: var(--settled);
+}
+.proof-checks .look {
+  color: var(--ink);
+}
+.proof-checks .look svg {
+  color: var(--warn);
+}

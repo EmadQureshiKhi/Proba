@@ -65,7 +65,9 @@ What each side trusts Proba to do, and how it is checked:
 - Each payout invoice is issued by the tester's own node and carries the evidence hash in its description, so the paid preimage proves which evidence was paid for.
 - The server re-checks evidence hashes and lengths, refuses evidence it has seen before, and keeps a hash-chained ledger anyone can verify from its export.
 - Recordings are personal data: testers can delete their own once the step is decided, operators can delete one on request, and every recording is deleted 30 days after its campaign closes. The evidence hash stays on the public report.
-- No step may reward a rating, a review or a public install; the policy checker refuses such step text on both client and server.
+- No step may reward a rating, a review, a follow or a public install, or ask for a password, a seed phrase, a private key, a card number or an identity document; the policy checker reads every title, instruction, rule and proof on both client and server.
+- Proba never opens a link a tester hands in; it checks the address and shows it to the reviewer, who opens it in a tab that is told nothing about where it came from.
+- A builder's list of accepted answers or single-use codes is never sent to a tester's page, and five wrong answers end the try.
 
 ## Abuse limits
 

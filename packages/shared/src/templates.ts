@@ -1,6 +1,6 @@
 import type { StepKind } from "./steps.js";
 
-export const TEMPLATE_IDS = ["validation_pack", "bug_bash", "play_pass"] as const;
+export const TEMPLATE_IDS = ["validation_pack", "bug_bash", "play_pass", "custom"] as const;
 export type TemplateId = (typeof TEMPLATE_IDS)[number];
 
 export interface TemplateStep {
@@ -20,6 +20,7 @@ export interface Template {
   steps: TemplateStep[];
   /** Day-14 style completion bonus paid once per tester who finished every occurrence. */
   completionBonusUsd?: number;
+  /** Default for the custom template, where the builder picks the days. */
   durationDays: number;
   fiberAppOnly?: StepKind[];
 }
@@ -59,6 +60,14 @@ export const TEMPLATES: Record<TemplateId, Template> = {
     steps: [
       { kind: "daily_open", title: "Daily open", instructions: "Install from the closed-test opt-in link once, then open the app every day. Each day's open is attested on the device.", priceUsd: 0.12, maxPerTester: 14 },
     ],
+  },
+  custom: {
+    id: "custom",
+    name: "Custom campaign",
+    pitch: "Write your own steps, choose the proof each one needs and who checks it, and set your own prices and days.",
+    testers: 10,
+    durationDays: 4,
+    steps: [],
   },
 };
 

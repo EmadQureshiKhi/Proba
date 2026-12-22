@@ -1,12 +1,14 @@
-import { REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, type StepKind, type TemplateId } from "@proba/shared";
+import { REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, stepTerms, type StepKind, type TemplateId } from "@proba/shared";
 import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
-import { errorCode, errorMessage } from "../../api/errors";
+import { errorMessage } from "../../api/errors";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
-import { STEP_ICON, draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, needsAppNode, validateDraft, type Draft, type DraftStep } from "../../lib/campaignDraft";
+import { STEP_ICON, draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, isPolicyError, maxDays, needsAppNode, validateDraft, type Draft, type DraftStep } from "../../lib/campaignDraft";
+import { proofConfigs, toCustomStep, type DraftCustom } from "../../lib/customDraft";
 import { ckbForUsd, fmtUsd } from "../../lib/format";
+import { stepFacts, stepSummary } from "../../lib/step-facts";
 import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { PageHead } from "../../ui/PageHead";
@@ -14,6 +16,7 @@ import { ErrorState, PageLoading } from "../../ui/States";
 import { UNIT, UNIT_CAP } from "../../lib/network";
 import { Banner } from "../../ui/States";
 import { AppNodeNote } from "./AppNodeNote";
+import { CustomStepEditor, PaymentCode } from "./CustomStepEditor";
 import { ChangeBudgetDialog, DeleteCampaign, holdsOf } from "./CampaignActions";
 
 export function CampaignEditor() {
@@ -65,7 +68,9 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
-  const errors = useMemo(() => validateDraft(draft), [draft]);
+  // Known once the app node note has looked the key up; the server checks again either way.
+  const [sampleShop, setSampleShop] = useState(false);
+  const errors = useMemo(() => validateDraft(draft, { sampleShop }), [draft, sampleShop]);
   const budget = useMemo(() => draftBudget(draft), [draft]);
   const summaryRef = useRef<HTMLDivElement>(null);
   const rate = REFERENCE_CKB_USD_RATE;
@@ -74,7 +79,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
   const shown = (key: string): string | undefined => {
     const m = errors[key];
     if (!m) return undefined;
-    if (m.startsWith("This step is not allowed on Proba")) return m;
+    if (isPolicyError(m)) return m;
     return submitted || touched[key] ? m : undefined;
   };
   const touch = (key: string) => () => setTouched((x) => ({ ...x, [key]: true }));
@@ -90,7 +95,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     e.preventDefault();
     setSubmitted(true);
     setServerError(null);
-    if (Object.keys(validateDraft(draft)).length) return;
+    if (errorCount > 0) return;
     // Unchanged: nothing to save, and a funded campaign keeps its holds.
     if (campaignId && !changed) {
       navigate(live ? `/build/${campaignId}` : `/build/${campaignId}/fund`);
@@ -110,7 +115,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
       const saved = campaignId ? await api.update(campaignId, { ...body, template: undefined } as never) : await api.create(body);
       navigate(live ? `/build/${saved.id}?saved=1` : `/build/${saved.id}/fund`);
     } catch (err) {
-      setServerError(errorCode(err) === "policy_breach" ? "One of the steps is not allowed on Proba. Remove anything that rewards a rating, a review or a public install." : errorMessage(err));
+      setServerError(errorMessage(err));
       setBusy(false);
     }
   }
@@ -165,7 +170,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
               <Icon name="alert" size={18} />
               <div className="banner-body">
                 <div className="banner-title">{hasPolicyErrors(errors) ? "A step is not allowed on Proba" : `Fix ${errorCount === 1 ? "one field" : `${errorCount} fields`} to continue`}</div>
-                <div>{hasPolicyErrors(errors) ? "No step may reward a rating, a review or a public install. The fields are marked below." : "The fields are marked below."}</div>
+                <div>{hasPolicyErrors(errors) ? "No step may reward a rating, a review, a follow or a public install, or ask for a password or key. The fields are marked below." : errorCount === 1 ? "It is marked below." : "The fields are marked below."}</div>
               </div>
             </div>
           ) : null}
@@ -184,11 +189,11 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                 <input className="input" type="url" inputMode="url" disabled={live} value={draft.appUrl} onChange={(e) => dispatch({ type: "field", field: "appUrl", value: e.target.value })} onBlur={touch("appUrl")} placeholder="https://" autoComplete="url" />
               </Field>
               {needsAppNode(draft) ? (
-                <Field label="App's Fiber node public key" hint="The payment step pays an invoice from this node, and the preimage proves the tester paid it." error={shown("appNodePubkey")}>
+                <Field label="App's Fiber node public key" hint="Testers pay an invoice from this node, and the preimage proves they paid it." error={shown("appNodePubkey")}>
                   <input className="input mono-input" disabled={live} value={draft.appNodePubkey} onChange={(e) => dispatch({ type: "field", field: "appNodePubkey", value: e.target.value })} onBlur={touch("appNodePubkey")} spellCheck={false} autoCapitalize="off" placeholder="02 or 03, then 64 hex characters" />
                 </Field>
               ) : null}
-              {needsAppNode(draft) ? <AppNodeNote pubkey={draft.appNodePubkey} /> : null}
+              {needsAppNode(draft) ? <AppNodeNote pubkey={draft.appNodePubkey} onSampleShop={setSampleShop} /> : null}
             </div>
           </section>
 
@@ -202,6 +207,11 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
               <Field label="How many testers" hint={draft.template === "play_pass" ? "Google Play asks for at least 12 opted in continuously for 14 days. 14 leaves room for drop-outs." : "Each tester can do each step up to the times you set below."} error={shown("testers")}>
                 <input className="input input-short" type="number" inputMode="numeric" min={1} max={500} disabled={live} value={draft.testers} onChange={(e) => dispatch({ type: "field", field: "testers", value: e.target.value })} onBlur={touch("testers")} />
               </Field>
+              {draft.template === "custom" ? (
+                <Field label="How many days it runs" hint={`Up to ${maxDays(draft)} with the review times you set below.`} error={shown("durationDays")}>
+                  <input className="input input-short" type="number" inputMode="numeric" min={1} max={maxDays(draft)} disabled={live} value={draft.durationDays} onChange={(e) => dispatch({ type: "field", field: "durationDays", value: e.target.value })} onBlur={touch("durationDays")} />
+                </Field>
+              ) : null}
               <label className="switch">
                 <input type="checkbox" role="switch" disabled={live} checked={draft.demoClock} onChange={(e) => dispatch({ type: "demoClock", value: e.target.checked })} aria-describedby="demo-clock-hint" />
                 <span className="stack stack-1">
@@ -230,9 +240,14 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                 count={draft.steps.length}
                 rate={rate}
                 wordingOnly={live}
+                sampleShop={sampleShop}
+                testers={Number(draft.testers) || 1}
+                canCustomize={s.kind !== "custom" && s.kind !== "reproduction" && !(s.kind === "bug_report" && draft.steps.some((x) => x.kind === "reproduction"))}
+                onCustomize={() => dispatch({ type: "customize", key: s.key })}
                 error={(f) => shown(`steps.${s.key}.${f}`)}
                 onTouch={(f) => touch(`steps.${s.key}.${f}`)()}
                 onChange={(patch) => dispatch({ type: "step", key: s.key, patch })}
+                onChangeCustom={(patch) => dispatch({ type: "custom", key: s.key, patch })}
                 onRemove={() => dispatch({ type: "removeStep", key: s.key })}
                 onMove={(dir) => dispatch({ type: "moveStep", key: s.key, dir })}
               />
@@ -327,8 +342,13 @@ function StepEditor({
   error,
   onTouch,
   onChange,
+  onChangeCustom,
   onRemove,
   onMove,
+  onCustomize,
+  sampleShop,
+  testers,
+  canCustomize,
   wordingOnly = false,
 }: {
   step: DraftStep;
@@ -336,9 +356,14 @@ function StepEditor({
   count: number;
   rate: number;
   wordingOnly?: boolean;
-  error: (field: "title" | "instructions" | "priceUsd" | "maxPerTester") => string | undefined;
+  sampleShop: boolean;
+  testers: number;
+  canCustomize: boolean;
+  onCustomize: () => void;
+  error: (field: string) => string | undefined;
   onTouch: (field: string) => void;
   onChange: (patch: Partial<DraftStep>) => void;
+  onChangeCustom: (patch: Partial<DraftCustom>) => void;
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
 }) {
@@ -346,6 +371,11 @@ function StepEditor({
   const price = Number(step.priceUsd);
   // Testers see the builder's title, so the card is headed by it too; the type is a small tag beside it.
   const name = step.title.trim() || rule.label;
+  const c = step.custom;
+  const daily = step.kind === "daily_open" || c?.daily;
+  // While a custom step is half written its proofs cannot be described yet.
+  const proofs = c ? proofConfigs(c) : null;
+  const terms = !c || proofs ? { kind: step.kind, ...stepTerms({ kind: step.kind, custom: c && toCustomStep(c), paymentCode: step.paymentCode }, { sampleShop }) } : null;
   return (
     <article className="card step-card" aria-label={`Step ${index + 1}: ${name}`}>
       <div className="card-head">
@@ -375,11 +405,24 @@ function StepEditor({
       </div>
       <div className="card-body stack stack-4">
         <Field label="Step title" error={error("title")}>
-          <input className="input" value={step.title} onChange={(e) => onChange({ title: e.target.value })} onBlur={() => onTouch("title")} maxLength={80} />
+          <input className="input" value={step.title} onChange={(e) => onChange({ title: e.target.value })} onBlur={() => onTouch("title")} maxLength={80} placeholder={c ? "Finish one game" : undefined} />
         </Field>
         <Field label="Instructions for testers" error={error("instructions")}>
-          <textarea className="textarea" rows={3} value={step.instructions} onChange={(e) => onChange({ instructions: e.target.value })} onBlur={() => onTouch("instructions")} maxLength={2000} />
+          <textarea className="textarea" rows={3} value={step.instructions} onChange={(e) => onChange({ instructions: e.target.value })} onBlur={() => onTouch("instructions")} maxLength={2000} placeholder={c ? "Open the app, play one game to the end and stay on the score screen." : undefined} />
         </Field>
+        {c ? (
+          <CustomStepEditor
+            custom={c}
+            sampleShop={sampleShop}
+            wordingOnly={wordingOnly}
+            codesNeeded={testers * (Number(step.maxPerTester) || 1)}
+            error={(f) => error(`custom.${f}`)}
+            onTouch={(f) => onTouch(`custom.${f}`)}
+            onChange={onChangeCustom}
+          />
+        ) : step.kind === "make_payment" && !sampleShop ? (
+          <PaymentCode checked={step.paymentCode} disabled={wordingOnly} onChange={(paymentCode) => onChange({ paymentCode })} />
+        ) : null}
         <div className="step-price-row">
           <Field
             label="Pay per approved step"
@@ -397,14 +440,36 @@ function StepEditor({
           >
             <input className="input" type="number" inputMode="decimal" step="0.01" min={0.01} max={100} disabled={wordingOnly} value={step.priceUsd} onChange={(e) => onChange({ priceUsd: e.target.value })} onBlur={() => onTouch("priceUsd")} />
           </Field>
-          <Field label="Times per tester" error={error("maxPerTester")} hint={step.kind === "daily_open" ? "One per day" : "Usually once"}>
+          <Field label="Times per tester" error={error("maxPerTester")} hint={daily ? "One per day" : "Usually once"}>
             <input className="input" type="number" inputMode="numeric" min={1} max={60} disabled={wordingOnly} value={step.maxPerTester} onChange={(e) => onChange({ maxPerTester: e.target.value })} onBlur={() => onTouch("maxPerTester")} />
           </Field>
         </div>
         <details className="rule-details">
           <summary>How this step is checked</summary>
-          <p className="small ink-2">{rule.summary}</p>
+          {terms ? (
+            <div className="stack stack-3">
+              <p className="small ink-2">{stepSummary(terms)}</p>
+              {c ? (
+                <dl className="step-facts">
+                  {stepFacts(terms, 1).map((f) => (
+                    <div key={f.label}>
+                      <dt>{f.label}</dt>
+                      <dd>{f.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+            </div>
+          ) : (
+            <p className="small ink-2">Finish the proofs above to see what testers will read.</p>
+          )}
         </details>
+        {canCustomize && !wordingOnly ? (
+          <button type="button" className="btn btn-ghost btn-sm self-start" onClick={onCustomize}>
+            <Icon name="edit" size={16} />
+            Change the proof or who checks it
+          </button>
+        ) : null}
       </div>
     </article>
   );

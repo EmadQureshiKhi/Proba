@@ -8,7 +8,7 @@ import { PageHead } from "../../ui/PageHead";
 import { UsdPrice } from "../../ui/Money";
 import { UNIT } from "../../lib/network";
 
-const AUDIENCE: Record<TemplateId, string> = { validation_pack: "Grant milestones, hackathon validation", bug_bash: "Before a release", play_pass: "New Play developer accounts" };
+const AUDIENCE: Record<TemplateId, string> = { validation_pack: "Grant milestones, hackathon validation", bug_bash: "Before a release", play_pass: "New Play developer accounts", custom: "Anything else you need tested" };
 
 export function TemplatePicker() {
   useTitle("New campaign");
@@ -26,14 +26,43 @@ export function TemplatePicker() {
         <p>You can change every step, price and tester count on the next screen. You only pay for steps that pass.</p>
       </PageHead>
       <div className="template-grid">
-        {TEMPLATE_IDS.map((id) => (
+        {TEMPLATE_IDS.filter((id) => TEMPLATES[id].steps.length > 0).map((id) => (
           <TemplateCard key={id} id={id} />
         ))}
       </div>
+      <FromScratch />
       <p className="list-foot">
         Prices are in dollars, paid as {UNIT} at a rate frozen when the campaign is created (now ${REFERENCE_CKB_USD_RATE} per CKB). The total includes Proba's 20% fee, minimum $5.
       </p>
     </div>
+  );
+}
+
+/** The template without steps: everything about it is the builder's own. */
+function FromScratch() {
+  const t = TEMPLATES.custom;
+  return (
+    <article className="card scratch-card" aria-labelledby="scratch-h">
+      <div className="stack stack-2">
+        <span className="panel-label">{AUDIENCE.custom}</span>
+        <h2 id="scratch-h">Start from scratch</h2>
+        <p className="ink-2 small-body">{t.pitch}</p>
+      </div>
+      <ul className="scratch-points small ink-2">
+        <li>
+          <Icon name="edit" size={15} /> Your own steps, instructions and prices
+        </li>
+        <li>
+          <Icon name="video" size={15} /> Recordings, answers, codes, links or payments as proof
+        </li>
+        <li>
+          <Icon name="shield" size={15} /> Checked by you, by Proba, or both
+        </li>
+      </ul>
+      <Link to="/build/new/custom" className="btn btn-primary">
+        Start from scratch
+      </Link>
+    </article>
   );
 }
 

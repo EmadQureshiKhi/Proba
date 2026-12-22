@@ -94,7 +94,7 @@ export function OpsRecordings() {
             <div className="stack stack-4">
               {search.recordings.length > 1 ? (
                 <p className="small ink-2">
-                  {search.recordings.length} uploads share this hash: the same file was submitted again and rejected as a duplicate. Check the tester and step before you delete.
+                  {search.recordings.length} recordings belong to this hash: a step can ask for more than one, and a file submitted again is rejected as a duplicate. Check the tester and step before you delete.
                 </p>
               ) : null}
               {search.recordings.map((r) => (

@@ -1,4 +1,4 @@
-import { REJECT_REASONS, STEP_RULES, type BuilderCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
+import { REJECT_REASONS, type BuilderCampaignDto, type RejectReason, type SubmissionDto } from "@proba/shared";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api, submissions as subApi } from "../../api/endpoints";
@@ -7,6 +7,7 @@ import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
+import { stepSummary } from "../../lib/step-facts";
 import { demoHours, fmtDateTime, fmtRelative, hoursLabel, occurrenceLabel } from "../../lib/format";
 import { Hash } from "../../ui/Copy";
 import { Field } from "../../ui/Field";
@@ -157,7 +158,7 @@ function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: Submis
           ) : (
             <div className="card review-empty">
               <EmptyState icon="eye" title="Pick a submission">
-                Watch the recording, check the session code and decide.
+                Look at the evidence, check the code and decide.
               </EmptyState>
             </div>
           )}
@@ -186,7 +187,7 @@ function DueCountdown({ due, clockSpeed, compact }: { due: string; clockSpeed: n
 }
 
 function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampaignDto; onBack: () => void; onDecided: (s: SubmissionDto) => void }) {
-  const rule = STEP_RULES[s.stepKind];
+  const { disputeRule, timeoutS } = s.rules;
   const step = c.steps.find((x) => x.id === s.stepId);
   const toast = useToast();
   const [reason, setReason] = useState<RejectReason | "">("");
@@ -260,8 +261,12 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
           <dd>
             <Hash value={s.evidenceSha256} label="evidence hash" />
           </dd>
-          <dt>Rule</dt>
-          <dd className="small ink-2">{rule.summary}</dd>
+          {step ? (
+            <>
+              <dt>Rule</dt>
+              <dd className="small ink-2">{stepSummary(step)}</dd>
+            </>
+          ) : null}
           {s.appeal ? (
             <>
               <dt>Appeal</dt>
@@ -278,7 +283,7 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
               <dd className="small">
                 {s.decidedBy === "timeout" ? (
                   <span className="row">
-                    <strong>Auto-approved after {hoursLabel(rule.autoApproveAfterS ?? 172800)}</strong>
+                    <strong>Auto-approved after {hoursLabel(timeoutS ?? 172_800)}</strong>
                     {c.demo ? <MockTag kind="demoClock" clockSpeed={c.clockSpeed} /> : null}
                   </span>
                 ) : s.status === "rejected" ? (
@@ -309,13 +314,13 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
 
       {isOpen ? (
         <div className="card-foot stack stack-4">
-          {realLeft !== null && rule.autoApproveAfterS ? (
+          {realLeft !== null && timeoutS ? (
             <div className="auto-approve">
               <Icon name="clock" size={16} />
               <span className="grow small">
                 {realLeft > 0 ? (
                   <>
-                    Auto-approves in <strong className="num">{Math.ceil(demoHours(realLeft, c.clockSpeed))} h</strong> if you do not decide ({hoursLabel(rule.autoApproveAfterS)} rule).
+                    Auto-approves in <strong className="num">{Math.ceil(demoHours(realLeft, c.clockSpeed))} h</strong> if you do not decide ({hoursLabel(timeoutS)} rule).
                   </>
                 ) : (
                   <strong>Auto-approving now.</strong>
@@ -361,9 +366,9 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
               {s.status === "appealed" ? "Accept the appeal and pay" : "Approve and pay"}
             </button>
           </div>
-          {(rule.dispute === "one_appeal_reproduction" || rule.dispute === "one_appeal_operator") && s.status === "pending_review" ? (
+          {(disputeRule === "one_appeal_reproduction" || disputeRule === "one_appeal_operator") && s.status === "pending_review" ? (
             <p className="xsmall muted">
-              {rule.dispute === "one_appeal_reproduction"
+              {disputeRule === "one_appeal_reproduction"
                 ? "If you reject, the tester can appeal once; a second tester's reproduction decides."
                 : "If you reject, the tester can appeal once to Proba's operator."}
             </p>

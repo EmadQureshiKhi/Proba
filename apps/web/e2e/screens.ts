@@ -165,6 +165,110 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "builder-custom-empty",
+    persona: "builder",
+    path: "/build/new/custom",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Save and fund" }).click();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "builder-custom-full",
+    persona: "builder",
+    path: "/build/new/custom",
+    after: async (p) => {
+      await p.getByLabel("Campaign title").fill("Lantern: first level");
+      await p.getByLabel("App address").fill("https://lantern.example/play");
+      await p.getByLabel("Step title").fill("Buy an extra life");
+      await p.getByLabel("Instructions for testers").fill("Buy one extra life and finish the level with it.");
+      await p.getByLabel("What counts as done").fill("The payment reached the app and the score page is public.");
+      await p.getByLabel("Proof 1", { exact: true }).selectOption("payment");
+      await p.getByRole("button", { name: "Add another proof" }).click();
+      await p.getByLabel("Proof 2", { exact: true }).selectOption("text");
+      await p.getByLabel("Kind of answer").selectOption("codes");
+      await p.getByLabel("Your codes, one per line").fill("LNTRN-1000\nLNTRN-1001\nLNTRN-1002");
+      await p.getByRole("button", { name: "Add another proof" }).click();
+      await p.getByLabel("App's Fiber node public key").fill(`02${"ab".repeat(32)}`);
+      await p.getByText("How this step is checked").click();
+      await p.getByRole("button", { name: "Save and fund" }).click();
+      await p.waitForTimeout(700);
+    },
+  },
+  { name: "builder-custom-live-edit", persona: "builder", path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/edit` },
+  { name: "builder-custom-dashboard", persona: "builder", path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}` },
+  {
+    name: "builder-custom-review",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      await p.getByRole("button", { name: /Chidi O\./ }).click();
+      await p.waitForTimeout(900);
+    },
+  },
+  {
+    name: "builder-custom-review-payment",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      await p.getByRole("button", { name: /Mai N\./ }).click();
+      await p.waitForTimeout(600);
+    },
+  },
+  { name: "card-custom", persona: "guest", path: "/c/lantern-levels-t5n7" },
+  { name: "tester-custom-start", persona: "tester", path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![0]}` },
+  {
+    name: "tester-custom-recording",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![0]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByLabel("Your answer").fill("lots");
+      await p.getByLabel("Your answer").blur();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
+    name: "tester-custom-wrong-code",
+    persona: "tester",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![1]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByLabel("Your answer").fill("LNTRN-9999");
+      await p.getByRole("button", { name: "Submit step" }).click();
+      await p.getByText("4 tries left").first().waitFor();
+    },
+  },
+  {
+    name: "tester-custom-no-tries",
+    persona: "tester",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![1]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      for (const left of ["4 tries", "3 tries", "2 tries", "1 try"]) {
+        await p.getByLabel("Your answer").fill(`LNTRN-99${left[0]}`);
+        await p.getByRole("button", { name: "Submit step" }).click();
+        await p.getByText(`${left} left`).first().waitFor();
+      }
+      await p.getByLabel("Your answer").fill("LNTRN-0000");
+      await p.getByRole("button", { name: "Submit step" }).click();
+      await p.getByText("No tries left for this step").waitFor();
+    },
+  },
+  {
+    name: "tester-custom-payment",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![2]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByLabel("Link").fill("https://other.example/me");
+      await p.getByLabel("Link").blur();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
     name: "tester-runner-wrong-network",
     persona: "tester",
     params: "mock-wrong-network=1",

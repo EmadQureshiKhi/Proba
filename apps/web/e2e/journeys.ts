@@ -2,6 +2,8 @@
  * Mock-mode journeys, end to end through the real screens:
  *   builder: sign up -> template -> editor -> tranches -> fund -> publish -> live dashboard -> approve -> close
  *   tester:  campaign link -> sign up -> join -> pay the app step -> paid receipt -> earnings
+ *   custom:  a built-in step made the builder's own, a campaign from scratch refused by the policy, then live;
+ *            a tester runs out of tries on one step and is paid on another
  * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts
  */
 import { chromium, expect, type Page } from "@playwright/test";
@@ -53,7 +55,7 @@ async function tester(page: Page, slug: string) {
   await page.getByRole("button", { name: "Check the payment" }).click();
   await expect(page.getByText(/The preimage does not match this invoice/)).toBeVisible();
   await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
-  await expect(page.getByText("Paid. The preimage proves it")).toBeVisible();
+  await expect(page.getByText("Paid. The preimage proves the payment")).toBeVisible();
   await page.getByRole("button", { name: "Submit step" }).click();
   await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 10_000 });
   await page.getByRole("link", { name: "See the receipt" }).click();
@@ -76,6 +78,69 @@ async function review(page: Page) {
   console.log("builder: approved, closed with submissions in review");
 }
 
+async function custom(page: Page) {
+  await page.goto(`${BASE}/build/new/validation_pack?mock-reset=1&mock-as=builder&mock-speed=fast`);
+  // A built-in step becomes the builder's own, with everything it had.
+  const step = (n: number) => page.locator("article.step-card").nth(n);
+  await step(0).getByRole("button", { name: "Change the proof or who checks it" }).click();
+  await expect(step(0).getByLabel("What counts as done")).not.toHaveValue("");
+  await expect(step(0).getByLabel("Proof 1", { exact: true })).toHaveValue("recording");
+
+  await page.goto(`${BASE}/build/new/custom`);
+  await page.getByLabel("Campaign title").fill("Lantern: one number");
+  await page.getByLabel("App address").fill("https://lantern.example");
+  await page.getByLabel("How many testers").fill("1");
+  await step(0).getByLabel("Step title").fill("Leave a five star rating");
+  await step(0).getByLabel("Instructions for testers").fill("Tell us your score.");
+  await step(0).getByLabel("What counts as done").fill("The score is above one hundred.");
+  await step(0).getByLabel("Proof 1", { exact: true }).selectOption("text");
+  await step(0).getByLabel("Kind of answer").selectOption("number");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByText(/This step is not allowed on Proba/).first()).toBeVisible();
+  await step(0).getByLabel("Step title").fill("Write your score");
+  // Days and review time share one budget hold: the longest review leaves fewer days.
+  await page.getByLabel("How many days it runs").fill("7");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByText(/between 1 and \d+ days/)).toBeVisible();
+  await page.getByLabel("How many days it runs").fill("2");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible();
+  console.log("custom: policy and days refused, then saved");
+
+  await page.goto(`${BASE}/c/lantern-levels-t5n7?mock-as=tester&mock-speed=fast`);
+  await page.goto(`${BASE}/tasks`);
+  await page.getByRole("link", { name: "Start: Win the daily code" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  const answer = page.getByRole("textbox", { name: "Your answer" });
+  await answer.fill("LNTRN-9999");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/You have 4 tries left/).first()).toBeVisible();
+  // Leaving and coming back keeps the tries used and what was typed.
+  await page.reload();
+  await expect(answer).toHaveValue("LNTRN-9999");
+  for (const left of ["3 tries", "2 tries", "1 try"]) {
+    await answer.fill(`LNTRN-88${left[0]}`);
+    await page.getByRole("button", { name: "Submit step" }).click();
+    await expect(page.getByText(new RegExp(`You have ${left} left`)).first()).toBeVisible();
+  }
+  await answer.fill("LNTRN-0000");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText("No tries left for this step")).toBeVisible();
+  console.log("custom: five wrong codes end the step");
+
+  await page.goto(`${BASE}/tasks`);
+  await page.getByRole("link", { name: "Start: Share your result page" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByLabel("The app's invoice").fill(`fibt1000${"q8".repeat(40)}`);
+  await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
+  await expect(page.getByText("Paid. The preimage proves the payment")).toBeVisible();
+  await page.getByRole("textbox", { name: "Link" }).fill("https://lantern.example/r/nia");
+  await answer.fill("A cheaper pack of three.");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 10_000 });
+  console.log("custom: payment, link and answer handed in");
+}
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -83,6 +148,7 @@ try {
   const slug = await builder(page);
   await tester(page, slug);
   await review(page);
+  await custom(page);
   console.log("journeys passed");
 } finally {
   await browser.close();

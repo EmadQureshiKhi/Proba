@@ -17,7 +17,7 @@
  *   invoice, cancel the rest.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { payoutDescription, trancheDescription, STEP_RULES, TEMPLATES } from "@proba/shared";
+import { payoutDescription, trancheDescription, TEMPLATES } from "@proba/shared";
 import type { Db, Tx } from "../db/index.js";
 import { sql } from "../db/index.js";
 import type { Campaign, Payout, Tranche, TrancheStatus } from "../db/types.js";
@@ -30,6 +30,7 @@ import type { CampaignFunding } from "./funding.js";
 import type { SecretBox } from "./secrets.js";
 import { activeNode } from "./nodes.js";
 import { campaignBudget } from "./budget.js";
+import { campaignDays } from "./clock.js";
 import { badRequest, conflict } from "../http/errors.js";
 
 const MIN_MS = 60_000n;
@@ -57,9 +58,9 @@ export interface HoldPlan {
  * Hold length H: campaign duration plus the longest review timeout plus 24 hours (all on the campaign
  * clock), between 1 and 8 days.
  */
-export function holdPlan(campaign: Pick<Campaign, "template" | "clock_speed">, longestTimeoutS: number): HoldPlan {
+export function holdPlan(campaign: Pick<Campaign, "template" | "clock_speed" | "duration_days">, longestTimeoutS: number): HoldPlan {
   const speed = BigInt(campaign.clock_speed);
-  const durationMs = (BigInt(TEMPLATES[campaign.template].durationDays) * DAY_MS) / speed;
+  const durationMs = (BigInt(campaignDays(campaign)) * DAY_MS) / speed;
   const reviewMs = (BigInt(longestTimeoutS) * 1000n) / speed;
   const graceMs = DAY_MS / speed;
   let holdMs = durationMs + reviewMs + graceMs;
@@ -123,8 +124,8 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     if (campaign.deleted_at) throw conflict("deleted", "This campaign was deleted.");
     if (!["draft", "funding", "live"].includes(campaign.status)) throw conflict("bad_status", "This campaign can no longer be funded.");
     if (budget <= 0n) throw badRequest("no_budget", "Add at least one paid step first.");
-    const steps = await this.db.selectFrom("step_def").select(["kind"]).where("campaign_id", "=", campaignId).execute();
-    const longestTimeoutS = Math.max(0, ...steps.map((s) => STEP_RULES[s.kind].autoApproveAfterS ?? 0));
+    const steps = await this.db.selectFrom("step_def").select(["timeout_s"]).where("campaign_id", "=", campaignId).execute();
+    const longestTimeoutS = Math.max(0, ...steps.map((s) => s.timeout_s ?? 0));
     const plan = holdPlan(campaign, longestTimeoutS);
     // A draft has no active tranche unless an earlier request stopped half way (the hub did not answer). Those would
     // come on top of the ones made now, and the builder would lock more than the budget: cancel them first.

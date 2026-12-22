@@ -1,10 +1,31 @@
 /** SubmissionDetailDto assembly for builders, testers and operators (never for public output). */
-import type { PayoutDto, RejectReason, SubmissionDetailDto } from "@proba/shared";
+import type { PayoutDto, ProofFileDto, RejectReason, SubmissionDetailDto, SubmittedProofDto } from "@proba/shared";
 import type { Db } from "../db/index.js";
+import type { EvidenceUpload, StoredProof } from "../db/types.js";
 import { payoutDto } from "../http/routes/me.js";
 
 export function evidenceUrl(uploadId: string): string {
   return `/api/evidence/${uploadId}`;
+}
+
+function proofDto(p: StoredProof, uploads: Map<string, EvidenceUpload>): SubmittedProofDto {
+  const { uploadIds, ...rest } = p;
+  if (!uploadIds) return rest;
+  const files = uploadIds.flatMap((id): ProofFileDto[] => {
+    const u = uploads.get(id);
+    if (!u) return [];
+    return [
+      {
+        uploadId: u.id,
+        url: u.deleted_at ? null : evidenceUrl(u.id),
+        mime: u.mime,
+        sha256: u.sha256,
+        durationS: u.duration_s === null ? null : Number(u.duration_s),
+        deleted: u.deleted_at ? { at: u.deleted_at.toISOString(), reason: u.deleted_reason } : null,
+      },
+    ];
+  });
+  return { ...rest, files };
 }
 
 const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
@@ -17,12 +38,11 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
   const stepIds = uniq(subs.map((s) => s.step_def_id));
   const claimIds = uniq(subs.map((s) => s.claim_id));
   const testerIds = uniq(subs.map((s) => s.tester_id));
-  const uploadIds = uniq(subs.map((s) => s.evidence_upload_id).filter((x): x is string => x !== null));
   const [steps, claims, testers, uploads, payouts, appeals] = await Promise.all([
     db.selectFrom("step_def").selectAll().where("id", "in", stepIds).execute(),
     db.selectFrom("claim").selectAll().where("id", "in", claimIds).execute(),
     db.selectFrom("account").select(["id", "display_name"]).where("id", "in", testerIds).execute(),
-    uploadIds.length ? db.selectFrom("evidence_upload").select(["id", "deleted_at", "deleted_reason"]).where("id", "in", uploadIds).execute() : Promise.resolve([]),
+    db.selectFrom("evidence_upload").selectAll().where("submission_id", "in", ids).execute(),
     db.selectFrom("payout").selectAll().where("submission_id", "in", ids).where("kind", "=", "base").execute(),
     db.selectFrom("appeal").selectAll().where("submission_id", "in", ids).execute(),
   ]);
@@ -62,6 +82,9 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       payout: payout ? (payoutDto(payout) as PayoutDto) : null,
       appeal: appeal ? { status: appeal.status, dueAt: appeal.due_at.toISOString(), route: appeal.route, note: appeal.note, decisionNote: appeal.decision_note } : null,
       decisionNote: s.decision_note,
+      proofs: s.proofs ? s.proofs.map((p) => proofDto(p, uploadMap)) : null,
+      doneRule: step.done_rule,
+      rules: { reviewer: step.reviewer, disputeRule: step.dispute_rule, timeoutS: step.timeout_s },
       reproducesSubmissionId: step.kind === "reproduction" ? claim.occurrence_key : null,
     };
   });

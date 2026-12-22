@@ -57,7 +57,7 @@ The 8-minute [demo video](https://youtu.be/u2zxTSj4gsg) shows all of it end to e
 - The hub fronts at most one tranche, counting only settlements the hub has confirmed.
   A builder who goes offline pauses payouts at one tranche of exposure.
 - Kill test on testnet: 3 x 20 payouts, a tab closed mid-run, every payout exactly once, verified against channel balances.
-- About 370 automated tests (303 server tests against a real PostgreSQL, 68 web tests), plus browser journeys on testnet for every template and flow: tester, builder with refund, failures and appeals, Bug bash with reproduction, Play pass with bonus, custodial wallet, in-page recording, signing back in and operator invites, at desktop and phone sizes.
+- About 470 automated tests (378 server tests against a real PostgreSQL, 88 web tests), plus browser journeys on testnet for every template and flow: tester, builder with refund, failures and appeals, Bug bash with reproduction, Play pass with bonus, custodial wallet, in-page recording, signing back in and operator invites, at desktop and phone sizes.
   An independent adversarial review of the money and auth core found 14 issues; every one is fixed with a regression test.
 
 ## 5. User friendliness

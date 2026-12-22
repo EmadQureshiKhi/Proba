@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { stepFacts } from "./step-facts";
+import { stepTerms, type CustomStep } from "@proba/shared";
+import { stepFacts, stepLabel, stepSummary } from "./step-facts";
 
 const value = (facts: ReturnType<typeof stepFacts>, label: string) => facts.find((f) => f.label === label)?.value;
 
@@ -30,5 +31,51 @@ describe("stepFacts", () => {
     const f = stepFacts({ kind: "bug_report", reviewer: "builder_plus_reproduction", disputeRule: "one_appeal_reproduction", timeoutS: 259_200, minDurationS: 3, maxDurationS: 60 }, 1);
     expect(value(f, "Evidence")).toBe("Bug report with a recording of 1 min or less");
     expect(value(f, "Appeal")).toBe("One appeal, decided by a second tester's reproduction");
+  });
+
+  describe("custom steps", () => {
+    const base: CustomStep = {
+      doneRule: "The score is visible.",
+      proofs: [
+        { id: "p1", type: "recording", label: "The level", minS: 30, maxS: 180, voice: true },
+        { id: "p2", type: "link", label: "Result page", host: "lantern.example" },
+        { id: "p3", type: "text", label: "Score", format: "number" },
+      ],
+      review: "both",
+      claimWindowS: 21_600,
+      reviewWindowS: 86_400,
+      device: "phone",
+      daily: false,
+    };
+    const step = (patch: Partial<CustomStep> = {}) => ({ kind: "custom" as const, ...stepTerms({ kind: "custom", custom: { ...base, ...patch } }, { sampleShop: false }) });
+
+    it("lists every proof, who checks, and only the unusual times and devices", () => {
+      const f = stepFacts(step(), 1);
+      expect(value(f, "Evidence")).toBe("A screen recording of 30 seconds to 3 minutes with your voice, a link on lantern.example and a number");
+      expect(value(f, "Checked by")).toBe("Proba first, then the builder");
+      expect(value(f, "If nobody decides")).toBe("Approved automatically after 24 h");
+      expect(value(f, "Appeal")).toMatch(/One appeal to Proba's operator/);
+      expect(value(f, "Time to finish")).toBe("6 h from starting it");
+      expect(value(f, "Device")).toBe("Phones only");
+      const usual = stepFacts(step({ claimWindowS: 7200, device: "any" }), 1).map((x) => x.label);
+      expect(usual).toEqual(["Evidence", "Checked by", "If nobody decides", "Appeal"]);
+    });
+
+    it("says how it is checked in words that fit the choice", () => {
+      expect(stepSummary(step({ review: "automatic" }))).toBe("Proba checks every proof by itself and pays at once.");
+      expect(stepSummary(step({ review: "builder" }))).toMatch(/^The builder reviews.*within 24 h.*appealed once/);
+      expect(stepSummary(step())).toMatch(/^Proba checks what it can/);
+    });
+
+    it("tells a payment the builder reviews from one that verifies itself", () => {
+      const pay = (paymentCode: boolean) => ({ kind: "make_payment" as const, ...stepTerms({ kind: "make_payment", paymentCode }, { sampleShop: false }) });
+      expect(value(stepFacts(pay(true), 1), "Checked by")).toBe("Verifies itself");
+      expect(value(stepFacts(pay(false), 1), "Checked by")).toBe("Proba first, then the builder");
+      expect(stepSummary(pay(false))).toMatch(/builder then checks that this tester made it/);
+    });
+
+    it("labels a step by its proofs", () => {
+      expect(stepLabel(step())).toBe("Recording, link and answer");
+    });
   });
 });

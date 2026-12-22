@@ -1883,3 +1883,24 @@
   padding-top: var(--s4);
   border-top: 1px solid var(--line);
 }
+
+/* ---------- Steps with several proofs ---------- */
+.code-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s6);
+}
+.code-strip .session-code {
+  font-size: var(--text-xl);
+}
+.code-strip > p {
+  flex: 1 1 260px;
+}
+.proof-ask {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.proof-ready {
+  flex: none;
+}

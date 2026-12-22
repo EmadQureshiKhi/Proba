@@ -2,13 +2,14 @@
  * Step kinds and their verification rules: evidence, reviewer, dispute rule and timeout.
  * Every subjective step has all four, as Fiber's "Pay for a Verified Result" pattern requires.
  */
-export const STEP_KINDS = ["first_run", "make_payment", "daily_open", "bug_report", "think_aloud", "reproduction"] as const;
+export const STEP_KINDS = ["first_run", "make_payment", "daily_open", "bug_report", "think_aloud", "reproduction", "custom"] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
-export type Reviewer = "builder" | "automatic" | "builder_plus_reproduction";
+/** automatic_then_builder: Proba refuses what fails a check, and the builder decides the rest. */
+export type Reviewer = "builder" | "automatic" | "builder_plus_reproduction" | "automatic_then_builder";
 /** builder_flag_24h is kept only so steps stored before 16 Dec 2026 still parse; it behaves as "none". */
 export type DisputeRule = "none" | "builder_flag_24h" | "one_appeal_reproduction" | "one_appeal_operator";
-export type EvidenceType = "recording" | "payment_proof" | "integrity_token" | "bug_report" | "reproduction";
+export type EvidenceType = "recording" | "payment_proof" | "integrity_token" | "bug_report" | "reproduction" | "custom";
 
 export interface StepRule {
   kind: StepKind;
@@ -83,6 +84,16 @@ export const STEP_RULES: Record<StepKind, StepRule> = {
     autoApproveAfterS: 72 * HOUR,
     recording: { minS: 3, maxS: 60 },
     summary: "Follow another tester's bug steps and record whether it reproduces. Your result decides any appeal on that bug.",
+  },
+  // The builder writes this one: its proofs, reviewer and times are stored with each step (custom.ts).
+  custom: {
+    kind: "custom",
+    label: "Custom step",
+    evidence: "custom",
+    reviewer: "builder",
+    dispute: "one_appeal_operator",
+    autoApproveAfterS: 48 * HOUR,
+    summary: "The builder writes what to do, what counts as done and which proofs to hand in, up to three. The step says who checks it; if the builder does not decide in time it is paid, and one appeal goes to the Proba operator.",
   },
 };
 

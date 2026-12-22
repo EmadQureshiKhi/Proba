@@ -10,16 +10,23 @@ export type ProbaEvent =
   | { type: "submission.created" | "submission.decided"; campaignId: string; submissionId: string; testerId: string; status: string }
   | { type: "payout.paid" | "payout.waiting" | "payout.updated" | "payout.invoice_needed"; payoutId: string; campaignId: string | null; payeeAccountId: string | null; status: string }
   | { type: "campaign.updated" | "campaign.closed"; campaignId: string }
-  | { type: "node.presence"; accountId: string; online: boolean };
+  | { type: "node.presence"; accountId: string; online: boolean }
+  /** An account created or joined a campaign. For open streams only (`follow`), never sent to a browser. */
+  | { type: "campaign.joined"; campaignId: string; accountId: string; as: "builder" | "tester" };
 
 /** Who is listening on a stream, as far as deciding what it may see. */
 export interface StreamViewer {
   accountId: string;
   role: AccountRole;
   /** Campaigns this account builds. */
-  builds: ReadonlySet<string>;
+  builds: Set<string>;
   /** Campaigns this account is actively enrolled in as a tester. */
-  tests: ReadonlySet<string>;
+  tests: Set<string>;
+}
+
+/** Keep an open stream's campaigns current: one created or joined after it opened counts from then on. */
+export function follow(e: ProbaEvent, viewer: StreamViewer): void {
+  if (e.type === "campaign.joined" && e.accountId === viewer.accountId) (e.as === "builder" ? viewer.builds : viewer.tests).add(e.campaignId);
 }
 
 /**
@@ -48,6 +55,8 @@ export function relevant(e: ProbaEvent, viewer: StreamViewer): boolean {
     case "campaign.updated":
     case "campaign.closed":
       return oversees(e.campaignId) || viewer.tests.has(e.campaignId);
+    case "campaign.joined":
+      return false;
   }
 }
 

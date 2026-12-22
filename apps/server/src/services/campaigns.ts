@@ -5,15 +5,21 @@
 import { randomInt } from "node:crypto";
 import type { Insertable } from "kysely";
 import {
-  STEP_RULES,
+  MAX_HELD_DAYS,
   TEMPLATES,
   checkStepPolicy,
+  customProblems,
+  maxCampaignDays,
+  reviewModeOf,
   shannonsToUsd,
+  stepTerms,
   usdToShannons,
   type BuilderCampaignDto,
   type CampaignTimesDto,
   type CreateCampaignBody,
+  type CustomStep,
   type PolicyViolation,
+  type StepTerms,
   type PublicCampaignDto,
   type StepInput,
   type TemplateId,
@@ -25,9 +31,10 @@ import type { Account, Campaign, StepDef, StepDefTable } from "../db/types.js";
 import { badRequest, conflict, forbidden, notFound } from "../http/errors.js";
 import { campaignBudget } from "./budget.js";
 import { budgetDto, campaignDto, trancheDto } from "./dto.js";
-import { closeGraceEnd, closesAtFor } from "./clock.js";
+import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
 import { currentCkbUsdRate } from "./rates.js";
+import { isSampleMerchant } from "./sample-merchant.js";
 
 /** daily_open occurrences are keyed d1..d14. */
 export const MAX_DAILY_DAYS = 14;
@@ -46,6 +53,8 @@ export interface CampaignDraft {
   appUrl: string;
   appNodePubkey: string | null;
   steps: StepInput[];
+  testers: number;
+  durationDays: number | null;
 }
 
 /** Template default steps, minus Fiber-app-only steps when the builder gave no app node. */
@@ -62,6 +71,9 @@ export function policyViolations(d: Pick<CampaignDraft, "title" | "appUrl" | "st
   d.steps.forEach((s, i) => {
     fields[`steps.${i}.title`] = s.title;
     fields[`steps.${i}.instructions`] = s.instructions;
+    if (!s.custom) return;
+    fields[`steps.${i}.custom.doneRule`] = s.custom.doneRule;
+    s.custom.proofs.forEach((p, j) => (fields[`steps.${i}.custom.proofs.${j}.label`] = p.label));
   });
   const out = checkStepPolicy(fields);
   if (PUBLIC_LISTING_RE.test(d.appUrl)) {
@@ -70,16 +82,45 @@ export function policyViolations(d: Pick<CampaignDraft, "title" | "appUrl" | "st
   return out;
 }
 
+const POLICY_LINE = "This campaign is not allowed on Proba: no step may reward a rating, a review, a follow or a public install.";
+
 function assertPolicy(d: Pick<CampaignDraft, "title" | "appUrl" | "steps">): void {
   const v = policyViolations(d);
-  if (v.length) throw badRequest("policy_breach", "This campaign is not allowed on Proba: no step may reward a rating, a review or a public install.", { violations: v });
+  if (v.length) throw badRequest("policy_breach", v.every((x) => x.term === "personal secret") ? v[0]!.message : POLICY_LINE, { violations: v });
 }
 
 const roundPrice = (usd: number) => Math.round(usd * 100) / 100;
 
+function assertCustomSteps(d: CampaignDraft): void {
+  const problems: Array<{ field: string; message: string }> = [];
+  d.steps.forEach((s, i) => {
+    if ((s.kind === "custom") !== Boolean(s.custom)) problems.push({ field: `steps.${i}.custom`, message: "A custom step needs its proofs and rules, and only a custom step has them." });
+    if (!s.custom) return;
+    const found = customProblems(s.custom, { testers: d.testers, times: s.maxPerTester, hasAppNode: Boolean(d.appNodePubkey), sampleShop: isSampleMerchant(d.appNodePubkey) });
+    problems.push(...found.map((p) => ({ field: `steps.${i}.custom.${p.field}`, message: p.message })));
+  });
+  if (problems.length) throw badRequest("invalid_step", `Step ${Number(problems[0]!.field.split(".")[1]) + 1}: ${problems[0]!.message}`, { problems });
+}
+
+/**
+ * The campaign's days, the longest review and a day of grace must fit in one hold. Only what the builder can change is
+ * held to it: their own days on the custom template, their own review times on the others. The Play pass renews its holds.
+ */
+function assertHoldFits(d: CampaignDraft, terms: StepTerms[]): void {
+  if (d.template === "play_pass") return;
+  const reviews = terms.filter((_t, i) => d.template === "custom" || d.steps[i]!.custom).map((t) => t.timeoutS);
+  const most = maxCampaignDays(reviews);
+  if (campaignDays({ template: d.template, duration_days: d.durationDays }) <= most) return;
+  const hours = Math.max(0, ...reviews.map((s) => (s ?? 0) / 3600));
+  const fix = d.template === "custom" ? `run it for ${most} days or shorten the review time` : "shorten the review time";
+  throw badRequest("too_long", `A locked budget can be held for ${MAX_HELD_DAYS} days. With ${hours} hours to review, ${fix}.`, { maxDays: most });
+}
+
 /** Validate a draft and build its step rows at the campaign's frozen rate. Throws ApiError. */
 export function buildStepRows(campaignId: string, d: CampaignDraft, rate: number): Array<Insertable<StepDefTable>> {
   assertPolicy(d);
+  if (!d.steps.length) throw badRequest("no_steps", "Add at least one step.");
+  assertCustomSteps(d);
   const kinds = new Set(d.steps.map((s) => s.kind));
   if (kinds.has("make_payment") && !d.appNodePubkey) {
     throw badRequest("app_node_required", "A payment step needs your app's Fiber node public key.");
@@ -87,14 +128,18 @@ export function buildStepRows(campaignId: string, d: CampaignDraft, rate: number
   if (kinds.has("reproduction") && !kinds.has("bug_report")) {
     throw badRequest("reproduction_needs_bug_step", "A reproduction step needs a bug report step in the same campaign.");
   }
+  const days = Math.min(MAX_DAILY_DAYS, campaignDays({ template: d.template, duration_days: d.durationDays }));
+  const all = d.steps.map((s) => stepTerms(s, { sampleShop: isSampleMerchant(d.appNodePubkey) }));
+  assertHoldFits(d, all);
   return d.steps.map((s, i) => {
     if (s.kind === "daily_open" && s.maxPerTester > MAX_DAILY_DAYS) {
       throw badRequest("too_many_days", `A daily step runs for at most ${MAX_DAILY_DAYS} days.`);
     }
+    if (s.custom?.daily && s.maxPerTester > days) throw badRequest("too_many_days", `"${s.title}" is done once a day, and this campaign runs for ${days} days.`);
+    const t = all[i]!;
     const price = roundPrice(s.priceUsd);
     const payout = usdToShannons(price, rate);
     if (payout <= 0n) throw badRequest("price_too_low", `"${s.title}" pays less than 1 CKB at the current rate.`);
-    const rule = STEP_RULES[s.kind];
     return {
       campaign_id: campaignId,
       position: i + 1,
@@ -103,12 +148,17 @@ export function buildStepRows(campaignId: string, d: CampaignDraft, rate: number
       instructions: s.instructions,
       builder_price_usd: price.toFixed(2),
       tester_payout_shannons: payout,
-      reviewer: rule.reviewer,
-      dispute_rule: rule.dispute,
-      timeout_s: rule.autoApproveAfterS,
       max_per_tester: s.maxPerTester,
-      min_duration_s: rule.recording?.minS ?? null,
-      max_duration_s: rule.recording?.maxS ?? null,
+      reviewer: t.reviewer,
+      dispute_rule: t.disputeRule,
+      timeout_s: t.timeoutS,
+      min_duration_s: t.minDurationS,
+      max_duration_s: t.maxDurationS,
+      proofs: t.proofs ? JSON.stringify(t.proofs) : null,
+      done_rule: t.doneRule,
+      claim_window_s: t.claimWindowS,
+      device: t.device,
+      daily: t.daily,
     };
   });
 }
@@ -141,6 +191,8 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
     appUrl: body.appUrl,
     appNodePubkey,
     steps: body.steps ?? templateSteps(body.template, appNodePubkey),
+    testers: body.testers,
+    durationDays: body.template === "custom" ? (body.durationDays ?? TEMPLATES.custom.durationDays) : null,
   };
   const { rate } = await currentCkbUsdRate();
   // Validate before any write so a breach never leaves a half-created draft.
@@ -160,6 +212,7 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
             app_node_pubkey: appNodePubkey,
             ckb_usd_rate: rate.toString(),
             tester_cap: body.testers,
+            duration_days: draft.durationDays,
             clock_speed: clockSpeed,
             demo: body.demoClock,
           })
@@ -189,10 +242,46 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
   }
 }
 
+/** A stored custom step as the builder wrote it. */
+function customOf(s: StepDef): CustomStep | undefined {
+  if (s.kind !== "custom") return undefined;
+  return {
+    doneRule: s.done_rule!,
+    proofs: s.proofs!,
+    review: reviewModeOf(s.reviewer),
+    claimWindowS: s.claim_window_s!,
+    // An automatic step has no review time of its own; the shortest one keeps the shape complete.
+    reviewWindowS: s.timeout_s ?? 12 * 3600,
+    device: s.device,
+    daily: s.daily,
+  };
+}
+
 function stepInputs(steps: StepDef[]): StepInput[] {
   return [...steps]
     .sort((a, b) => a.position - b.position)
-    .map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: Number(s.builder_price_usd), maxPerTester: s.max_per_tester }));
+    .map((s) => {
+      const custom = customOf(s);
+      const pay = s.kind === "make_payment" ? s.proofs?.[0] : undefined;
+      return {
+        kind: s.kind,
+        title: s.title,
+        instructions: s.instructions,
+        priceUsd: Number(s.builder_price_usd),
+        maxPerTester: s.max_per_tester,
+        ...(custom ? { custom } : {}),
+        ...(pay?.type === "payment" ? { paymentCode: pay.requireCode } : {}),
+      };
+    });
+}
+
+/** A custom step without its wording: what must not change while testers are at work. */
+function lockedTerms(c: CustomStep | undefined): string {
+  if (!c) return "";
+  const { doneRule: _words, proofs, ...rest } = c;
+  const settings = proofs.map((p) => Object.entries({ ...p, label: undefined }).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)));
+  // An automatic step stores no review time, so it cannot differ.
+  return JSON.stringify([rest.review, rest.review === "automatic" ? null : rest.reviewWindowS, rest.claimWindowS, rest.device, rest.daily, settings]);
 }
 
 /** PATCH a draft. Keys absent from the raw body keep their value (zod would default demoClock to false). */
@@ -213,6 +302,8 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
       appUrl: body.appUrl ?? c.app_url,
       appNodePubkey: has("appNodePubkey") ? normPubkey(body.appNodePubkey) : c.app_node_pubkey,
       steps: body.steps ?? stepInputs(current),
+      testers: body.testers ?? c.tester_cap,
+      durationDays: c.template === "custom" ? (body.durationDays ?? c.duration_days) : null,
     };
     const rows = buildStepRows(c.id, draft, Number(c.ckb_usd_rate));
     const demo = has("demoClock") ? Boolean(body.demoClock) : c.demo;
@@ -222,7 +313,8 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
         title: draft.title,
         app_url: draft.appUrl,
         app_node_pubkey: draft.appNodePubkey,
-        tester_cap: body.testers ?? c.tester_cap,
+        tester_cap: draft.testers,
+        duration_days: draft.durationDays,
         demo,
         clock_speed: demo ? ctx.env.PROBA_DEMO_CLOCK_SPEED : 1,
         updated_at: new Date(),
@@ -230,7 +322,8 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
       .where("id", "=", c.id)
       .returningAll()
       .executeTakeFirstOrThrow();
-    if (body.steps) {
+    // The rules of a payment step depend on whose node the app has, so a changed node rewrites the rows too.
+    if (body.steps || draft.appNodePubkey !== c.app_node_pubkey) {
       await tx.deleteFrom("step_def").where("campaign_id", "=", c.id).execute();
       await tx.insertInto("step_def").values(rows).execute();
     }
@@ -238,8 +331,10 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
   });
 }
 
+const words = (s: StepInput): string => [s.title, s.instructions, ...(s.custom ? [s.custom.doneRule, ...s.custom.proofs.map((p) => p.label)] : [])].join("\n");
+
 /**
- * A live campaign's wording can change (its title, and each step's title and instructions); what testers are paid,
+ * A live campaign's wording can change (its title, and each step's title, instructions, definition of done and proof names); what testers are paid,
  * how often and how many places there are cannot, because testers joined on those terms and the budget is locked for
  * them. Anything else in the request must match what the campaign already has.
  */
@@ -249,11 +344,15 @@ async function updateWording(tx: Tx, c: Campaign, body: UpdateCampaignInput): Pr
   if (body.testers !== undefined && body.testers !== c.tester_cap) throw conflict("live_locked", locked);
   if (body.appUrl !== undefined && body.appUrl !== c.app_url) throw conflict("live_locked", locked);
   if (body.demoClock !== undefined && body.demoClock !== c.demo) throw conflict("live_locked", locked);
+  if (body.durationDays !== undefined && c.template === "custom" && body.durationDays !== c.duration_days) throw conflict("live_locked", locked);
   if (body.appNodePubkey !== undefined && normPubkey(body.appNodePubkey) !== c.app_node_pubkey) throw conflict("live_locked", locked);
   const steps = body.steps ?? stepInputs(current);
   if (steps.length !== current.length) throw conflict("live_locked", locked);
+  const before = stepInputs(current);
   for (const [i, s] of steps.entries()) {
     const was = current[i]!;
+    if (lockedTerms(s.custom) !== lockedTerms(before[i]!.custom)) throw conflict("live_locked", locked);
+    if (s.paymentCode !== undefined && before[i]!.paymentCode !== undefined && s.paymentCode !== before[i]!.paymentCode) throw conflict("live_locked", locked);
     if (s.kind !== was.kind || s.maxPerTester !== was.max_per_tester || roundPrice(s.priceUsd).toFixed(2) !== Number(was.builder_price_usd).toFixed(2)) throw conflict("live_locked", locked);
   }
   const title = body.title ?? c.title;
@@ -262,9 +361,15 @@ async function updateWording(tx: Tx, c: Campaign, body: UpdateCampaignInput): Pr
   if (title !== c.title) changes.push({ field: "title", before: c.title, after: title });
   for (const [i, s] of steps.entries()) {
     const was = current[i]!;
-    if (s.title === was.title && s.instructions === was.instructions) continue;
-    changes.push({ field: `step ${was.position}`, before: `${was.title}\n${was.instructions}`, after: `${s.title}\n${s.instructions}` });
-    await tx.updateTable("step_def").set({ title: s.title, instructions: s.instructions }).where("id", "=", was.id).execute();
+    const now = words(s);
+    const then = words(before[i]!);
+    if (now === then) continue;
+    changes.push({ field: `step ${was.position}`, before: then, after: now });
+    await tx
+      .updateTable("step_def")
+      .set({ title: s.title, instructions: s.instructions, ...(s.custom ? { done_rule: s.custom.doneRule, proofs: JSON.stringify(s.custom.proofs) } : {}) })
+      .where("id", "=", was.id)
+      .execute();
   }
   if (!changes.length) return c;
   // Testers who already claimed a step read the old wording: the ledger keeps both, so an appeal can see what they saw.
@@ -278,10 +383,11 @@ export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): 
     if (c.status === "live") return { campaign: c, changed: false };
     if (c.status !== "funding") throw conflict("not_funding", "Fund the campaign before publishing it.");
     const steps = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute();
+    if (!steps.length) throw conflict("no_steps", "Add at least one step first.");
     assertPolicy({ title: c.title, appUrl: c.app_url, steps: stepInputs(steps) });
     const budget = await campaignBudget(tx, c.id);
     if (budget.funded <= 0n) throw conflict("not_funded", "No tranche is locked yet. Pay at least one tranche first.");
-    const closesAt = closesAtFor(now, c.clock_speed, TEMPLATES[c.template].durationDays);
+    const closesAt = closesAtFor(now, c.clock_speed, campaignDays(c));
     const updated = await tx
       .updateTable("campaign")
       .set({ status: "live", published_at: now, policy_attested_at: now, closes_at: closesAt, updated_at: new Date() })
@@ -390,7 +496,7 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
   ]);
   const count = (s: string) => Number(byStatus.find((r) => r.status === s)?.n ?? 0);
   return {
-    ...campaignDto(c, steps),
+    ...campaignDto(c, steps, { forBuilder: true }),
     tranches: tranches.map(trancheDto),
     budget: budgetDto(budget),
     counts: {

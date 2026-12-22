@@ -1,14 +1,16 @@
-import { STEP_RULES, stepPayoutDescription, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type TaskFeedDetailDto } from "@proba/shared";
+import { CLAIM_WINDOW_S, MAX_WRONG_ANSWERS, STEP_RULES, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskFeedDetailDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { me as meApi, tester } from "../../api/endpoints";
+import { ApiCallError } from "../../api/client";
 import { errorCode, errorMessage } from "../../api/errors";
 import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
+import { clearClaimDraft, loadClaimDraft, saveClaimDraft, type ProofValue, type ProofValues } from "../../lib/claimDraft";
 import { fmtDateTime, fmtLatency, hoursLabel, occurrenceLabel, secondsBetween, toBig } from "../../lib/format";
-import type { Uploaded } from "../../lib/recorderMachine";
+import { deviceKind } from "../../lib/recorder";
 import { canIssueInvoices } from "../../wallet/phases";
 import { useWallet } from "../../wallet/WalletProvider";
 import { WalletSetup } from "../../wallet/WalletSetup";
@@ -20,9 +22,10 @@ import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { CampaignTags } from "../builder/parts";
 import { Field } from "../../ui/Field";
 import { PageHead } from "../../ui/PageHead";
-import { stepFacts } from "../../lib/step-facts";
+import { stepFacts, stepLabel, stepSummary, windowWords } from "../../lib/step-facts";
 import { Capture } from "./Capture";
-import { PaymentEvidence, type PaymentProof } from "./PaymentEvidence";
+import { CodeCard, ProofCards, handIn, missingText } from "./CustomProofs";
+import { PaymentEvidence } from "./PaymentEvidence";
 import { AttestEvidence, BugForm, ReproForm, emptyBug, validateBug, type BugFields } from "./stepParts";
 
 type Entry = TaskFeedDetailDto["campaigns"][number];
@@ -84,8 +87,10 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [full, setFull] = useState(s.blocked === "campaign_full" || s.blocked === "budget");
-  const [upload, setUpload] = useState<Uploaded | null>(null);
-  const [proof, setProof] = useState<PaymentProof | null>(null);
+  // Uploads, answers and payments so far; built-in steps have one of them, under "step".
+  const [values, setValues] = useState<ProofValues>(() => (s.activeClaim ? loadClaimDraft(s.activeClaim) : {}));
+  const [proofErrors, setProofErrors] = useState<Record<string, string>>({});
+  const { upload = null, payment: proof = null } = values.step ?? {};
   const [attest, setAttest] = useState<{ attestation: string; evidenceSha256: string } | null>(null);
   const [bug, setBug] = useState<BugFields>(emptyBug);
   const [bugErrors, setBugErrors] = useState<Partial<Record<keyof BugFields, string>>>({});
@@ -99,8 +104,41 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
   const [submitted, setSubmitted] = useState<SubmissionDto | null>(null);
   const pendingSubmit = useRef(false);
 
+  const custom = step.kind === "custom" ? (step.proofs ?? []) : null;
   const needsRecording = Boolean(rule.recording);
-  const hasEvidence = step.kind === "make_payment" ? proof !== null : step.kind === "daily_open" ? attest !== null : upload !== null;
+  const missing = custom
+    ? missingText(custom, values)
+    : step.kind === "make_payment"
+      ? proof ? null : "Pay the app first."
+      : step.kind === "daily_open"
+        ? attest ? null : "Run today's check first."
+        : upload ? null : "Upload your recording first.";
+  // An app reads the tester's code from this address, so its invoice can be tied to this claim.
+  const appUrl = step.proofs && claim ? withClaimCode(c.appUrl, claim.sessionCode) : c.appUrl;
+  const wrongDevice = (step.device ?? "any") !== "any" && step.device !== deviceKind();
+  const [noTries, setNoTries] = useState(s.blocked === "no_tries");
+
+  function setValue(id: string, v: ProofValue) {
+    if (!claim) return;
+    const next = { ...values, [id]: v };
+    setValues(next);
+    setProofErrors(({ [id]: _fixed, ...rest }) => rest);
+    saveClaimDraft(claim, next);
+  }
+
+  // The reservation can run out while the page is open: say so, and offer to start again.
+  useEffect(() => {
+    if (!claim || submitted) return;
+    const left = Date.parse(claim.expiresAt) - Date.now();
+    // Already over by this device's clock but not by the server's: the clock is wrong, and the server decides.
+    if (left <= 0) return;
+    const t = setTimeout(expire, left);
+    return () => clearTimeout(t);
+  }, [claim, submitted]);
+  function expire() {
+    setClaim(null);
+    setClaimError("Your time for this step ran out, and its pay went back to the campaign. Start it again to get a new reservation.");
+  }
 
   async function startClaim() {
     setClaiming(true);
@@ -108,10 +146,14 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
     try {
       // Reproductions claim the chosen bug (its submission id is the occurrence key).
       const key = step.kind === "reproduction" ? (targetId ?? undefined) : (s.nextOccurrenceKey ?? undefined);
-      setClaim(await tester.claim(step.id, key));
+      const next = await tester.claim(step.id, key, deviceKind());
+      setClaim(next);
+      setValues(loadClaimDraft(next));
+      setSubmitError(null);
     } catch (err) {
       const code = errorCode(err);
-      if (code === "campaign_full" || code === "budget") setFull(true);
+      if (code === "campaign_full" || code === "budget" || code === "budget_exhausted") setFull(true);
+      else if (code === "no_tries") setNoTries(true);
       else if (code === "no_target") setClaimError("No bug is waiting for a reproduction right now. Check back later.");
       else setClaimError(errorMessage(err));
     } finally {
@@ -119,15 +161,20 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
     }
   }
 
-  function evidence(): { sha: string; durationS?: number } | null {
+  async function evidence(claimId: string): Promise<{ sha: string; durationS?: number; proofs?: SubmittedProof[] } | null> {
+    if (custom) {
+      const h = await handIn(claimId, custom, values);
+      return { sha: h.evidenceSha256, proofs: h.proofs };
+    }
     if (step.kind === "make_payment") return proof ? { sha: proof.evidenceSha256 } : null;
     if (step.kind === "daily_open") return attest ? { sha: attest.evidenceSha256 } : null;
     return upload ? { sha: upload.sha256, durationS: upload.durationS ?? undefined } : null;
   }
 
   async function submit() {
-    if (!claim) return;
+    if (!claim || missing) return;
     setSubmitError(null);
+    setProofErrors({});
     if (step.kind === "bug_report") {
       const errs = validateBug(bug);
       setBugErrors(errs);
@@ -137,8 +184,6 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
       setReproError("Say whether the bug happened for you.");
       return;
     }
-    const ev = evidence();
-    if (!ev) return;
     if (!canIssueInvoices(wallet.phase)) {
       // The node signs the payout invoice; wait for it to start, then continue on our own.
       pendingSubmit.current = true;
@@ -148,6 +193,8 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
     pendingSubmit.current = false;
     setPhase("signing");
     try {
+      const ev = await evidence(claim.id);
+      if (!ev) return;
       const description = stepPayoutDescription(c.id, claim.id, ev.sha);
       const { invoice } = await controller.issueInvoice(toBig(step.payoutShannons), description);
       setPhase("submitting");
@@ -156,7 +203,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
           ? { ...bug }
           : step.kind === "reproduction"
             ? { reproduced: repro.reproduced === true, notes: repro.notes.trim() }
-            : (step.kind === "first_run" || step.kind === "think_aloud") && note.trim()
+            : (step.kind === "first_run" || step.kind === "think_aloud" || custom) && note.trim()
               ? { note: note.trim() }
               : {};
       const sub = await tester.submit(claim.id, {
@@ -167,10 +214,24 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
         payoutInvoice: invoice,
         paymentProof: proof ? { invoice: proof.invoice, preimage: proof.preimage } : undefined,
         attestation: attest?.attestation,
+        proofs: ev.proofs,
       });
+      clearClaimDraft(claim.id);
       setSubmitted(sub);
     } catch (err) {
-      setSubmitError(errorMessage(err));
+      const code = errorCode(err);
+      if (code === "no_tries") {
+        clearClaimDraft(claim.id);
+        setNoTries(true);
+        setClaim(null);
+      } else if (code === "claim_expired") {
+        expire();
+      } else {
+        const about = err instanceof ApiCallError ? (err.details as { proof?: string; triesLeft?: number } | undefined) : undefined;
+        if (about?.proof) setProofErrors({ [about.proof]: errorMessage(err) });
+        if (about?.triesLeft !== undefined) setClaim({ ...claim, wrongAnswers: MAX_WRONG_ANSWERS - about.triesLeft });
+        setSubmitError(errorMessage(err));
+      }
     } finally {
       setPhase((p) => (p === "waiting_wallet" ? p : "idle"));
     }
@@ -211,7 +272,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
         }
       >
         {c.title}
-        {[rule.label !== step.title ? rule.label : null, occurrence].filter(Boolean).map((x) => ` · ${x}`).join("") || " · One time"}
+        {[stepLabel(step) !== step.title ? stepLabel(step) : null, occurrence].filter(Boolean).map((x) => ` · ${x}`).join("") || " · One time"}
       </PageHead>
 
       <div className="tp-split">
@@ -221,21 +282,33 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
           <section className="card">
             <div className="card-head">
               <h2 className="section-title">What to do</h2>
-              <a className="btn btn-sm" href={c.appUrl} target="_blank" rel="noreferrer">
-                Open the app
-                <Icon name="external" size={15} />
-              </a>
+              {step.proofs && !claim ? null : (
+                <a className="btn btn-sm" href={appUrl} target="_blank" rel="noreferrer">
+                  Open the app
+                  <Icon name="external" size={15} />
+                </a>
+              )}
             </div>
             <div className="card-body stack stack-3">
               <p className="runner-instructions">{step.instructions}</p>
+              {step.doneRule ? (
+                <div className="done-rule">
+                  <span className="section-title">Counts as done when</span>
+                  <p>{step.doneRule}</p>
+                </div>
+              ) : null}
               <details className="rule-details">
                 <summary>How this step is checked</summary>
-                <p className="small ink-2">{rule.summary}</p>
+                <p className="small ink-2">{stepSummary(step)}</p>
               </details>
             </div>
           </section>
 
-          {!claim && (s.blocked === "done" || s.blocked === "wait_next_day" || s.blocked === "ended" || s.blocked === "not_live") ? (
+          {noTries && !claim ? (
+            <Banner tone="warn" icon="alert" title="No tries left for this step">
+              The answer did not match {MAX_WRONG_ANSWERS} times, so this step is closed for you. Your other steps are not affected.
+            </Banner>
+          ) : !claim && (s.blocked === "done" || s.blocked === "wait_next_day" || s.blocked === "ended" || s.blocked === "not_live") ? (
             <Banner
               tone={s.blocked === "done" ? "success" : "info"}
               icon={s.blocked === "done" ? "checkCircle" : "clock"}
@@ -244,14 +317,18 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
               {s.blocked === "done"
                 ? "See how it went on your submissions page."
                 : s.blocked === "wait_next_day"
-                  ? "Today's open is done. Your next day starts within 24 hours of this one."
+                  ? `${custom ? "Today's part" : "Today's open"} is done. Your next day starts within 24 hours of this one.`
                   : s.blocked === "ended"
-                    ? "Each day you opened the app was paid. See them on your submissions page."
+                    ? `${custom ? "Each day you handed in is" : "Each day you opened the app was paid. See them"} on your submissions page.`
                     : "The builder is not taking new steps right now."}
             </Banner>
           ) : full && !claim ? (
             <Banner tone="warn" icon="users" title="Campaign full">
               Every dollar this campaign has locked is reserved for steps in progress. Check back later; nothing you have earned is affected.
+            </Banner>
+          ) : !claim && wrongDevice ? (
+            <Banner tone="info" icon="monitor" title={step.device === "phone" ? "This step is for phones" : "This step is for computers"}>
+              Open Proba on your {step.device === "phone" ? "phone" : "computer"} and start it there.
             </Banner>
           ) : !claim ? (
             <section className="card card-pad stack stack-4 start-card">
@@ -273,7 +350,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
               ) : null}
               <div className="stack stack-1">
                 <h2 className="h-card">Ready when you are</h2>
-                <p className="small ink-2">Starting reserves this step's pay for you for 2 hours and gives you a session code to show in your evidence.</p>
+                <p className="small ink-2">Starting reserves this step's pay for you for {windowWords(step.claimWindowS ?? CLAIM_WINDOW_S)} and gives you a one-time code{custom || step.proofs ? " that ties your proof to you" : " to show in your evidence"}.</p>
               </div>
               {claimError ? <Banner tone="danger">{claimError}</Banner> : null}
               <div>
@@ -285,29 +362,44 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
             </section>
           ) : (
             <>
-              <section className="card">
-                <div className="card-head">
-                  <h2 className="section-title">{step.kind === "make_payment" ? "Pay the app" : step.kind === "daily_open" ? "Today's open" : "Your recording"}</h2>
-                  <span className="xsmall muted">Reserved until {fmtDateTime(claim.expiresAt).split(", ")[1] ?? fmtDateTime(claim.expiresAt)}</span>
-                </div>
-                <div className="card-body">
-                  {needsRecording && rule.recording ? (
-                    <Capture
-                      claimId={claim.id}
-                      sessionCode={claim.sessionCode}
-                      rule={{ minS: step.minDurationS ?? rule.recording.minS, maxS: step.maxDurationS ?? rule.recording.maxS }}
-                      withMic={step.kind === "think_aloud"}
-                      appUrl={c.appUrl}
-                      onUploaded={setUpload}
-                      onCleared={() => setUpload(null)}
-                    />
-                  ) : step.kind === "make_payment" ? (
-                    <PaymentEvidence sample={c.sampleMerchant !== false} claimId={claim.id} rate={c.ckbUsdRate} proof={proof} onProof={setProof} />
-                  ) : (
-                    <AttestEvidence claimId={claim.id} appUrl={c.appUrl} occurrence={claim.occurrenceKey} token={attest?.attestation ?? null} onToken={setAttest} />
-                  )}
-                </div>
-              </section>
+              {custom ? (
+                <>
+                  <CodeCard code={claim.sessionCode} proofs={custom} />
+                  <ProofCards key={`${claim.id} ${claim.expiresAt}`} claim={claim} c={c} appUrl={appUrl} proofs={custom} values={values} errors={proofErrors} onChange={setValue} />
+                </>
+              ) : (
+                <section className="card">
+                  <div className="card-head">
+                    <h2 className="section-title">{step.kind === "make_payment" ? "Pay the app" : step.kind === "daily_open" ? "Today's open" : "Your recording"}</h2>
+                    <span className="xsmall muted">Reserved until {fmtDateTime(claim.expiresAt).split(", ")[1] ?? fmtDateTime(claim.expiresAt)}</span>
+                  </div>
+                  <div className="card-body">
+                    {needsRecording && rule.recording ? (
+                      <Capture
+                        claimId={claim.id}
+                        sessionCode={claim.sessionCode}
+                        rule={{ minS: step.minDurationS ?? rule.recording.minS, maxS: step.maxDurationS ?? rule.recording.maxS }}
+                        withMic={step.kind === "think_aloud"}
+                        appUrl={appUrl}
+                        initial={upload}
+                        onUploaded={(u) => setValue("step", { upload: u })}
+                        onCleared={() => setValue("step", {})}
+                      />
+                    ) : step.kind === "make_payment" ? (
+                      <PaymentEvidence
+                        sample={c.sampleMerchant !== false}
+                        code={step.proofs?.some((p) => p.type === "payment" && p.requireCode) ? claim.sessionCode : null}
+                        claimId={claim.id}
+                        rate={c.ckbUsdRate}
+                        proof={proof}
+                        onProof={(payment) => setValue("step", { payment })}
+                      />
+                    ) : (
+                      <AttestEvidence claimId={claim.id} appUrl={c.appUrl} occurrence={claim.occurrenceKey} token={attest?.attestation ?? null} onToken={setAttest} />
+                    )}
+                  </div>
+                </section>
+              )}
 
               {step.kind === "bug_report" ? (
                 <section className="card">
@@ -321,9 +413,9 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                 </section>
               ) : null}
               {step.kind === "reproduction" ? <TargetCard target={targets.find((t) => t.submissionId === claim.occurrenceKey) ?? null} /> : null}
-              {step.kind === "first_run" || step.kind === "think_aloud" ? (
+              {step.kind === "first_run" || step.kind === "think_aloud" || (custom && step.reviewer !== "automatic") ? (
                 <section className="card card-pad">
-                  <Field label="Note for the builder" optional hint="Anything the recording does not show. Only the builder sees it.">
+                  <Field label="Note for the builder" optional hint={custom ? "Anything the reviewer should know. Only the builder sees it." : "Anything the recording does not show. Only the builder sees it."}>
                     <textarea className="textarea" rows={2} value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} />
                   </Field>
                 </section>
@@ -352,6 +444,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                   <h2 className="h-card">Submit</h2>
                   <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline />
                 </div>
+                {custom ? <p className="small ink-2">Reserved for you until {fmtDateTime(claim.expiresAt)}.</p> : null}
                 <p className="small ink-2">
                   Your wallet signs a payout invoice for this step. Its description carries your evidence hash, so the payment proves which evidence it paid for.
                 </p>
@@ -361,11 +454,11 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                     It signs the payout invoice. This submits on its own in a moment.
                   </Banner>
                 ) : null}
-                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void submit()} disabled={!hasEvidence || phase !== "idle"}>
+                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void submit()} disabled={missing !== null || phase !== "idle"}>
                   {phase !== "idle" ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={18} />}
                   {phase === "signing" ? "Signing your payout invoice" : phase === "submitting" ? "Submitting" : phase === "waiting_wallet" ? "Waiting for your wallet" : "Submit step"}
                 </button>
-                {!hasEvidence ? <p className="xsmall muted center-text">{step.kind === "make_payment" ? "Pay the app first." : step.kind === "daily_open" ? "Run today's check first." : "Upload your recording first."}</p> : null}
+                {missing ? <p className="xsmall muted center-text">{missing}</p> : null}
               </section>
             </>
           )}
@@ -422,7 +515,6 @@ function TargetCard({ target }: { target: ReproductionTargetDto | null }) {
 function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step: StepDto; sub: SubmissionDto; next: StepEntry | null }) {
   const [sub, setSub] = useState(initial);
   const navigate = useNavigate();
-  const rule = STEP_RULES[step.kind];
   const refresh = async () => {
     const list = await meApi.submissions().catch(() => null);
     const found = list?.submissions.find((x) => x.id === sub.id);
@@ -447,7 +539,7 @@ function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step
         ? sub.payout
           ? (payoutWaitText(sub.payout.status) ?? "Paying you now.")
           : "Paying you now."
-        : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(rule.autoApproveAfterS ?? 172800)}, it is approved and paid automatically.`;
+        : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(step.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
   return (
     <div className="page page-narrow tp-page result-page">
       <Link to="/tasks" className="tp-back">

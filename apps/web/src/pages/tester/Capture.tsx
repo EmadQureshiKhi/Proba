@@ -14,6 +14,8 @@ import { Banner } from "../../ui/States";
 
 export function Capture({
   claimId,
+  proofId,
+  initial = null,
   sessionCode,
   rule,
   withMic,
@@ -22,6 +24,10 @@ export function Capture({
   onCleared,
 }: {
   claimId: string;
+  /** Which proof of a custom step this recording is. */
+  proofId?: string;
+  /** Uploaded before this page was opened again. */
+  initial?: Uploaded | null;
   sessionCode: string;
   rule: DurationRule;
   withMic: boolean;
@@ -31,6 +37,7 @@ export function Capture({
 }) {
   const desktop = canRecordScreen();
   const [s, dispatch] = useReducer(captureReducer, initialCapture(desktop ? "record" : "upload"));
+  const [earlier, setEarlier] = useState(initial);
   const rec = useRef<ScreenRecording | null>(null);
   const upload = useRef<UploadHandle | null>(null);
   const [overlay, setOverlay] = useState<"off" | "choose" | "hold" | "go">("off");
@@ -141,7 +148,7 @@ export function Capture({
     if (s.kind !== "review" || !s.clip.check.ok) return;
     const clip = s.clip;
     dispatch({ type: "upload" });
-    const h = uploadEvidence(claimId, clip.blob, { contentType: clip.contentType, durationS: clip.durationS, onProgress: (f) => dispatch({ type: "progress", fraction: f }) });
+    const h = uploadEvidence(claimId, clip.blob, { contentType: clip.contentType, durationS: clip.durationS, proofId, onProgress: (f) => dispatch({ type: "progress", fraction: f }) });
     upload.current = h;
     try {
       const res = await h.promise;
@@ -169,6 +176,29 @@ export function Capture({
     window.open(appUrl, "_blank", "noopener");
     setOverlay("off");
   };
+
+  if (earlier) {
+    return (
+      <div className="stack stack-3">
+        <div className="uploaded-line" role="status">
+          <Icon name="checkCircle" size={18} />
+          Your recording{earlier.durationS !== null ? ` of ${fmtTimer(earlier.durationS)}` : ""} is uploaded.
+        </div>
+        <div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setEarlier(null);
+              onCleared();
+            }}
+          >
+            {desktop ? "Record again" : "Choose another file"}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="capture">

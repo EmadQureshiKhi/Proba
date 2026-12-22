@@ -1,10 +1,12 @@
 /** Row-to-DTO mappers. Every bigint leaves as a decimal string and every numeric as a number. */
 import { isSampleMerchant } from "./sample-merchant.js";
-import { toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto, type CampaignTimesDto } from "@proba/shared";
+import { publicProofs, toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto, type CampaignTimesDto } from "@proba/shared";
 import type { Campaign, Claim, StepDef, Tranche } from "../db/types.js";
 import type { Budget } from "./budget.js";
+import { campaignDays } from "./clock.js";
 
-export function stepDto(s: StepDef): StepDto {
+/** `forBuilder` adds what only the campaign's builder and operators may see: accepted answers and codes. */
+export function stepDto(s: StepDef, opts: { forBuilder?: boolean } = {}): StepDto {
   return {
     id: s.id,
     position: s.position,
@@ -19,10 +21,15 @@ export function stepDto(s: StepDef): StepDto {
     timeoutS: s.timeout_s,
     minDurationS: s.min_duration_s,
     maxDurationS: s.max_duration_s,
+    proofs: s.proofs ? (opts.forBuilder ? s.proofs : publicProofs(s.proofs)) : null,
+    doneRule: s.done_rule,
+    claimWindowS: s.claim_window_s,
+    device: s.device,
+    daily: s.kind === "daily_open" || s.daily,
   };
 }
 
-export function campaignDto(c: Campaign, steps: StepDef[]): CampaignDto & CampaignTimesDto {
+export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: boolean } = {}): CampaignDto & CampaignTimesDto {
   return {
     id: c.id,
     slug: c.slug,
@@ -36,10 +43,11 @@ export function campaignDto(c: Campaign, steps: StepDef[]): CampaignDto & Campai
     clockSpeed: c.clock_speed,
     demo: c.demo,
     sampleMerchant: isSampleMerchant(c.app_node_pubkey),
-    steps: [...steps].sort((a, b) => a.position - b.position).map(stepDto),
+    steps: [...steps].sort((a, b) => a.position - b.position).map((s) => stepDto(s, opts)),
     createdAt: c.created_at.toISOString(),
     publishedAt: c.published_at?.toISOString() ?? null,
     closedAt: c.closed_at?.toISOString() ?? null,
+    durationDays: campaignDays(c),
     closesAt: c.closes_at?.toISOString() ?? null,
   };
 }
@@ -81,5 +89,6 @@ export function claimDto(c: Claim): ClaimDto {
     status: c.status,
     reservedShannons: c.reserved_shannons.toString(),
     expiresAt: c.expires_at.toISOString(),
+    wrongAnswers: c.wrong_answers,
   };
 }

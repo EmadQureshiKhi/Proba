@@ -1,5 +1,5 @@
-import { STEP_RULES, type PublicCampaignDto } from "@proba/shared";
-import { stepFacts } from "../../lib/step-facts";
+import type { PublicCampaignDto } from "@proba/shared";
+import { stepFacts, stepSummary } from "../../lib/step-facts";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { tester } from "../../api/endpoints";
@@ -175,7 +175,6 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
           </h2>
           <ol className="card tp-list cstep-list">
             {c.steps.map((s, i) => {
-              const rule = STEP_RULES[s.kind];
               return (
                 <li key={s.id} className="cstep">
                   <div className="cstep-head">
@@ -188,14 +187,20 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
                       </h3>
                       {s.maxPerTester > 1 ? (
                         <span className="xsmall ink-2">
-                          Up to {s.maxPerTester} times{s.kind === "daily_open" ? ", once a day" : ""}
+                          Up to {s.maxPerTester} times{s.kind === "daily_open" || s.daily ? ", once a day" : ""}
                         </span>
                       ) : null}
                     </div>
                     <Money shannons={s.payoutShannons} rate={c.ckbUsdRate} className="tp-amount" />
                   </div>
                   <div className="cstep-body stack stack-3">
-                    <p className="small-body ink-2">{s.instructions}</p>
+                    <p className="small-body ink-2 pre-wrap">{s.instructions}</p>
+                    {s.doneRule ? (
+                      <p className="small">
+                        <span className="strong">Counts as done when: </span>
+                        <span className="ink-2">{s.doneRule}</span>
+                      </p>
+                    ) : null}
                     {s.kind === "daily_open" ? (
                       <div>
                         <span className="mock-tag">
@@ -214,7 +219,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
                     </dl>
                     <details className="rule-details">
                       <summary>How it is checked</summary>
-                      <p className="small ink-2">{rule.summary}</p>
+                      <p className="small ink-2">{stepSummary(s)}</p>
                     </details>
                   </div>
                 </li>
@@ -229,13 +234,13 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
           </h2>
           <ul className="needs-list small">
             <li>
-              <Icon name="monitor" size={16} /> Desktop Chrome to record your screen, or a phone that can record its own screen.
+              <Icon name="monitor" size={16} /> {youNeed(c.steps)}
             </li>
             <li>
               <Icon name="fingerprint" size={16} /> A passkey on this device. It also unlocks the wallet Proba sets up for you.
             </li>
             <li>
-              <Icon name="shield" size={16} /> Nothing here asks for a rating, a review or a public install.
+              <Icon name="shield" size={16} /> Nothing here asks for a rating, a review, a follow or a public install.
             </li>
           </ul>
         </section>
@@ -249,4 +254,13 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       </div>
     </div>
   );
+}
+
+/** What to have at hand, from what the steps ask for. */
+function youNeed(steps: PublicCampaignDto["steps"]): string {
+  const recorded = steps.some((s) => s.minDurationS != null || s.proofs?.some((p) => p.type === "recording"));
+  const only = new Set(steps.map((s) => s.device ?? "any"));
+  if (only.size === 1 && only.has("phone")) return recorded ? "A phone that can record its own screen." : "A phone: every step is done on one.";
+  if (only.size === 1 && only.has("desktop")) return recorded ? "A computer with Chrome, to record your screen." : "A computer: every step is done on one.";
+  return recorded ? "Desktop Chrome to record your screen, or a phone that can record its own screen." : "A computer or a phone with a current browser.";
 }

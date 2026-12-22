@@ -1,24 +1,24 @@
 /**
  * Server-sent events. Each account receives only the events that concern it (see `relevant`): its own payouts
- * and submissions, every event of the campaigns it builds, and changes to the campaigns it tests. Campaign
- * membership is read when the stream opens. An open stream also counts as presence, which wakes payouts
- * waiting for this payee.
+ * and submissions, every event of the campaigns it builds, and changes to the campaigns it tests, those
+ * created or joined while the stream is open included. An open stream also counts as presence, which wakes
+ * payouts waiting for this payee.
  */
 import type { ServerResponse } from "node:http";
 import type { FastifyInstance } from "fastify";
 import type { Ctx } from "../../context.js";
 import type { Db } from "../../db/index.js";
-import type { Account } from "../../db/types.js";
-import { relevant, type ProbaEvent, type StreamViewer } from "../../services/events.js";
+import { follow, relevant, type ProbaEvent, type StreamViewer } from "../../services/events.js";
 import { activeNode } from "../../services/nodes.js";
 import { requireAccount } from "../session.js";
 
-export async function streamViewer(db: Db, account: Account): Promise<StreamViewer> {
+async function loadCampaigns(db: Db, viewer: StreamViewer): Promise<void> {
   const [built, enrolled] = await Promise.all([
-    db.selectFrom("campaign").select("id").where("builder_id", "=", account.id).execute(),
-    db.selectFrom("enrollment").select("campaign_id").where("tester_id", "=", account.id).where("status", "=", "active").execute(),
+    db.selectFrom("campaign").select("id").where("builder_id", "=", viewer.accountId).execute(),
+    db.selectFrom("enrollment").select("campaign_id").where("tester_id", "=", viewer.accountId).where("status", "=", "active").execute(),
   ]);
-  return { accountId: account.id, role: account.role, builds: new Set(built.map((r) => r.id)), tests: new Set(enrolled.map((r) => r.campaign_id)) };
+  for (const r of built) viewer.builds.add(r.id);
+  for (const r of enrolled) viewer.tests.add(r.campaign_id);
 }
 
 export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
@@ -29,7 +29,15 @@ export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
   });
   app.get("/api/stream", async (req, reply) => {
     const account = await requireAccount(ctx, req);
-    const viewer = await streamViewer(ctx.db, account);
+    const viewer: StreamViewer = { accountId: account.id, role: account.role, builds: new Set(), tests: new Set() };
+    // Listening starts before the campaigns are read, so one created or joined in between is not missed.
+    let unsubscribe = ctx.bus.subscribe((e) => follow(e, viewer));
+    try {
+      await loadCampaigns(ctx.db, viewer);
+    } catch (err) {
+      unsubscribe();
+      throw err;
+    }
     reply.hijack();
     const res = reply.raw;
     res.writeHead(200, {
@@ -39,7 +47,9 @@ export function streamRoutes(app: FastifyInstance, ctx: Ctx): void {
       "cross-origin-resource-policy": "same-origin",
     });
     const send = (e: ProbaEvent | { type: "hello" | "ping" }) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
-    const unsubscribe = ctx.bus.subscribe((e) => {
+    unsubscribe();
+    unsubscribe = ctx.bus.subscribe((e) => {
+      follow(e, viewer);
       if (relevant(e, viewer)) send(e);
     });
     const ping = setInterval(() => send({ type: "ping" }), 15_000);

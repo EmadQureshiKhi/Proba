@@ -5,13 +5,23 @@
 import { NETWORK, RULES } from "../lib/network";
 import {
   CreateCampaignBody,
+  MAX_WRONG_ANSWERS,
   STEP_RULES,
   TEMPLATES,
+  answerProblem,
   checkStepPolicy,
+  customEvidenceSha256,
+  customProblems,
+  linkProblem,
+  normaliseAnswer,
+  normalisePaymentProof,
   payoutDescription,
+  proofSummary,
+  publicProofs,
   shannonsToUsd,
   type BuilderCampaignDto,
   type CampaignDto,
+  type EvidencePart,
   type MeDto,
   type OpsAppealDto,
   type OpsEvidenceDto,
@@ -20,13 +30,17 @@ import {
   type RegisterOptionsBody,
   type ReportDto,
   type StatsDto,
+  type ProofConfig,
   type StepDto,
+  type StepInput,
   type SubmissionDto,
+  type SubmittedProof,
+  type SubmittedProofDto,
   type TaskFeedDto,
 } from "@proba/shared";
 import { publish } from "./bus";
 import { sampleClipUrl } from "./clip";
-import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStep, makeTranche, save, type MCampaign, type MPayout, type MSubmission } from "./db";
+import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MPayout, type MSubmission } from "./db";
 import { fakeInvoice, isoIn, liveRandomHex, liveUuid, sessionCode, sha256HexOf, sleep, slugify } from "./util";
 
 export interface MockConfig {
@@ -134,6 +148,7 @@ function baseDto(c: MCampaign): CampaignDto {
     clockSpeed: c.clockSpeed,
     demo: c.demo,
     steps: c.steps,
+    ...(c.durationDays ? { durationDays: c.durationDays } : {}),
     createdAt: c.createdAt,
     publishedAt: c.publishedAt,
     closedAt: c.closedAt,
@@ -147,11 +162,16 @@ function publicDto(c: MCampaign): PublicCampaignDto {
   const b = budgetOf(c);
   return {
     ...baseDto(c),
+    steps: c.steps.map(publicStep),
     builderName: c.builderName,
     slotsLeft: Math.max(0, c.testerCap - c.enrolled.length),
     fundedUsd: shannonsToUsd(BigInt(b.lockedShannons) + BigInt(b.settledShannons), c.ckbUsdRate),
     enrolled: me ? c.enrolled.includes(me.id) : false,
   };
+}
+/** Accepted answers and codes stay with the builder. */
+function publicStep(s: StepDto): StepDto {
+  return s.proofs ? { ...s, proofs: publicProofs(s.proofs) } : s;
 }
 function withPayout(s: MSubmission): SubmissionDto {
   const p = db().payouts.find((x) => x.submissionId === s.id && x.kind === "base") ?? null;
@@ -406,17 +426,19 @@ route("GET", "/api/me/tasks", (): TaskFeedDto => {
       const avail = BigInt(budgetOf(c).availableShannons);
       return {
         campaign: publicDto(c),
-        steps: c.steps.map((step) => {
+        steps: c.steps.map(publicStep).map((step) => {
           const mine = d.submissions.filter((s) => s.stepId === step.id && s.testerId === a.id && s.status !== "rejected");
           const completed = mine.length;
+          const daily = step.kind === "daily_open" || step.daily;
           const remaining = Math.max(0, step.maxPerTester - completed);
           const activeClaim = d.claims.find((cl) => cl.stepId === step.id && cl.testerId === a.id && cl.status === "active") ?? null;
           let blocked: TaskFeedDto["campaigns"][number]["steps"][number]["blocked"] = null;
           if (c.status !== "live") blocked = "not_live";
           else if (remaining === 0) blocked = "done";
-          else if (step.kind === "daily_open" && mine.some((s) => s.occurrenceKey === `d${completed}` && Date.now() - Date.parse(s.createdAt) < 20_000)) blocked = "wait_next_day";
+          else if (outOfTries(step.id, a.id)) blocked = "no_tries";
+          else if (daily && mine.some((s) => s.occurrenceKey === `d${completed}` && Date.now() - Date.parse(s.createdAt) < 20_000)) blocked = "wait_next_day";
           else if (!activeClaim && avail < BigInt(step.payoutShannons)) blocked = "budget";
-          const nextOccurrenceKey = remaining === 0 ? null : step.kind === "daily_open" ? `d${completed + 1}` : step.maxPerTester > 1 ? `n${completed + 1}` : "once";
+          const nextOccurrenceKey = remaining === 0 ? null : daily ? `d${completed + 1}` : step.maxPerTester > 1 ? `n${completed + 1}` : "once";
           const { campaignId: _c, testerId: _t, ...claim } = activeClaim ?? ({} as never);
           return { step, completed, remaining, activeClaim: activeClaim ? claim : null, blocked, nextOccurrenceKey, targets: step.kind === "reproduction" ? [] : null };
         }),
@@ -425,7 +447,45 @@ route("GET", "/api/me/tasks", (): TaskFeedDto => {
   return { campaigns };
 });
 
+const outOfTries = (stepId: string, testerId: string) => db().claims.some((cl) => cl.stepId === stepId && cl.testerId === testerId && (cl.wrongAnswers ?? 0) >= MAX_WRONG_ANSWERS);
+
 // ---------- Routes: builder ----------
+/** The server's own checks on what a builder writes: policy first, then the custom steps. */
+function assertSteps(steps: StepInput[], ctx: { testers: number; node: string | null }) {
+  const violations = steps.flatMap((s, i) =>
+    checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions, ...(s.custom ? { [`steps.${i}.doneRule`]: s.custom.doneRule, ...Object.fromEntries(s.custom.proofs.map((p) => [`steps.${i}.${p.id}`, p.label])) } : {}) }),
+  );
+  if (violations.length) throw bad("policy_breach", violations[0]!.message, { violations });
+  if (!steps.length) throw bad("no_steps", "Add at least one step.");
+  const problems = steps.flatMap((s, i) =>
+    s.custom ? customProblems(s.custom, { testers: ctx.testers, times: s.maxPerTester, hasAppNode: Boolean(ctx.node), sampleShop: ctx.node === SAMPLE_MERCHANT_PUBKEY }).map((p) => ({ field: `steps.${i}.custom.${p.field}`, message: `Step ${i + 1}: ${p.message}` })) : [],
+  );
+  if (problems.length) throw bad("invalid_step", problems[0]!.message, { problems });
+}
+/** A stored step back in the editor's terms. */
+function stepInputOf(s: StepDto): StepInput {
+  return {
+    kind: s.kind,
+    title: s.title,
+    instructions: s.instructions,
+    priceUsd: Number(s.priceUsd),
+    maxPerTester: s.maxPerTester,
+    ...(s.kind === "custom"
+      ? {
+          custom: {
+            doneRule: s.doneRule ?? "",
+            proofs: s.proofs ?? [],
+            review: s.reviewer === "automatic" ? "automatic" : s.reviewer === "builder" ? "builder" : "both",
+            claimWindowS: s.claimWindowS ?? 7200,
+            reviewWindowS: s.timeoutS ?? 43_200,
+            device: s.device ?? "any",
+            daily: s.daily ?? false,
+          },
+        }
+      : {}),
+  };
+}
+
 route("GET", "/api/campaigns", () => {
   const a = account();
   return {
@@ -443,8 +503,8 @@ route("POST", "/api/campaigns", (req) => {
   const body = parsed.data;
   const t = TEMPLATES[body.template];
   const steps = body.steps ?? t.steps;
-  const violations = steps.flatMap((s, i) => checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions }));
-  if (violations.length) throw bad("policy_breach", "This step is not allowed on Proba.", violations);
+  const appNodePubkey = body.appNodePubkey?.replace(/^0x/, "") ?? null;
+  assertSteps(steps, { testers: body.testers, node: appNodePubkey });
   const rate = 0.00122651;
   const c: MCampaign = {
     id: liveUuid(),
@@ -452,13 +512,14 @@ route("POST", "/api/campaigns", (req) => {
     template: body.template,
     title: body.title,
     appUrl: body.appUrl,
-    appNodePubkey: body.appNodePubkey?.replace(/^0x/, "") ?? null,
+    appNodePubkey,
+    ...(body.durationDays ? { durationDays: body.durationDays } : {}),
     status: "draft",
     ckbUsdRate: rate,
     testerCap: body.testers,
     clockSpeed: body.demoClock ? 3600 : 1,
     demo: body.demoClock,
-    steps: steps.map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, rate)),
+    steps: steps.map((s, i) => makeStepFrom(s, i, rate, appNodePubkey === SAMPLE_MERCHANT_PUBKEY)),
     createdAt: new Date().toISOString(),
     publishedAt: null,
     closedAt: null,
@@ -475,27 +536,32 @@ route("PATCH", "/api/campaigns/:id", (req, p) => {
   const c = ownCampaign(p.id!);
   if (c.status === "funding") throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
   if (c.status !== "draft" && c.status !== "live") throw new MockHttpError(409, "not_draft", "This campaign can no longer be edited.");
-  const b = req.body as Partial<{ title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; steps: Array<{ kind: StepDto["kind"]; title: string; instructions: string; priceUsd: number; maxPerTester: number }> }>;
+  const b = req.body as Partial<{ title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; durationDays: number; steps: StepInput[] }>;
   if (c.status === "live") {
     // Same rule as the server: only the wording of a live campaign changes.
     const locked = () => new MockHttpError(409, "live_locked", "Only the wording of a live campaign can change. To change prices, steps or places, close it and start a new one.");
     if ((b.testers !== undefined && b.testers !== c.testerCap) || (b.appUrl !== undefined && b.appUrl !== c.appUrl)) throw locked();
-    const steps = b.steps ?? c.steps.map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: Number(s.priceUsd), maxPerTester: s.maxPerTester }));
+    const steps = b.steps ?? c.steps.map(stepInputOf);
     if (steps.length !== c.steps.length || steps.some((s, i) => s.kind !== c.steps[i]!.kind || s.maxPerTester !== c.steps[i]!.maxPerTester || s.priceUsd.toFixed(2) !== Number(c.steps[i]!.priceUsd).toFixed(2))) throw locked();
-    const violations = [{ title: b.title ?? c.title, instructions: "" }, ...steps].flatMap((s, i) => checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions }));
-    if (violations.length) throw bad("policy_breach", "This step is not allowed on Proba.", violations);
-    steps.forEach((s, i) => Object.assign(c.steps[i]!, { title: s.title, instructions: s.instructions }));
+    if (checkStepPolicy({ title: b.title ?? c.title }).length) throw bad("policy_breach", "This title is not allowed on Proba.");
+    assertSteps(steps, { testers: c.testerCap, node: c.appNodePubkey });
+    steps.forEach((s, i) => {
+      const step = c.steps[i]!;
+      Object.assign(step, { title: s.title, instructions: s.instructions });
+      if (s.custom) Object.assign(step, { doneRule: s.custom.doneRule, proofs: step.proofs!.map((p, j) => ({ ...p, label: s.custom!.proofs[j]!.label })) });
+    });
     if (b.title !== undefined) c.title = b.title;
     return builderDto(c);
   }
+  const node = b.appNodePubkey === undefined ? c.appNodePubkey : b.appNodePubkey ? b.appNodePubkey.replace(/^0x/, "") : null;
   if (b.steps) {
-    const violations = b.steps.flatMap((s, i) => checkStepPolicy({ [`steps.${i}.title`]: s.title, [`steps.${i}.instructions`]: s.instructions }));
-    if (violations.length) throw bad("policy_breach", "This step is not allowed on Proba.", violations);
-    c.steps = b.steps.map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, c.ckbUsdRate));
+    assertSteps(b.steps, { testers: b.testers ?? c.testerCap, node });
+    c.steps = b.steps.map((s, i) => makeStepFrom(s, i, c.ckbUsdRate, node === SAMPLE_MERCHANT_PUBKEY));
   }
+  if (b.durationDays !== undefined) c.durationDays = b.durationDays;
   if (b.title !== undefined) c.title = b.title;
   if (b.appUrl !== undefined) c.appUrl = b.appUrl;
-  if (b.appNodePubkey !== undefined) c.appNodePubkey = b.appNodePubkey ? b.appNodePubkey.replace(/^0x/, "") : null;
+  c.appNodePubkey = node;
   if (b.testers !== undefined) c.testerCap = b.testers;
   if (b.demoClock !== undefined) {
     c.demo = b.demoClock;
@@ -720,7 +786,7 @@ route("POST", "/api/campaigns/:id/enroll", (_r, p) => {
 });
 route("POST", "/api/claims", (req) => {
   const a = account();
-  const { stepId, occurrenceKey } = req.body as { stepId: string; occurrenceKey?: string };
+  const { stepId, occurrenceKey, device } = req.body as { stepId: string; occurrenceKey?: string; device?: string };
   const { c, step } = stepOf(stepId);
   if (!c.enrolled.includes(a.id)) throw new MockHttpError(403, "not_enrolled", "Join this campaign first.");
   if (c.status !== "live") throw bad("not_live", "This campaign is not live.");
@@ -729,15 +795,17 @@ route("POST", "/api/claims", (req) => {
     const { campaignId: _c, testerId: _t, ...dto } = existing;
     return dto;
   }
+  if (outOfTries(stepId, a.id)) throw conflict("no_tries", "You have used every try for this answer, so this step is closed for you.");
+  if (step.device && step.device !== "any" && device !== step.device) throw conflict("wrong_device", `This step is for ${step.device === "phone" ? "phones" : "computers"} only.`);
   if (BigInt(budgetOf(c).availableShannons) < BigInt(step.payoutShannons)) throw new MockHttpError(409, "budget", "No unreserved budget left.");
-  const claim = { id: liveUuid(), stepId, occurrenceKey: occurrenceKey ?? "once", sessionCode: sessionCode(), status: "active" as const, reservedShannons: step.payoutShannons, expiresAt: isoIn(7200), campaignId: c.id, testerId: a.id };
+  const claim = { id: liveUuid(), stepId, occurrenceKey: occurrenceKey ?? "once", sessionCode: sessionCode(), status: "active" as const, reservedShannons: step.payoutShannons, expiresAt: isoIn(step.claimWindowS ?? 7200), wrongAnswers: 0, campaignId: c.id, testerId: a.id };
   db().claims.push(claim);
   const { campaignId: _c, testerId: _t, ...dto } = claim;
   return dto;
 });
 
-const uploads = new Map<string, { sha256: string; bytes: number; durationS: number | null; url: string; claimId: string }>();
-export async function handleEvidence(claimId: string, blob: Blob, durationHeader: string | null): Promise<MockResponse> {
+const uploads = new Map<string, { sha256: string; bytes: number; durationS: number | null; url: string; claimId: string; mime: string }>();
+export async function handleEvidence(claimId: string, blob: Blob, durationHeader: string | null, proofId: string | null): Promise<MockResponse> {
   try {
     account();
   } catch {
@@ -747,7 +815,9 @@ export async function handleEvidence(claimId: string, blob: Blob, durationHeader
   if (!claim) return { status: 404, json: { error: { code: "not_found", message: "Claim not found" } } };
   const { step } = stepOf(claim.stepId);
   const durationS = durationHeader ? Number(durationHeader) : null;
-  const rule = STEP_RULES[step.kind].recording;
+  const proof = step.proofs?.find((p) => p.id === proofId);
+  if (step.kind === "custom" && proof?.type !== "recording") return { status: 400, json: { error: { code: "no_recording", message: "This step takes no recording here." } } };
+  const rule = proof?.type === "recording" ? proof : STEP_RULES[step.kind].recording;
   if (rule && durationS !== null && (durationS + 0.5 < rule.minS || durationS - 0.5 > rule.maxS)) {
     return { status: 422, json: { error: { code: "duration_out_of_range", message: `Recordings for this step must be ${rule.minS} to ${rule.maxS} seconds.` } } };
   }
@@ -755,19 +825,68 @@ export async function handleEvidence(claimId: string, blob: Blob, durationHeader
   const uploadId = liveUuid();
   const url = URL.createObjectURL(blob);
   liveBlobs.add(url);
-  uploads.set(uploadId, { sha256, bytes: blob.size, durationS, url, claimId });
+  uploads.set(uploadId, { sha256, bytes: blob.size, durationS, url, claimId, mime: blob.type });
   return { status: 200, json: { uploadId, sha256, bytes: blob.size, durationS } };
 }
 
-route("POST", "/api/claims/:id/submit", (req, p) => {
+type MClaimRow = ReturnType<typeof db>["claims"][number];
+/** A wrong answer uses a try; the last one closes the step for this tester, as on the server. */
+function refuseAnswer(claim: MClaimRow, p: ProofConfig, why: string): never {
+  claim.wrongAnswers = (claim.wrongAnswers ?? 0) + 1;
+  const left = MAX_WRONG_ANSWERS - claim.wrongAnswers;
+  if (left <= 0) claim.status = "released";
+  save();
+  if (left <= 0) throw conflict("no_tries", "You have used every try for this answer, so this step is closed for you.");
+  throw bad("wrong_answer", `${p.label}: ${why} You have ${left} ${left === 1 ? "try" : "tries"} left.`, { proof: p.id, triesLeft: left });
+}
+async function readProofs(claim: MClaimRow, step: StepDto, handed: SubmittedProof[]) {
+  const parts: EvidencePart[] = [];
+  const stored: SubmittedProofDto[] = [];
+  let durationS: number | null = null;
+  let url: string | null = null;
+  for (const p of step.proofs ?? []) {
+    const h = handed.find((x) => x.id === p.id);
+    const missing = () => bad("proof_missing", `${p.label}: this proof is still missing (${proofSummary(p).toLowerCase()}).`, { proof: p.id });
+    const base = { id: p.id, type: p.type, label: p.label };
+    if (p.type === "recording") {
+      const up = uploads.get(h?.uploadIds?.[0] ?? "");
+      if (!up) throw missing();
+      durationS = (durationS ?? 0) + (up.durationS ?? 0);
+      url ??= up.url;
+      parts.push({ id: p.id, type: p.type, sha256: [up.sha256] });
+      stored.push({ ...base, files: [{ uploadId: h!.uploadIds![0]!, url: up.url, mime: up.mime, sha256: up.sha256, durationS: up.durationS, deleted: null }], checks: [{ ok: true, note: `${Math.round(up.durationS ?? 0)} seconds long` }] });
+    } else if (p.type === "payment") {
+      const known = h?.payment ? db().appInvoices[h.payment.invoice] : undefined;
+      if (!h?.payment || !known) throw missing();
+      const paid = normalisePaymentProof(h.payment);
+      if (known.preimage !== paid.preimage) throw bad("payment_not_verified", "The payment proof does not match the app's invoice.", { proof: p.id });
+      parts.push({ id: p.id, type: p.type, ...paid });
+      stored.push({ ...base, payment: { ...paid, paymentHash: known.paymentHash, amountShannons: known.amountShannons, description: `Order 12 ${claim.sessionCode}` }, checks: [{ ok: true, note: "Paid to the app's node" }, { ok: true, note: "Made for this tester's claim" }] });
+    } else {
+      const value = h?.text?.trim() ?? "";
+      if (!value) throw missing();
+      const why = p.type === "link" ? linkProblem(p, value) : answerProblem(p, value);
+      const used = p.type === "text" && p.format === "codes" && db().submissions.some((s) => s.stepId === step.id && s.proofs?.some((x) => x.id === p.id && normaliseAnswer(x.text ?? "") === normaliseAnswer(value)));
+      if ((why || used) && p.type === "text" && (p.format === "list" || p.format === "codes")) refuseAnswer(claim, p, used ? "That code was already used." : why!);
+      if (why) throw bad("wrong_format", `${p.label}: ${why}`, { proof: p.id });
+      parts.push({ id: p.id, type: p.type, value });
+      stored.push({ ...base, text: value, checks: p.type === "text" && p.format === "free" ? [] : [{ ok: true, note: p.type === "link" ? "A full web address; Proba did not open it" : p.format === "codes" ? "One of your codes, used once" : "Has the right form" }] });
+    }
+  }
+  return { stored, durationS, url, sha256: await customEvidenceSha256(claim.id, parts) };
+}
+
+route("POST", "/api/claims/:id/submit", async (req, p) => {
   const a = account();
   const claim = db().claims.find((c) => c.id === p.id && c.testerId === a.id);
   if (!claim) throw notFound("Claim not found");
   if (claim.status !== "active") throw bad("claim_expired", "This step's reservation is no longer active.");
-  const body = req.body as { uploadId?: string; evidenceSha256: string; durationS?: number; form?: Record<string, unknown>; payoutInvoice: string; paymentProof?: { invoice: string; preimage: string }; attestation?: string };
+  const body = req.body as { uploadId?: string; evidenceSha256: string; durationS?: number; form?: Record<string, unknown>; payoutInvoice: string; paymentProof?: { invoice: string; preimage: string }; attestation?: string; proofs?: SubmittedProof[] };
   if (!body.payoutInvoice?.startsWith("fibt")) throw bad("wrong_network", "This invoice is for another network.");
   const { c, step } = stepOf(claim.stepId);
-  let url: string | null = null;
+  const handed = step.kind === "custom" ? await readProofs(claim, step, body.proofs ?? []) : null;
+  if (handed && handed.sha256 !== body.evidenceSha256) throw bad("hash_mismatch", "The evidence hash does not match the proofs.");
+  let url: string | null = handed?.url ?? null;
   if (body.uploadId) {
     const up = uploads.get(body.uploadId);
     if (!up || up.sha256 !== body.evidenceSha256) throw bad("hash_mismatch", "The upload does not match its hash.");
@@ -779,8 +898,8 @@ route("POST", "/api/claims/:id/submit", (req, p) => {
     if (!proof || !inv || inv.preimage !== proof.preimage) throw bad("invalid_proof", "The payment proof does not match the app's invoice.");
   }
   const duplicate = db().submissions.some((s) => s.evidenceSha256 === body.evidenceSha256);
-  const automatic = STEP_RULES[step.kind].reviewer === "automatic";
-  const timeout = STEP_RULES[step.kind].autoApproveAfterS;
+  const automatic = step.reviewer === "automatic";
+  const timeout = step.timeoutS;
   const s: MSubmission = {
     id: liveUuid(),
     claimId: claim.id,
@@ -797,7 +916,7 @@ route("POST", "/api/claims/:id/submit", (req, p) => {
     evidenceSha256: body.evidenceSha256,
     evidenceUrl: url,
     evidenceDeleted: null,
-    durationS: body.durationS ?? null,
+    durationS: handed?.durationS ?? body.durationS ?? null,
     form: body.form ?? {},
     sessionCode: claim.sessionCode,
     reviewDueAt: timeout ? new Date(Date.now() + (timeout * 1000) / Math.max(1, c.clockSpeed)).toISOString() : null,
@@ -805,6 +924,9 @@ route("POST", "/api/claims/:id/submit", (req, p) => {
     decidedAt: null,
     payout: null,
     appeal: null,
+    proofs: handed?.stored ?? null,
+    doneRule: step.doneRule ?? null,
+    rules: rulesOfStep(step),
     countryDeclared: a.country,
     countryByIp: a.country,
   };
@@ -867,10 +989,10 @@ route("POST", "/api/submissions/:id/appeal", (req, p) => {
   if (!s) throw notFound("Submission not found");
   if (s.status !== "rejected") throw bad("not_rejected", "Only rejected steps can be appealed.");
   if (s.appeal) throw bad("already_appealed", "This step was already appealed once.");
-  const rule = STEP_RULES[s.stepKind];
-  if (s.evidenceDeleted && rule.dispute === "one_appeal_operator") throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
-  if (rule.dispute === "none") throw bad("no_appeal", "This step has no appeal.");
-  const route = rule.dispute === "one_appeal_reproduction" ? "reproduction" : "operator";
+  const { disputeRule } = s.rules;
+  if (s.evidenceDeleted && disputeRule === "one_appeal_operator") throw conflict("evidence_deleted", "The recording for this step was deleted, so the decision can no longer be appealed.");
+  if (disputeRule === "none") throw bad("no_appeal", "This step has no appeal.");
+  const route = disputeRule === "one_appeal_reproduction" ? "reproduction" : "operator";
   s.status = "appealed";
   s.appeal = { status: "open", dueAt: isoIn(48 * 3600), route, note: (req.body as { note: string }).note };
   publish({ type: "submission.decided", campaignId: s.campaignId, submissionId: s.id, testerId: a.id, status: s.status });
@@ -925,6 +1047,7 @@ function deleteRecording(s: MSubmission): boolean {
   if (s.evidenceDeleted) return false;
   s.evidenceUrl = null;
   s.evidenceDeleted = { at: new Date().toISOString(), reason: "request" };
+  for (const f of s.proofs?.flatMap((x) => x.files ?? []) ?? []) Object.assign(f, { url: null, deleted: s.evidenceDeleted });
   save();
   return true;
 }
@@ -996,7 +1119,9 @@ async function resolveAll(list: SubmissionDto[]): Promise<SubmissionDto[]> {
   for (const s of list) {
     let url = s.evidenceUrl;
     if (url === "mock:clip" || (url?.startsWith("blob:") && !liveBlobs.has(url))) url = await sampleClipUrl();
-    out.push({ ...s, evidenceUrl: url });
+    const clip = url ?? null;
+    const proofs = s.proofs?.map((p) => (p.files ? { ...p, files: p.files.map((f) => ({ ...f, url: f.url && (f.url === "mock:clip" || !liveBlobs.has(f.url)) ? clip : f.url })) } : p));
+    out.push({ ...s, evidenceUrl: url, ...(proofs ? { proofs } : {}) });
   }
   return out;
 }
