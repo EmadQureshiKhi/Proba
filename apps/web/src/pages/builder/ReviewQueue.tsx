@@ -17,7 +17,7 @@ import { PageHead } from "../../ui/PageHead";
 import { MockTag, PayoutStatus, SubmissionStatus, payoutWaitText } from "../../ui/Status";
 import { EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { useToast } from "../../ui/Toast";
-import { EvidenceView } from "../../ui/EvidenceView";
+import { EvidenceView, useReloadWhilePreparing } from "../../ui/EvidenceView";
 import { CampaignMeta } from "./parts";
 
 const OPEN = (s: SubmissionDto) => s.status === "pending_review" || s.status === "appealed";
@@ -33,6 +33,7 @@ export function ReviewQueue() {
     void queue.reload();
     void camp.reload();
   });
+  useReloadWhilePreparing(queue.state.data, queue.reload);
   useTitle(camp.state.data ? `Review: ${camp.state.data.title}` : "Review queue");
   if (camp.state.status === "loading" || queue.state.status === "loading") {
     return (

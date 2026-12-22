@@ -122,6 +122,10 @@ export const tester = {
   claim: (stepId: string, occurrenceKey: string | undefined, device: "phone" | "desktop") => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey, device } }),
   /** Upload path; use uploadEvidence() for progress. */
   evidencePath: (claimId: string) => `/api/claims/${enc(claimId)}/evidence`,
+  /** The same for large files, sent in parts. */
+  partsPath: (claimId: string) => `/api/claims/${enc(claimId)}/uploads`,
+  /** Take back a file that was not submitted yet: it is deleted. */
+  withdrawFile: (uploadId: string) => api<void>(`/api/evidence/${enc(uploadId)}`, { method: "DELETE" }),
   submit: (claimId: string, body: SubmitClaimBody) => api<SubmissionDto>(`/api/claims/${enc(claimId)}/submit`, { body }),
   paymentInvoice: (claimId: string) => api<PaymentInvoiceDto>(`/api/claims/${enc(claimId)}/payment-invoice`, { method: "POST", body: {} }),
   /** Is this pasted invoice (and preimage) proof for this step? Refusals say what is wrong. */

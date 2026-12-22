@@ -1,4 +1,4 @@
-import { CLAIM_WINDOWS_S, DEVICES, DEVICE_LABELS, MAX_PROOFS, PROOF_LABELS, PROOF_TYPES, REVIEW_WINDOWS_S, TEXT_FORMATS, TEXT_FORMAT_LABELS, maskExample, type ProofType, type ReviewMode, type StepDevice, type TextFormat } from "@proba/shared";
+import { CLAIM_WINDOWS_S, DEVICES, DEVICE_LABELS, MAX_PROOFS, MAX_SCREENSHOTS, PROOF_LABELS, PROOF_TYPES, REVIEW_WINDOWS_S, TEXT_FORMATS, TEXT_FORMAT_LABELS, maskExample, type ProofType, type ReviewMode, type StepDevice, type TextFormat } from "@proba/shared";
 import { useId, useState, type ReactNode } from "react";
 import { DEFAULT_LABEL, addProof, canBeAutomatic, type DraftCustom, type DraftProof } from "../../lib/customDraft";
 import { hoursLabel } from "../../lib/format";
@@ -186,6 +186,7 @@ function ProofEditor({
 
 const ASK_HINT: Record<ProofType, string> = {
   recording: "The tester's one-time code has to be visible in the recording.",
+  screenshot: "What has to be in the picture. You look at each one.",
   text: "A question, or what to copy from your app.",
   link: "For example the tester's public result page. You open it; Proba never does.",
   payment: "A Fiber invoice from your app's node, paid by the tester.",
@@ -205,6 +206,26 @@ function ProofSettings({ p, wordingOnly, codesNeeded, sampleShop, error, onTouch
             </Field>
           </div>
           <Switch checked={p.voice} disabled={wordingOnly} onChange={(voice) => onChange({ voice })} title="Testers talk while recording" hint="Proba asks for the microphone too." />
+        </>
+      );
+    case "screenshot":
+      return (
+        <>
+          <div className="step-price-row">
+            <Field label="At least" error={error("min")}>
+              <input className="input" type="number" inputMode="numeric" min={1} max={MAX_SCREENSHOTS} disabled={wordingOnly} value={p.min} onChange={(e) => onChange({ min: e.target.value })} onBlur={() => onTouch("min")} />
+            </Field>
+            <Field label="At most" error={error("max")}>
+              <input className="input" type="number" inputMode="numeric" min={1} max={MAX_SCREENSHOTS} disabled={wordingOnly} value={p.max} onChange={(e) => onChange({ max: e.target.value })} onBlur={() => onTouch("max")} />
+            </Field>
+          </div>
+          <Switch
+            checked={p.showCode}
+            disabled={wordingOnly}
+            onChange={(showCode) => onChange({ showCode })}
+            title="The tester's code has to be visible"
+            hint={p.showCode ? "It shows the picture is theirs and new. Testers keep it beside the app on a computer, or write it on the picture on a phone." : "Turn this off only if the picture shows something personal, such as their account name in your app. Otherwise a picture could be anyone's."}
+          />
         </>
       );
     case "text":

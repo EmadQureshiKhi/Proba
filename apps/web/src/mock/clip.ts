@@ -118,3 +118,31 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.roundRect(x, y, w, h, r);
   ctx.fill();
 }
+
+/** Mock mode only: a sample phone screenshot for the review screens. */
+const pictures = new Map<number, string>();
+export function samplePicture(n: number): string {
+  const known = pictures.get(n);
+  if (known) return known;
+  const canvas = document.createElement("canvas");
+  canvas.width = 390;
+  canvas.height = 720;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#f6f3ec";
+  ctx.fillRect(0, 0, 390, 720);
+  ctx.fillStyle = "#18201d";
+  ctx.font = "700 26px system-ui, sans-serif";
+  ctx.fillText(n === 0 ? "Level one complete" : "Your result page", 28, 90);
+  ctx.font = "600 80px system-ui, sans-serif";
+  ctx.fillText(n === 0 ? "4,120" : "Rank 18", 28, 220);
+  ctx.fillStyle = "#47524e";
+  ctx.font = "18px system-ui, sans-serif";
+  ctx.fillText("Tester code SAMPLE", 28, 270);
+  ctx.fillStyle = n === 0 ? "#0d6b57" : "#b4552d";
+  roundRect(ctx, 28, 600, 334, 56, 14);
+  ctx.fillStyle = "#e4dfd3";
+  for (let i = 0; i < 4; i++) roundRect(ctx, 28, 320 + i * 62, 334 - i * 40, 40, 10);
+  const url = canvas.toDataURL("image/png");
+  pictures.set(n, url);
+  return url;
+}

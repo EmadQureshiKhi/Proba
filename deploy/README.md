@@ -10,13 +10,14 @@ Hub RPC stays on 127.0.0.1; only Caddy listens publicly (80 and 443).
 
 ## Steps
 1. `sudo deploy/provision.sh APP_HOST HUB_HOST` on the server, from a checkout at /opt/proba.
-   It installs Node 22, pnpm, PostgreSQL and Caddy, creates the `proba` user, builds the web app, writes `.env`, runs `pnpm proba bootstrap` (testnet faucet, node funding, sponsor pools, channels), and enables the services.
+   It installs Node 22, pnpm, PostgreSQL, ffmpeg and Caddy, creates the `proba` user, builds the web app, writes `.env`, runs `pnpm proba bootstrap` (testnet faucet, node funding, sponsor pools, channels), and enables the services.
 2. Open `https://APP_HOST` in desktop Chrome and run the judge path in the README.
 
 ## Operating rules
 - Restart `proba-node@hub` only when no campaign holds live tranches, so every hold settles or cancels on a running hub.
 - Back up `/opt/proba/.data/hub` and `/opt/proba/keys` before any upgrade.
 - `pnpm proba status` shows nodes, balances and sponsor pools.
+- `ffmpeg` (installed by `provision.sh`) measures recordings and makes the copies browsers play; new files are refused while less than `PROBA_DISK_RESERVE_GB` (3 by default) of disk is free, and the Ops screen warns at three times that.
 - Every new wallet's channel takes the hub's auto-accept amount (6,000 testnet CKB) from the hub's on-chain wallet.
   The Ops screen shows how many channels the hub can still fund; below that, new top-ups are refused with a pointer to the custodial wallet.
   Top up from the treasury with `cd apps/server && npx tsx src/cli/transfer.ts hub 6200 <cells>` (no hub restart needed).

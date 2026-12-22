@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 378 server, 88 web" src="https://img.shields.io/badge/tests-378%20server%20%C2%B7%2088%20web-b33a08">
+  <img alt="Tests: 424 server, 99 web" src="https://img.shields.io/badge/tests-424%20server%20%C2%B7%2099%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -238,6 +238,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
 - `npx tsx tests/e2e/journey-real.ts custom`: a campaign written from scratch: three steps of the builder's own with recordings, answers, single-use codes, links and payments that carry the tester's code, through review, an appeal and payouts.
+- `npx tsx tests/e2e/journey-real.ts media`: an iPhone recording whose upload breaks and goes on after a reload, pictures that lose their hidden location, the builder's review of both, and their deletion.
 - `npx tsx tests/e2e/journey-real.ts partner-pay`: an app with its own Fiber node, paid from the Proba wallet and from another wallet.
 - `npx tsx tests/e2e/passkeys.ts`: what each kind of browser and passkey is offered, in Chromium, Firefox and WebKit.
 - `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.

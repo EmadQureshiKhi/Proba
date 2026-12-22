@@ -11,6 +11,7 @@ import { demoHours, fmtDateTime, fmtRelative, hoursLabel, occurrenceLabel } from
 import { Hash } from "../../ui/Copy";
 import { Dialog } from "../../ui/Dialog";
 import { RecordingDeleted } from "../../ui/EvidenceView";
+import { handedInFiles } from "../../lib/step-facts";
 import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
@@ -105,7 +106,9 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  // A reviewer still needs the recording while the step is in review or under an open appeal.
+  const files = handedInFiles(s);
+  const video = files?.icon === "video";
+  // A reviewer still needs the files while the step is in review or under an open appeal.
   const reviewerNeedsIt = s.status === "pending_review" || s.status === "appealed" || s.appeal?.status === "open";
 
   async function deleteRecording() {
@@ -115,7 +118,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
       const res = await meApi.deleteRecording(s.id);
       onChange(res.submission);
       setConfirmDelete(false);
-      toast("Recording deleted. Its evidence hash stays on the report.", "checkCircle");
+      toast("Deleted. The evidence hash stays on the report.", "checkCircle");
     } catch (err) {
       setDeleteError(errorMessage(err));
     } finally {
@@ -242,7 +245,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
         ) : null}
         {appealing ? (
           <div className="stack stack-3 appeal-form">
-            <Field label="Why should this be approved?" error={noteError} hint={s.evidenceUrl ? "Point to the moment in your recording, or what the reviewer missed." : "Say what the reviewer missed."}>
+            <Field label="Why should this be approved?" error={noteError} hint={s.evidenceUrl && video ? "Point to the moment in your recording, or what the reviewer missed." : "Say what the reviewer missed."}>
               <textarea
                 className="textarea"
                 rows={3}
@@ -268,13 +271,13 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
         ) : null}
 
         {s.evidenceDeleted ? (
-          <RecordingDeleted deleted={s.evidenceDeleted} compact />
-        ) : s.evidenceUrl ? (
+          <RecordingDeleted deleted={s.evidenceDeleted} compact what={files ? `${files.many ? "These" : "This"} ${files.noun}` : undefined} />
+        ) : s.evidenceUrl && files ? (
           <div className="recording-line">
             <div className="recording-line-text">
               <span className="small strong row row-nowrap">
-                <Icon name="video" size={15} />
-                Your recording
+                <Icon name={files.icon} size={15} />
+                Your {files.noun}
               </span>
               <span className="xsmall muted row row-nowrap">
                 Evidence hash <Hash value={s.evidenceSha256} label="evidence hash" />
@@ -282,12 +285,12 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
             </div>
             {reviewerNeedsIt ? (
               <span className="xsmall muted recording-line-note">
-                {s.status === "pending_review" ? "You can delete it once the step is decided." : "You can delete it once your appeal is decided."}
+                {s.status === "pending_review" ? `You can delete ${files.many ? "them" : "it"} once the step is decided.` : `You can delete ${files.many ? "them" : "it"} once your appeal is decided.`}
               </span>
             ) : (
               <button type="button" className="btn btn-sm btn-danger" onClick={() => setConfirmDelete(true)}>
                 <Icon name="trash" size={15} />
-                Delete recording
+                Delete {files.noun}
               </button>
             )}
           </div>
@@ -297,23 +300,23 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
       <Dialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        title="Delete this recording?"
+        title={files ? `Delete ${files.many ? "these" : "this"} ${files.noun}?` : "Delete?"}
         actions={
           <>
             <button type="button" className="btn" onClick={() => setConfirmDelete(false)} disabled={deleting}>
-              Keep it
+              Keep {files?.many ? "them" : "it"}
             </button>
             <button type="button" className="btn btn-danger-solid" onClick={() => void deleteRecording()} disabled={deleting}>
               {deleting ? <span className="spinner" aria-hidden="true" /> : null}
-              Delete recording
+              Delete {files?.noun}
             </button>
           </>
         }
       >
         <ul className="explain-list ink-2">
-          <li>The video file is removed from Proba for good. Nobody, including you, can watch it again.</li>
+          <li>{files?.many ? "The files are" : "The file is"} removed from Proba for good. Nobody, including you, can open {files?.many ? "them" : "it"} again.</li>
           <li>Its evidence hash stays on the campaign's public report and ledger{s.payout ? ", and your payout is not affected" : ""}.</li>
-          {canAppeal && operatorAppeal ? <li>You can no longer appeal this rejection: the operator would have nothing to watch.</li> : null}
+          {canAppeal && operatorAppeal ? <li>You can no longer appeal this rejection: the operator would have nothing to look at.</li> : null}
         </ul>
         {deleteError ? <div className="form-error">{deleteError}</div> : null}
       </Dialog>

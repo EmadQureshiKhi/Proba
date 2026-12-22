@@ -12,6 +12,10 @@ import {
   checkStepPolicy,
   customEvidenceSha256,
   customProblems,
+  UPLOAD_PART_BYTES,
+  IMAGE_MIME,
+  cleanImage,
+  lengthProblem,
   linkProblem,
   normaliseAnswer,
   normalisePaymentProof,
@@ -39,7 +43,7 @@ import {
   type TaskFeedDto,
 } from "@proba/shared";
 import { publish } from "./bus";
-import { sampleClipUrl } from "./clip";
+import { sampleClipUrl, samplePicture } from "./clip";
 import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MPayout, type MSubmission } from "./db";
 import { fakeInvoice, isoIn, liveRandomHex, liveUuid, sessionCode, sha256HexOf, sleep, slugify } from "./util";
 
@@ -804,7 +808,28 @@ route("POST", "/api/claims", (req) => {
   return dto;
 });
 
-const uploads = new Map<string, { sha256: string; bytes: number; durationS: number | null; url: string; claimId: string; mime: string }>();
+const uploads = new Map<string, { sha256: string; bytes: number; durationS: number | null; url: string; claimId: string; mime: string; width?: number; height?: number }>();
+/** Large files arrive in parts, as on the server; what has arrived stays when an upload stops. */
+const arriving = new Map<string, { claimId: string; bytes: number; sha256: string; proof?: string; durationS?: number; parts: Blob[]; received: number }>();
+export async function handleParts(method: string, claimId: string, id: string | null, action: string | null, query: URLSearchParams, blob: Blob): Promise<MockResponse> {
+  if (!id) {
+    const b = JSON.parse(await blob.text()) as { bytes: number; sha256: string; proof?: string; durationS?: number };
+    let found = [...arriving].find(([, a]) => a.claimId === claimId && a.sha256 === b.sha256 && a.proof === b.proof);
+    if (!found) arriving.set((found = [liveUuid(), { ...b, claimId, parts: [], received: 0 }])[0], found[1]);
+    return { status: 200, json: { uploadId: found[0], received: found[1].received, partBytes: UPLOAD_PART_BYTES } };
+  }
+  const a = arriving.get(id);
+  if (!a) return { status: 404, json: { error: { code: "upload_gone", message: "This upload is no longer open. Start it again." } } };
+  if (method === "PUT") {
+    if (Number(query.get("offset")) !== a.received) return { status: 409, json: { error: { code: "wrong_offset", message: "Another part is expected.", details: { received: a.received } } } };
+    a.parts.push(blob);
+    a.received += blob.size;
+    return { status: 200, json: { uploadId: id, received: a.received, partBytes: UPLOAD_PART_BYTES } };
+  }
+  if (action !== "finish") return { status: 404, json: { error: { code: "not_found", message: "Not found" } } };
+  arriving.delete(id);
+  return handleEvidence(claimId, new Blob(a.parts, { type: "video/webm" }), a.durationS === undefined ? null : String(a.durationS), a.proof ?? null);
+}
 export async function handleEvidence(claimId: string, blob: Blob, durationHeader: string | null, proofId: string | null): Promise<MockResponse> {
   try {
     account();
@@ -816,11 +841,20 @@ export async function handleEvidence(claimId: string, blob: Blob, durationHeader
   const { step } = stepOf(claim.stepId);
   const durationS = durationHeader ? Number(durationHeader) : null;
   const proof = step.proofs?.find((p) => p.id === proofId);
-  if (step.kind === "custom" && proof?.type !== "recording") return { status: 400, json: { error: { code: "no_recording", message: "This step takes no recording here." } } };
-  const rule = proof?.type === "recording" ? proof : STEP_RULES[step.kind].recording;
-  if (rule && durationS !== null && (durationS + 0.5 < rule.minS || durationS - 0.5 > rule.maxS)) {
-    return { status: 422, json: { error: { code: "duration_out_of_range", message: `Recordings for this step must be ${rule.minS} to ${rule.maxS} seconds.` } } };
+  if (step.kind === "custom" && proof?.type !== "recording" && proof?.type !== "screenshot") return { status: 400, json: { error: { code: "no_file", message: "This step takes no file here." } } };
+  if (proof?.type === "screenshot") {
+    const img = cleanImage(new Uint8Array(await blob.arrayBuffer()));
+    if (!img) return { status: 400, json: { error: { code: "not_an_image", message: "This file is not a picture Proba can read. Use a PNG, JPEG or WebP." } } };
+    const uploadId = liveUuid();
+    const url = URL.createObjectURL(blob);
+    liveBlobs.add(url);
+    const up = { sha256: await sha256HexOf(img.bytes), bytes: img.bytes.length, durationS: null, url, claimId, mime: IMAGE_MIME[img.format], width: img.width, height: img.height };
+    uploads.set(uploadId, up);
+    return { status: 200, json: { uploadId, sha256: up.sha256, bytes: up.bytes, durationS: null } };
   }
+  const rule = proof?.type === "recording" ? proof : STEP_RULES[step.kind].recording;
+  const wrongLength = rule && durationS !== null ? lengthProblem(durationS, rule) : null;
+  if (wrongLength) return { status: 400, json: { error: { code: "duration_out_of_range", message: wrongLength } } };
   const sha256 = await sha256HexOf(new Uint8Array(await blob.arrayBuffer()));
   const uploadId = liveUuid();
   const url = URL.createObjectURL(blob);
@@ -855,6 +889,16 @@ async function readProofs(claim: MClaimRow, step: StepDto, handed: SubmittedProo
       url ??= up.url;
       parts.push({ id: p.id, type: p.type, sha256: [up.sha256] });
       stored.push({ ...base, files: [{ uploadId: h!.uploadIds![0]!, url: up.url, mime: up.mime, sha256: up.sha256, durationS: up.durationS, deleted: null }], checks: [{ ok: true, note: `${Math.round(up.durationS ?? 0)} seconds long` }] });
+    } else if (p.type === "screenshot") {
+      const ids = h?.uploadIds ?? [];
+      const ups = ids.flatMap((id) => uploads.get(id) ?? []);
+      if (ups.length < p.min || ups.length > p.max) throw missing();
+      parts.push({ id: p.id, type: p.type, sha256: ups.map((u) => u.sha256) });
+      stored.push({
+        ...base,
+        files: ups.map((u, i) => ({ uploadId: ids[i]!, url: u.url, mime: u.mime, sha256: u.sha256, durationS: null, width: u.width, height: u.height, deleted: null })),
+        checks: [{ ok: true, note: `${ups.length} ${ups.length === 1 ? "picture" : "pictures"}, saved without location or camera details` }],
+      });
     } else if (p.type === "payment") {
       const known = h?.payment ? db().appInvoices[h.payment.invoice] : undefined;
       if (!h?.payment || !known) throw missing();
@@ -1055,6 +1099,7 @@ function opsEvidence(s: MSubmission): OpsEvidenceDto {
   return {
     uploadId: s.id,
     sha256: s.evidenceSha256,
+    picture: s.proofs?.some((p) => p.type === "screenshot") ?? false,
     campaignId: s.campaignId,
     campaignTitle: campaignById(s.campaignId).title,
     stepTitle: s.stepTitle,
@@ -1084,6 +1129,10 @@ route("DELETE", "/api/ops/evidence/:id", (_r, p) => {
   if (!s) throw notFound("Recording not found");
   return { deleted: deleteRecording(s), recording: opsEvidence(s) };
 });
+route("DELETE", "/api/evidence/:id", (_r, p) => {
+  uploads.delete(p.id!);
+  return {};
+});
 route("DELETE", "/api/me/submissions/:id/recording", (_r, p) => {
   const s = db().submissions.find((x) => x.id === p.id && x.testerId === account().id);
   if (!s) throw notFound("Submission not found");
@@ -1107,6 +1156,7 @@ route("GET", "/api/ops/overview", (): OpsOverviewDto => {
     alerts: d.alerts,
     tranches,
     sponsorPool: { available: 38 },
+    storage: { freeBytes: 23.1e9, totalBytes: 48.3e9, filesBytes: 6.4e9, files: 212, acceptsUploads: true },
     hubFunds: { shannons: (180_800n * 100_000_000n).toString(), channelsLeft: 29 },
     openAppeals: d.submissions.filter((x) => x.appeal?.status === "open" && x.appeal.route === "operator").length,
   };
@@ -1120,7 +1170,7 @@ async function resolveAll(list: SubmissionDto[]): Promise<SubmissionDto[]> {
     let url = s.evidenceUrl;
     if (url === "mock:clip" || (url?.startsWith("blob:") && !liveBlobs.has(url))) url = await sampleClipUrl();
     const clip = url ?? null;
-    const proofs = s.proofs?.map((p) => (p.files ? { ...p, files: p.files.map((f) => ({ ...f, url: f.url && (f.url === "mock:clip" || !liveBlobs.has(f.url)) ? clip : f.url })) } : p));
+    const proofs = s.proofs?.map((p) => (p.files ? { ...p, files: p.files.map((f, i) => ({ ...f, url: f.url && !liveBlobs.has(f.url) ? (p.type === "screenshot" ? samplePicture(i) : clip) : f.url })) } : p));
     out.push({ ...s, evidenceUrl: url, ...(proofs ? { proofs } : {}) });
   }
   return out;

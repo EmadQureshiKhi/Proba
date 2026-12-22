@@ -41,6 +41,8 @@ const schema = z.object({
   PROBA_WORKERS: z.enum(["0", "1"]).default("1"),
   PROBA_STATIC_DIR: z.string().optional(),
   PROBA_UPLOAD_DIR: z.string().optional(),
+  /** Testers' files are refused once the disk has less than this left. */
+  PROBA_DISK_RESERVE_GB: z.coerce.number().min(0).default(3),
   /** Seconds-per-second speed of the labelled demo clock for demo campaigns. */
   PROBA_DEMO_CLOCK_SPEED: z.coerce.number().int().min(1).default(3600),
   /** Testnet top-ups handed out per hour across all addresses (the per-address count trusts forwarded-for). */

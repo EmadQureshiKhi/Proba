@@ -30,6 +30,13 @@ const PATHS = {
       <path d="M8 12.3l2.8 2.8L16.2 9.6" />
     </>
   ),
+  image: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="9" cy="10" r="1.6" />
+      <path d="M4 17l4.8-4.3 3.4 3 3-2.7L20 17" />
+    </>
+  ),
   lock: (
     <>
       <rect x="4.5" y="10.5" width="15" height="10" rx="2" />

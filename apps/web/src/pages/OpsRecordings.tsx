@@ -25,7 +25,7 @@ type Search = { status: "idle" } | { status: "loading" } | { status: "none"; mes
 
 /** Operators delete a recording on a tester's request: find it by evidence hash, check it, confirm, delete. */
 export function OpsRecordings() {
-  useTitle("Recordings");
+  useTitle("Delete a file");
   const [input, setInput] = useState("");
   const [inputError, setInputError] = useState<string | undefined>();
   const [search, setSearch] = useState<Search>({ status: "idle" });
@@ -57,8 +57,8 @@ export function OpsRecordings() {
 
   return (
     <div className="page page-medium tp-page">
-      <PageHead title="Recordings">
-        When a tester asks Proba to delete their recording, paste the evidence hash they send you. Testers find it on their Submissions page and on their payment receipt. The video file is deleted; its hash stays on the public report and the ledger.
+      <PageHead title="Delete a file">
+        When a tester asks Proba to delete their recording or pictures, paste the evidence hash they send you. Testers find it on their Submissions page and on their payment receipt. The files are deleted; their hashes stay on the public report and the ledger.
       </PageHead>
 
       <div className="stack stack-5">
@@ -79,7 +79,7 @@ export function OpsRecordings() {
           <div>
             <button type="submit" className="btn btn-primary" disabled={search.status === "loading"}>
               {search.status === "loading" ? <span className="spinner" aria-hidden="true" /> : <Icon name="search" size={16} />}
-              Find recording
+              Find files
             </button>
           </div>
         </form>
@@ -94,7 +94,7 @@ export function OpsRecordings() {
             <div className="stack stack-4">
               {search.recordings.length > 1 ? (
                 <p className="small ink-2">
-                  {search.recordings.length} recordings belong to this hash: a step can ask for more than one, and a file submitted again is rejected as a duplicate. Check the tester and step before you delete.
+                  {search.recordings.length} files belong to this hash: a step can ask for more than one, and a file submitted again is rejected as a duplicate. Check the tester and step before you delete.
                 </p>
               ) : null}
               {search.recordings.map((r) => (
@@ -113,6 +113,7 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
+  const noun = r.picture ? "picture" : "recording";
   const reviewNote = r.submissionStatus === "appealed" ? "under appeal" : "in review";
 
   async function remove() {
@@ -122,7 +123,7 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
       const res = await ops.deleteEvidence(r.uploadId);
       onDeleted(res.recording);
       setConfirm(false);
-      toast(res.deleted ? "Recording deleted. Its hash stays on the report." : "This recording was already deleted.", "checkCircle");
+      toast(res.deleted ? "Deleted. The hash stays on the report." : `This ${noun} was already deleted.`, "checkCircle");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -131,7 +132,7 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
   }
 
   return (
-    <article className="card" aria-label={`Recording for ${r.stepTitle}`}>
+    <article className="card" aria-label={`${r.picture ? "Picture" : "Recording"} for ${r.stepTitle}`}>
       <div className="card-head">
         <div className="row row-nowrap" style={{ minWidth: 0 }}>
           <span className="task-icon sm" aria-hidden="true">
@@ -166,21 +167,21 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
           </div>
         </dl>
         {r.deletedAt ? (
-          <RecordingDeleted deleted={{ at: r.deletedAt, reason: r.deletedReason }} />
+          <RecordingDeleted deleted={{ at: r.deletedAt, reason: r.deletedReason }} what={`This ${noun}`} />
         ) : (
           <>
             {r.underReview ? (
               <div className="banner banner-warn">
                 <Icon name="alert" size={18} />
                 <div className="banner-body">
-                  This step is still {reviewNote}. Deleting the recording leaves its reviewer nothing to watch; the review deadline still applies.
+                  This step is still {reviewNote}. Deleting this {noun} leaves its reviewer without it; the review deadline still applies.
                 </div>
               </div>
             ) : null}
             <div>
               <button type="button" className="btn btn-danger" onClick={() => setConfirm(true)}>
                 <Icon name="trash" size={16} />
-                Delete recording
+                Delete {noun}
               </button>
             </div>
           </>
@@ -190,7 +191,7 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
       <Dialog
         open={confirm}
         onClose={() => setConfirm(false)}
-        title="Delete this recording?"
+        title={`Delete this ${noun}?`}
         actions={
           <>
             <button type="button" className="btn" onClick={() => setConfirm(false)} disabled={busy}>
@@ -198,7 +199,7 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
             </button>
             <button type="button" className="btn btn-danger-solid" onClick={() => void remove()} disabled={busy}>
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
-              Delete recording
+              Delete {noun}
             </button>
           </>
         }
@@ -208,9 +209,9 @@ function RecordingCard({ r, onDeleted }: { r: OpsEvidenceDto; onDeleted: (r: Ops
           {r.submittedAt ? `, submitted ${fmtDateTime(r.submittedAt)}` : ""}.
         </p>
         <ul className="explain-list ink-2">
-          <li>The video file is removed for good. This cannot be undone.</li>
+          <li>The file is removed for good. This cannot be undone.</li>
           <li>The evidence hash stays on the public report and the ledger, with an entry that it was deleted on request.</li>
-          {r.underReview ? <li>The step is still {reviewNote}: its reviewer will see that the recording was deleted.</li> : null}
+          {r.underReview ? <li>The step is still {reviewNote}: its reviewer will see that the {noun} was deleted.</li> : null}
         </ul>
         {error ? <div className="form-error">{error}</div> : null}
       </Dialog>

@@ -1904,3 +1904,64 @@
 .proof-ready {
   flex: none;
 }
+
+/* ---------- Screenshots and photos ---------- */
+.shots {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: var(--s3);
+}
+.shot {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-sunk);
+  overflow: hidden;
+}
+.shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.shot-failed {
+  border-color: var(--danger-line);
+}
+.shot-state {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.shot-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.shot-remove:hover {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.upload-note {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: var(--text-md);
+  color: var(--ink-2);
+}

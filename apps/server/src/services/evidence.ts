@@ -1,7 +1,7 @@
 /**
- * Evidence recordings on local disk. Recordings are personal data: files are private to the campaign's
- * builder, the submitting tester and operators, contents are never logged, and files are deleted 30 days
- * (campaign time) after the campaign closes, or on request. Hashes are kept for good.
+ * Evidence files (recordings, screenshots, photos) on local disk. They are personal data: files are private to the
+ * campaign's builder, the submitting tester and operators, contents are never logged, and files are deleted 30 days
+ * after the campaign closes, or on request. Hashes are kept for good.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -18,11 +18,6 @@ import { appendLedger } from "./ledger.js";
 import { isUuid } from "./campaigns.js";
 import { testerLabels } from "./pseudonym.js";
 
-export const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
-export const EVIDENCE_MIME_TYPES = ["video/webm", "video/mp4", "video/quicktime", "video/x-matroska"] as const;
-/** How often a tester can upload again for one recording before submitting. */
-export const MAX_UPLOADS_PER_PROOF = 5;
-
 export function uploadDir(ctx: Ctx): string {
   return ctx.env.PROBA_UPLOAD_DIR ?? path.join(DATA_DIR, "uploads");
 }
@@ -31,6 +26,16 @@ export function uploadDir(ctx: Ctx): string {
 export function uploadPath(dir: string, objectKey: string): string {
   if (!isUuid(objectKey)) throw new Error("bad object key");
   return path.join(dir, objectKey);
+}
+/** The copy of a stored object that every browser plays. */
+export const copyPath = (dir: string, objectKey: string): string => `${uploadPath(dir, objectKey)}.copy`;
+/** A file still arriving. */
+export const partPath = (dir: string, id: string): string => `${uploadPath(dir, id)}.part`;
+
+export async function removeFile(file: string): Promise<void> {
+  await unlink(file).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT") throw err;
+  });
 }
 
 export class UploadTooLarge extends Error {
@@ -47,7 +52,7 @@ export class UploadTooLarge extends Error {
 export async function writeUpload(body: Readable, dir: string, maxBytes: number): Promise<{ id: string; sha256: string; bytes: number }> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const id = randomUUID();
-  const tmp = path.join(dir, `${id}.part`);
+  const tmp = partPath(dir, id);
   const hash = createHash("sha256");
   let bytes = 0;
   const sink = createWriteStream(tmp, { flags: "wx", mode: 0o600 });
@@ -113,11 +118,10 @@ export async function deleteUploadInTx(ctx: Ctx, tx: Tx, uploadId: string, reaso
   const row = await tx.selectFrom("evidence_upload").selectAll().where("id", "=", uploadId).forUpdate().executeTakeFirst();
   if (!row || row.deleted_at) return false;
   if (row.object_key) {
-    await unlink(uploadPath(uploadDir(ctx), row.object_key)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "ENOENT") throw err;
-    });
+    await removeFile(uploadPath(uploadDir(ctx), row.object_key));
+    await removeFile(copyPath(uploadDir(ctx), row.object_key));
   }
-  await tx.updateTable("evidence_upload").set({ deleted_at: now, deleted_reason: reason, object_key: null }).where("id", "=", row.id).execute();
+  await tx.updateTable("evidence_upload").set({ deleted_at: now, deleted_reason: reason, object_key: null, look: null }).where("id", "=", row.id).execute();
   const used = row.submission_id ? await tx.selectFrom("submission").select(["id", "campaign_id"]).where("id", "=", row.submission_id).executeTakeFirst() : undefined;
   if (used) {
     await appendLedger(tx, {
@@ -131,7 +135,7 @@ export async function deleteUploadInTx(ctx: Ctx, tx: Tx, uploadId: string, reaso
 }
 
 /**
- * A tester deletes their own recordings for one submission. Only once the submission is decided and no appeal is open: until
+ * A tester deletes their own files for one submission. Only once the submission is decided and no appeal is open: until
  * then a reviewer still needs it. The submission row lock orders this against approvals and appeals.
  */
 export async function deleteOwnRecording(ctx: Ctx, testerId: string, submissionId: string, now: Date): Promise<boolean> {
@@ -139,11 +143,11 @@ export async function deleteOwnRecording(ctx: Ctx, testerId: string, submissionI
     const s = await tx.selectFrom("submission").select(["id", "tester_id", "status"]).where("id", "=", submissionId).forUpdate().executeTakeFirst();
     if (!s || s.tester_id !== testerId) throw notFound("Submission not found");
     const files = await tx.selectFrom("evidence_upload").select("id").where("submission_id", "=", s.id).orderBy("id").execute();
-    if (!files.length) throw conflict("no_recording", "This step has no recording to delete.");
-    if (s.status === "pending_review") throw conflict("in_review", "This step is still in review. You can delete the recording once it is decided.");
+    if (!files.length) throw conflict("no_recording", "This step has no files to delete.");
+    if (s.status === "pending_review") throw conflict("in_review", "This step is still in review. You can delete its files once it is decided.");
     const appeal = await tx.selectFrom("appeal").select("status").where("submission_id", "=", s.id).executeTakeFirst();
     if (s.status === "appealed" || appeal?.status === "open") {
-      throw conflict("appeal_open", "Your appeal is still open and its reviewer needs the recording. You can delete it once the appeal is decided.");
+      throw conflict("appeal_open", "Your appeal is still open and its reviewer needs these files. You can delete them once the appeal is decided.");
     }
     let deleted = false;
     for (const f of files) deleted = (await deleteUploadInTx(ctx, tx, f.id, "request", now, "tester")) || deleted;
@@ -168,6 +172,7 @@ export async function lookupEvidence(db: Db, sha256: string): Promise<OpsEvidenc
     .select([
       "evidence_upload.id as upload_id",
       "evidence_upload.sha256",
+      "evidence_upload.mime",
       "evidence_upload.created_at as uploaded_at",
       "evidence_upload.deleted_at",
       "evidence_upload.deleted_reason",
@@ -197,6 +202,7 @@ export async function lookupEvidence(db: Db, sha256: string): Promise<OpsEvidenc
   return rows.map((r) => ({
     uploadId: r.upload_id,
     sha256: r.sha256,
+    picture: r.mime.startsWith("image/"),
     campaignId: r.campaign_id,
     campaignTitle: r.campaign_title,
     stepTitle: r.step_title,

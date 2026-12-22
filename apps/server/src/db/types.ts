@@ -218,6 +218,26 @@ export interface EvidenceUploadTable {
   proof_id: string | null;
   /** 020: the submission that used it. */
   submission_id: string | null;
+  /** 021: the copy made for browsers that cannot play the file as handed in; remux and convert are waiting for it. */
+  copy_state: Generated<"none" | "remux" | "convert" | "ready" | "failed">;
+  copy_mime: string | null;
+  copy_tries: Generated<number>;
+  width: number | null;
+  height: number | null;
+  look: Buffer | null;
+}
+
+/** 021: a large file arriving in parts. */
+export interface UploadSessionTable {
+  id: Generated<string>;
+  claim_id: string;
+  proof_id: string | null;
+  sha256: string;
+  bytes: Int8;
+  received: ColumnType<bigint, bigint | number | undefined, bigint | number>;
+  duration_s: Numeric | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
 }
 
 export type EvidenceDeletedReason = "retention" | "request" | "orphan";
@@ -402,6 +422,7 @@ export interface DB {
   enrollment: EnrollmentTable;
   claim: ClaimTable;
   evidence_upload: EvidenceUploadTable;
+  upload_session: UploadSessionTable;
   submission: SubmissionTable;
   evidence_hash_seen: EvidenceHashSeenTable;
   step_code_used: StepCodeUsedTable;
@@ -423,6 +444,7 @@ export type StepDef = Selectable<StepDefTable>;
 export type Submission = Selectable<SubmissionTable>;
 export type Claim = Selectable<ClaimTable>;
 export type EvidenceUpload = Selectable<EvidenceUploadTable>;
+export type UploadSession = Selectable<UploadSessionTable>;
 export type Account = Selectable<AccountTable>;
 export type FiberNode = Selectable<FiberNodeTable>;
 export type Enrollment = Selectable<EnrollmentTable>;

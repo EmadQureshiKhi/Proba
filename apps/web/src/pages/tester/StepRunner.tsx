@@ -89,6 +89,9 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
   const [full, setFull] = useState(s.blocked === "campaign_full" || s.blocked === "budget");
   // Uploads, answers and payments so far; built-in steps have one of them, under "step".
   const [values, setValues] = useState<ProofValues>(() => (s.activeClaim ? loadClaimDraft(s.activeClaim) : {}));
+  // An upload can finish long after the render that started it, so each proof is added to the latest values.
+  const latestValues = useRef(values);
+  latestValues.current = values;
   const [proofErrors, setProofErrors] = useState<Record<string, string>>({});
   const { upload = null, payment: proof = null } = values.step ?? {};
   const [attest, setAttest] = useState<{ attestation: string; evidenceSha256: string } | null>(null);
@@ -120,7 +123,8 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
 
   function setValue(id: string, v: ProofValue) {
     if (!claim) return;
-    const next = { ...values, [id]: v };
+    const next = { ...latestValues.current, [id]: v };
+    latestValues.current = next;
     setValues(next);
     setProofErrors(({ [id]: _fixed, ...rest }) => rest);
     saveClaimDraft(claim, next);

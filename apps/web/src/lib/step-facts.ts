@@ -1,4 +1,4 @@
-import { APPEAL_WINDOW_S, CLAIM_WINDOW_S, DEVICE_LABELS, STEP_RULES, proofSummary, reviewModeOf, type ProofConfig, type StepDto } from "@proba/shared";
+import { APPEAL_WINDOW_S, CLAIM_WINDOW_S, DEVICE_LABELS, STEP_RULES, proofSummary, reviewModeOf, type ProofConfig, type StepDto, type SubmissionDto } from "@proba/shared";
 import { fmtDuration, hoursLabel } from "./format";
 
 export interface StepFact {
@@ -29,10 +29,20 @@ function listOf(items: string[]): string {
   return parts.length < 2 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
+/** What the files of a submission are, for sentences about them; null when it has none. */
+export function handedInFiles(s: Pick<SubmissionDto, "proofs" | "evidenceUrl" | "evidenceDeleted">): { noun: string; many: boolean; icon: "video" | "image" } | null {
+  const files = s.proofs?.flatMap((p) => (p.files ?? []).map(() => p.type)) ?? (s.evidenceUrl || s.evidenceDeleted ? ["recording"] : []);
+  if (!files.length) return null;
+  const videos = files.filter((t) => t === "recording").length;
+  const many = files.length > 1;
+  const noun = videos === 0 ? (many ? "pictures" : "picture") : videos === files.length ? (many ? "recordings" : "recording") : "files";
+  return { noun, many, icon: videos ? "video" : "image" };
+}
+
 /** What a step is, in a word or two beside its title. */
 export function stepLabel(step: Pick<StepDto, "kind" | "proofs">): string {
   if (step.kind !== "custom") return STEP_RULES[step.kind].label;
-  const names = { recording: "Recording", text: "Answer", link: "Link", payment: "Payment" } as const;
+  const names = { recording: "Recording", screenshot: "Screenshots", text: "Answer", link: "Link", payment: "Payment" } as const;
   return listOf([...new Set((step.proofs ?? []).map((p) => names[p.type]))]);
 }
 

@@ -459,6 +459,22 @@ async function seed(): Promise<MDB> {
         daily: false,
       },
     },
+    {
+      kind: "custom",
+      title: "Show your best score",
+      instructions: "Play any level twice and open your profile. Take a screenshot of the score screen and one of your profile with the same score.",
+      priceUsd: 0.4,
+      maxPerTester: 1,
+      custom: {
+        doneRule: "Both pictures show the same score, and one shows the tester's code.",
+        proofs: [{ id: "p1", type: "screenshot", label: "The score screen and your profile", min: 2, max: 3, showCode: true }],
+        review: "builder",
+        claimWindowS: 7200,
+        reviewWindowS: 86_400,
+        device: "any",
+        daily: false,
+      },
+    },
   ];
   const c7: MCampaign = {
     id: uuid(r),
@@ -480,7 +496,7 @@ async function seed(): Promise<MDB> {
     builderId: IDS.builder,
     builderName: "Harbor Labs",
     tranches: [makeTranche(0, usd(11), "received", now, r), makeTranche(1, usd(11), "received", now, r), makeTranche(2, usd(11), "received", now, r)],
-    enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J."].map(tid)],
+    enrolled: [IDS.tester, ...["Chidi O.", "Ayu P.", "Mai N.", "Otieno J.", "Grace W."].map(tid)],
   };
   d.campaigns.push(c1, c2, c3, c4, c5, c6, c7);
 
@@ -578,6 +594,15 @@ async function seed(): Promise<MDB> {
         { id: "p2", type: "link", label: "Your public result page", text: "https://lantern.example/r/mai-n/level-1?life=extra", checks: [{ ok: true, note: "A full web address on lantern.example; Proba did not open it" }] },
         { id: "p3", type: "text", label: "What would make you buy another one?", text: "A bundle of three. One life ran out before I had learned the second half of the level.", checks: [] },
       ],
+    },
+    {
+      c: c7,
+      step: 3,
+      who: "Grace W.",
+      ago: 3300,
+      status: "pending_review",
+      dueIn: 83_000,
+      proofs: [{ id: "p1", type: "screenshot", label: "The score screen and your profile", files: [0, 1].map(() => ({ uploadId: uuid(r), url: "mock:picture", mime: "image/png", sha256: hex(32, r), durationS: null, width: 390, height: 720, deleted: null })), checks: [{ ok: true, note: "2 pictures, saved without location or camera details" }] }],
     },
     { c: c7, step: 1, who: "Ayu P.", ago: 7000, status: "approved", decidedBy: "automatic", payout: "paid", latency: 0.9, occurrence: "d1", proofs: [{ id: "p1", type: "text", label: "The code on the last screen", text: "LNTRN-1063", checks: [{ ok: true, note: "One of your codes, used once" }] }] },
     { c: c7, step: 0, who: "Otieno J.", ago: 9000, status: "rejected", decidedBy: "builder", reason: "step_not_completed", duration: 61, proofs: [clip("p1", "Level one, from the title screen to the score", 61), { id: "p2", type: "text", label: "Your score", text: "880", checks: [{ ok: true, note: "Has the right form" }] }] },

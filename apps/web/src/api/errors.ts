@@ -9,7 +9,7 @@ const COPY: Record<string, string> = {
   campaign_full: "Campaign full. Every tester slot is taken.",
   budget: "This campaign has no unreserved budget left right now. Try again later: a place frees up when a step is not finished in time.",
   not_live: "This campaign is not live yet.",
-  duplicate_evidence: "This recording was already submitted. Each step needs its own recording.",
+  duplicate_evidence: "This file was already submitted. Each step needs its own.",
   hash_mismatch: "The upload did not arrive intact. Try again.",
   wrong_network: `This invoice is for another network. Proba here pays only ${NET.label.toLowerCase()} (${NET.invoiceCurrency}) invoices.`,
   invoice_rejected: "Proba could not accept that invoice. Your wallet will issue a new one.",

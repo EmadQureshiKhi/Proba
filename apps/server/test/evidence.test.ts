@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import type { BuilderCampaignDto } from "@proba/shared";
-import { ALL_ROUTES, call, claim, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, sha256, stepOf, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
+import { ALL_ROUTES, call, claim, enroll, errorCode, fakeMp4, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, sha256, stepOf, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
 import { campaignRoutes } from "../src/http/routes/campaigns.js";
 import { testerRoutes } from "../src/http/routes/tester.js";
 import { evidenceRoutesWith } from "../src/http/routes/evidence.js";
@@ -42,7 +42,7 @@ async function freshClaim(t: Tester = tester) {
 describe("upload", () => {
   it("streams the body to disk, hashes it and records the declared duration", async () => {
     const c = await freshClaim();
-    const data = randomBytes(40_000);
+    const data = fakeWebm(40_000);
     const res = await upload(env.h, tester, c.id, data, { mime: "video/webm;codecs=vp9,opus", durationS: 75.5 });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ sha256: sha256(data), bytes: data.length, durationS: 75.5 });
@@ -55,16 +55,16 @@ describe("upload", () => {
 
   it("rejects unsupported types, bad durations and empty bodies", async () => {
     const c = await freshClaim();
-    const png = await upload(env.h, tester, c.id, randomBytes(100), { mime: "image/png" });
+    const png = await upload(env.h, tester, c.id, fakeWebm(100), { mime: "application/pdf" });
     expect(png.status).toBe(415);
     expect(errorCode(png)).toBe("unsupported_type");
-    expect(errorCode(await upload(env.h, tester, c.id, randomBytes(100), { durationS: -3 }))).toBe("bad_duration");
+    expect(errorCode(await upload(env.h, tester, c.id, fakeWebm(100), { durationS: -3 }))).toBe("bad_duration");
     expect(errorCode(await upload(env.h, tester, c.id, Buffer.alloc(0)))).toBe("empty_upload");
   });
 
   it("enforces the size cap from Content-Length and while streaming, leaving no partial file", async () => {
     const c = await freshClaim();
-    const declared = await upload(env.h, tester, c.id, randomBytes(MAX + 1));
+    const declared = await upload(env.h, tester, c.id, fakeWebm(MAX + 1));
     expect(declared.status).toBe(413);
     expect(errorCode(declared)).toBe("too_large");
     const chunks = Array.from({ length: 20 }, () => randomBytes(8 * 1024));
@@ -81,16 +81,16 @@ describe("upload", () => {
     const c = await freshClaim();
     const other = await makeTester(env.h);
     await enroll(env.h, other, live.id);
-    expect((await upload(env.h, other, c.id, randomBytes(10))).status).toBe(404);
-    expect((await upload(env.h, builder as Tester, c.id, randomBytes(10))).status).toBe(403);
+    expect((await upload(env.h, other, c.id, fakeWebm(10))).status).toBe(404);
+    expect((await upload(env.h, builder as Tester, c.id, fakeWebm(10))).status).toBe(403);
     await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 1000) }).where("id", "=", c.id).execute();
-    expect(errorCode(await upload(env.h, tester, c.id, randomBytes(10)))).toBe("claim_not_active");
+    expect(errorCode(await upload(env.h, tester, c.id, fakeWebm(10)))).toBe("claim_not_active");
   });
 
   it("caps uploads per claim", async () => {
     const c = await freshClaim();
-    for (let i = 0; i < 5; i++) expect((await upload(env.h, tester, c.id, randomBytes(64))).status).toBe(201);
-    expect(errorCode(await upload(env.h, tester, c.id, randomBytes(64)))).toBe("too_many_uploads");
+    for (let i = 0; i < 5; i++) expect((await upload(env.h, tester, c.id, fakeWebm(64))).status).toBe(201);
+    expect(errorCode(await upload(env.h, tester, c.id, fakeWebm(64)))).toBe("too_many_uploads");
   });
 });
 
@@ -100,7 +100,7 @@ describe("playback", () => {
 
   beforeAll(async () => {
     const c = await freshClaim();
-    data = randomBytes(10_000);
+    data = fakeMp4(10_000);
     uploadId = (await upload(env.h, tester, c.id, data, { mime: "video/mp4" })).body.uploadId;
   });
 
@@ -190,15 +190,15 @@ describe("deletion and retention", () => {
     await enroll(env.h, t, live.id);
     const now = new Date();
     const oldClaim = await claim(env.h, t, stepOf(demoOld, "first_run").id);
-    const oldUp = (await upload(env.h, t, oldClaim.id, randomBytes(500))).body;
+    const oldUp = (await upload(env.h, t, oldClaim.id, fakeWebm(500))).body;
     const recentClaim = await claim(env.h, t, stepOf(demoRecent, "first_run").id);
-    const recentUp = (await upload(env.h, t, recentClaim.id, randomBytes(500))).body;
+    const recentUp = (await upload(env.h, t, recentClaim.id, fakeWebm(500))).body;
     // Retention is privacy policy, so it is 30 real days even for demo-clock campaigns.
     await env.h.db.updateTable("campaign").set({ status: "closed", closed_at: new Date(now.getTime() - 30 * 86_400_000 - 1000) }).where("id", "=", demoOld.id).execute();
     await env.h.db.updateTable("campaign").set({ status: "closed", closed_at: new Date(now.getTime() - 721_000) }).where("id", "=", demoRecent.id).execute();
     // An abandoned upload on the main campaign: claim expired, never submitted, two days old.
     const orphanClaim = await freshClaim(t);
-    const orphan = (await upload(env.h, t, orphanClaim.id, randomBytes(300))).body;
+    const orphan = (await upload(env.h, t, orphanClaim.id, fakeWebm(300))).body;
     await env.h.db.updateTable("claim").set({ status: "expired" }).where("id", "=", orphanClaim.id).execute();
     await env.h.db.updateTable("evidence_upload").set({ created_at: new Date(now.getTime() - 2 * 86_400_000) }).where("id", "=", orphan.uploadId).execute();
 
@@ -227,14 +227,14 @@ describe("default upload route", () => {
     const t = await makeTester(real.h);
     await enroll(real.h, t, c.id);
     const cl = await claim(real.h, t, stepOf(c, "first_run").id);
-    const data = randomBytes(3 * 1024 * 1024);
+    const data = fakeWebm(3 * 1024 * 1024);
     const res = await upload(real.h, t, cl.id, data, { mime: "video/webm;codecs=vp9,opus", durationS: 90 });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ bytes: data.length, sha256: sha256(data) });
     const streamed = await call(real.h, "POST", `/api/claims/${cl.id}/evidence`, {
       user: t,
       headers: { "content-type": "video/mp4" },
-      payload: Readable.from(Array.from({ length: 24 }, () => randomBytes(128 * 1024))),
+      payload: Readable.from([fakeMp4(1024), ...Array.from({ length: 24 }, () => randomBytes(128 * 1024))]),
     });
     expect(streamed.status).toBe(201);
   });

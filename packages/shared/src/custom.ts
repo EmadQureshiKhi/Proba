@@ -7,7 +7,7 @@ import { z } from "zod";
 import { sha256Hex } from "./invoice.js";
 import { STEP_RULES, type StepKind } from "./steps.js";
 
-export const PROOF_TYPES = ["recording", "text", "link", "payment"] as const;
+export const PROOF_TYPES = ["recording", "screenshot", "text", "link", "payment"] as const;
 export type ProofType = (typeof PROOF_TYPES)[number];
 
 export const TEXT_FORMATS = ["free", "number", "email", "pattern", "list", "codes"] as const;
@@ -16,6 +16,12 @@ export type TextFormat = (typeof TEXT_FORMATS)[number];
 export const MAX_PROOFS = 3;
 /** Longest recording a step may ask for. */
 export const MAX_RECORDING_S = 600;
+/** Most pictures one proof may ask for. */
+export const MAX_SCREENSHOTS = 6;
+/** Largest recording. */
+export const MAX_RECORDING_BYTES = 250 * 1024 * 1024;
+/** Two programs rarely agree on a video's length to the tenth of a second, so this much either way is forgiven. */
+export const LENGTH_SLACK_S = 1;
 /** A single-use code shorter than this could be guessed. */
 export const MIN_CODE_LENGTH = 6;
 /** What Proba's own sample shop charges, so a step on it cannot ask for more. */
@@ -35,6 +41,16 @@ const RecordingProof = z.object({
   maxS: z.number().int().min(10).max(MAX_RECORDING_S),
   /** The tester talks while recording. */
   voice: z.boolean().default(false),
+});
+const ScreenshotProof = z.object({
+  id: Id,
+  type: z.literal("screenshot"),
+  label: Label,
+  /** How many pictures, screenshots or photos. */
+  min: z.number().int().min(1).max(MAX_SCREENSHOTS),
+  max: z.number().int().min(1).max(MAX_SCREENSHOTS),
+  /** The tester's one-time code has to be visible in at least one of them. */
+  showCode: z.boolean().default(true),
 });
 const TextProof = z.object({
   id: Id,
@@ -68,7 +84,7 @@ const PaymentProof = z.object({
   minCkb: z.number().min(0).max(1_000_000).optional(),
 });
 
-export const ProofConfig = z.discriminatedUnion("type", [RecordingProof, TextProof, LinkProof, PaymentProof]);
+export const ProofConfig = z.discriminatedUnion("type", [RecordingProof, ScreenshotProof, TextProof, LinkProof, PaymentProof]);
 export type ProofConfig = z.infer<typeof ProofConfig>;
 export type ProofOf<T extends ProofType> = Extract<ProofConfig, { type: T }>;
 
@@ -101,6 +117,7 @@ export type CustomStep = z.infer<typeof CustomStep>;
 
 export const PROOF_LABELS: Record<ProofType, string> = {
   recording: "Screen recording",
+  screenshot: "Screenshots or photos",
   text: "Written answer",
   link: "Link",
   payment: "Payment in the app",
@@ -159,6 +176,7 @@ export function customProblems(c: CustomStep, ctx: { testers: number; times: num
       recorded += p.minS;
       if (p.maxS < p.minS + 5) add(at("maxS"), "The longest recording must be at least 5 seconds above the shortest.");
     }
+    if (p.type === "screenshot" && p.max < p.min) add(at("max"), "The most cannot be below the least.");
     if (p.type === "payment" && !ctx.hasAppNode) add(at("type"), "A payment proof needs your app's Fiber node public key.");
     if (p.type === "payment" && ctx.sampleShop && (p.minCkb ?? 0) > SAMPLE_SHOP_CKB) add(at("minCkb"), `Proba's sample shop charges ${SAMPLE_SHOP_CKB} CKB, so ask for that or less.`);
     if (p.type === "text") {
@@ -330,6 +348,14 @@ export function publicProofs(proofs: ProofConfig[]): ProofConfig[] {
   });
 }
 
+/** Why a recording of this length does not fit, or null. The browser says it before the upload, the server after it. */
+export function lengthProblem(seconds: number, rule: { minS: number; maxS: number }): string | null {
+  const is = `This recording is ${span(Math.round(seconds))} long.`;
+  if (seconds + LENGTH_SLACK_S < rule.minS) return `${is} This step needs at least ${span(rule.minS)}.`;
+  if (seconds - LENGTH_SLACK_S > rule.maxS) return `${is} This step takes at most ${span(rule.maxS)}.`;
+  return null;
+}
+
 // ---------- One-time code ----------
 
 /** The app's address with the tester's one-time code, which the app can read and put into its invoices. */
@@ -353,7 +379,7 @@ export function mentionsCode(text: string, code: string): boolean {
 /** One proof as submitted. Which field is set follows the proof's type. */
 export const SubmittedProof = z.object({
   id: Id,
-  uploadIds: z.array(z.string().uuid()).max(6).optional(),
+  uploadIds: z.array(z.string().uuid()).max(MAX_SCREENSHOTS).optional(),
   text: z.string().max(2000).optional(),
   payment: z.object({ invoice: z.string().max(10_000), preimage: z.string().trim().regex(/^(0x)?[0-9a-f]{64}$/i, "A preimage is 64 characters, digits and the letters a to f.") }).optional(),
 });
@@ -361,7 +387,7 @@ export type SubmittedProof = z.infer<typeof SubmittedProof>;
 
 /** One proof reduced to what the evidence hash covers. */
 export type EvidencePart =
-  | { id: string; type: "recording"; sha256: string[] }
+  | { id: string; type: "recording" | "screenshot"; sha256: string[] }
   | { id: string; type: "text" | "link"; value: string }
   | { id: string; type: "payment"; invoice: string; preimage: string };
 
@@ -374,7 +400,7 @@ export function customEvidenceSha256(claimId: string, parts: EvidencePart[]): Pr
   const proofs = [...parts]
     .sort((a, b) => (a.id < b.id ? -1 : 1))
     .map((p) => {
-      if (p.type === "recording") return { id: p.id, type: p.type, sha256: p.sha256 };
+      if ("sha256" in p) return { id: p.id, type: p.type, sha256: p.sha256 };
       if (p.type === "payment") return { id: p.id, type: p.type, invoice: p.invoice, preimage: p.preimage };
       return { id: p.id, type: p.type, value: p.value.trim() };
     });
@@ -386,6 +412,8 @@ export function proofSummary(p: ProofConfig): string {
   switch (p.type) {
     case "recording":
       return `A screen recording of ${p.maxS < 120 ? `${p.minS} to ${p.maxS} seconds` : `${span(p.minS)} to ${span(p.maxS)}`}${p.voice ? " with your voice" : ""}`;
+    case "screenshot":
+      return p.max === 1 ? "A screenshot or photo" : p.min === p.max ? `${p.min} screenshots or photos` : `${p.min} to ${p.max} screenshots or photos`;
     case "text":
       return p.format === "codes" ? "A single-use code from the app" : p.format === "number" ? "A number" : p.format === "email" ? "An email or account name" : "A written answer";
     case "link":

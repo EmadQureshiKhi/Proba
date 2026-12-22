@@ -6,17 +6,20 @@ import { captureReducer, initialCapture, type Clip } from "./recorderMachine";
 const FIRST_RUN = { minS: 60, maxS: 120 };
 
 describe("duration checks", () => {
-  it("accepts recordings inside the step's range, with half a second of slack", () => {
+  it("accepts recordings inside the step's range, with a second of slack", () => {
     expect(checkDuration(60, FIRST_RUN)).toEqual({ ok: true });
     expect(checkDuration(59.6, FIRST_RUN)).toEqual({ ok: true });
     expect(checkDuration(120.4, FIRST_RUN)).toEqual({ ok: true });
   });
 
-  it("rejects short, long and unreadable recordings with a reason", () => {
+  it("rejects short and long recordings with a reason", () => {
     expect(checkDuration(45, FIRST_RUN)).toMatchObject({ ok: false, code: "too_short" });
-    expect(checkDuration(121, FIRST_RUN)).toMatchObject({ ok: false, code: "too_long" });
-    expect(checkDuration(null, FIRST_RUN)).toMatchObject({ ok: false, code: "unknown" });
-    expect(checkDuration(Number.POSITIVE_INFINITY, FIRST_RUN)).toMatchObject({ ok: false, code: "unknown" });
+    expect(checkDuration(122, FIRST_RUN)).toMatchObject({ ok: false, code: "too_long" });
+  });
+
+  it("leaves a length this browser cannot read to the server", () => {
+    expect(checkDuration(null, FIRST_RUN)).toEqual({ ok: true, unread: true });
+    expect(checkDuration(Number.POSITIVE_INFINITY, FIRST_RUN)).toEqual({ ok: true, unread: true });
   });
 
   it("has no limit for steps without a recording rule", () => {

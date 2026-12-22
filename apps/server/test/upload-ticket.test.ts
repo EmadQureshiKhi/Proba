@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
-import { ALL_ROUTES, call, claim, enroll, liveCampaign, makeTester, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
+import { ALL_ROUTES, call, claim, enroll, fakeWebm, liveCampaign, makeTester, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
 import { issueUploadTicket, verifyUploadTicket } from "../src/services/upload-ticket.js";
 
 let env: TestEnv;
@@ -41,7 +40,7 @@ describe("upload tickets", () => {
       method: "POST",
       url: `/api/claims/${c.id}/evidence`,
       headers: { authorization: `Bearer ${t.body.token}`, "content-type": "video/webm", "x-proba-duration-s": "75", origin: "https://app.example" },
-      payload: randomBytes(4096),
+      payload: fakeWebm(4096),
     });
     expect(res.statusCode).toBe(201);
     expect(res.headers["access-control-allow-origin"]).toBe("https://app.example");
@@ -57,9 +56,9 @@ describe("upload tickets", () => {
     const a = await openClaim();
     const b = await openClaim();
     const t = await call<{ token: string }>(env.h, "POST", `/api/claims/${a.c.id}/upload-ticket`, { user: a.tester });
-    const wrong = await env.h.app.inject({ method: "POST", url: `/api/claims/${b.c.id}/evidence`, headers: { authorization: `Bearer ${t.body.token}`, "content-type": "video/webm" }, payload: randomBytes(10) });
+    const wrong = await env.h.app.inject({ method: "POST", url: `/api/claims/${b.c.id}/evidence`, headers: { authorization: `Bearer ${t.body.token}`, "content-type": "video/webm" }, payload: fakeWebm(10) });
     expect(wrong.statusCode).toBe(401);
-    const forged = await env.h.app.inject({ method: "POST", url: `/api/claims/${a.c.id}/evidence`, headers: { authorization: "Bearer abc.def", "content-type": "video/webm" }, payload: randomBytes(10) });
+    const forged = await env.h.app.inject({ method: "POST", url: `/api/claims/${a.c.id}/evidence`, headers: { authorization: "Bearer abc.def", "content-type": "video/webm" }, payload: fakeWebm(10) });
     expect(forged.statusCode).toBe(401);
     expect((await call(env.h, "POST", `/api/claims/${a.c.id}/upload-ticket`, { user: b.tester })).status).toBe(404);
   });

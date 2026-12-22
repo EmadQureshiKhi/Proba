@@ -22,6 +22,10 @@ export interface DraftProof {
   minS: string;
   maxS: string;
   voice: boolean;
+  /** Pictures: how many. */
+  min: string;
+  max: string;
+  showCode: boolean;
   format: TextFormat;
   mask: string;
   /** One accepted answer or code per line. */
@@ -43,13 +47,14 @@ export interface DraftCustom {
 
 export const DEFAULT_LABEL: Record<ProofType, string> = {
   recording: "A recording of you doing the step",
+  screenshot: "A screenshot of the finished step",
   text: "Your answer",
   link: "The link to your result",
   payment: "Your payment in the app",
 };
 
 export function newProof(id: string, type: ProofType, patch: Partial<DraftProof> = {}): DraftProof {
-  return { id, type, label: DEFAULT_LABEL[type], minS: "30", maxS: "180", voice: false, format: "free", mask: "", answers: "", host: "", requireCode: true, minCkb: "", ...patch };
+  return { id, type, label: DEFAULT_LABEL[type], minS: "30", maxS: "180", voice: false, min: "1", max: "3", showCode: true, format: "free", mask: "", answers: "", host: "", requireCode: true, minCkb: "", ...patch };
 }
 
 export function newCustom(patch: Partial<DraftCustom> = {}): DraftCustom {
@@ -92,6 +97,7 @@ export function customFromStep(s: StepDto): DraftCustom {
       newProof(p.id, p.type, {
         label: p.label,
         ...(p.type === "recording" ? { minS: String(p.minS), maxS: String(p.maxS), voice: p.voice } : {}),
+        ...(p.type === "screenshot" ? { min: String(p.min), max: String(p.max), showCode: p.showCode } : {}),
         ...(p.type === "text" ? { format: p.format, mask: p.mask ?? "", answers: (p.answers ?? []).join("\n") } : {}),
         ...(p.type === "link" ? { host: p.host ?? "" } : {}),
         ...(p.type === "payment" ? { requireCode: p.requireCode, minCkb: p.minCkb ? String(p.minCkb) : "" } : {}),
@@ -116,6 +122,8 @@ function toProof(p: DraftProof): Record<string, unknown> {
   switch (p.type) {
     case "recording":
       return { ...base, minS: num(p.minS), maxS: num(p.maxS), voice: p.voice };
+    case "screenshot":
+      return { ...base, min: num(p.min), max: num(p.max), showCode: p.showCode };
     case "text":
       return {
         ...base,
@@ -163,6 +171,8 @@ const LENGTH = "Between 5 and 600 seconds.";
 const SHAPE: Record<string, string> = {
   minS: LENGTH,
   maxS: LENGTH,
+  min: "Between 1 and 6.",
+  max: "Between 1 and 6.",
   minCkb: "Write a number of CKB, or leave it empty.",
   mask: "Between 2 and 40 characters.",
   answers: "Up to 5,000 entries of 80 characters each.",

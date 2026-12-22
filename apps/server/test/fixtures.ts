@@ -26,6 +26,7 @@ import { reportRoutes } from "../src/http/routes/reports.js";
 import { opsRoutes } from "../src/http/routes/ops.js";
 import type { RouteModule } from "../src/http/app.js";
 import type { PaymentSteps } from "../src/services/funding.js";
+import type { MediaTool } from "../src/services/media.js";
 
 export const CKB = 100_000_000n;
 export const ALL_ROUTES: RouteModule[] = [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, opsRoutes];
@@ -44,12 +45,13 @@ export interface TestEnv {
   close(): Promise<void>;
 }
 
-export async function setup(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps } = {}): Promise<TestEnv> {
+export async function setup(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null } = {}): Promise<TestEnv> {
   const uploadDir = mkdtempSync(path.join(tmpdir(), "proba-uploads-"));
   const h = await createHarness({
     routes: opts.routes ?? ALL_ROUTES,
     env: { PROBA_UPLOAD_DIR: uploadDir, ...opts.env },
     paymentSteps: opts.paymentSteps,
+    media: opts.media,
   });
   return {
     h,
@@ -72,7 +74,7 @@ export interface Res<T> {
 
 export async function call<T = Record<string, unknown>>(
   h: Harness,
-  method: "GET" | "POST" | "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   url: string,
   opts: { user?: User | null; body?: unknown; headers?: Record<string, string>; payload?: InjectOptions["payload"] } = {},
 ): Promise<Res<T>> {
@@ -161,6 +163,10 @@ export function sha256(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+/** Random bytes that start the way a WebM or MP4 file does: no two alike, and accepted where ffmpeg is not asked. */
+export const fakeWebm = (n: number): Buffer => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), randomBytes(Math.max(0, n - 4))]);
+export const fakeMp4 = (n: number): Buffer => Buffer.concat([Buffer.from("\0\0\0\x18ftypisom", "latin1"), randomBytes(Math.max(0, n - 12))]);
+
 export async function upload(h: Harness, tester: User, claimId: string, data: Buffer, opts: { mime?: string; durationS?: number; proof?: string } = {}): Promise<Res<EvidenceUploadDto>> {
   const headers: Record<string, string> = { "content-type": opts.mime ?? "video/webm" };
   if (opts.durationS !== undefined) headers["x-proba-duration-s"] = String(opts.durationS);
@@ -196,7 +202,7 @@ export async function recordAndSubmit(
   opts: { durationS?: number; form?: Record<string, unknown>; occurrenceKey?: string; data?: Buffer } = {},
 ) {
   const c = await claim(h, tester, step.id, opts.occurrenceKey);
-  const data = opts.data ?? randomBytes(2048);
+  const data = opts.data ?? fakeWebm(2048);
   const durationS = opts.durationS ?? step.minDurationS ?? 10;
   const up = await upload(h, tester, c.id, data, { durationS });
   if (up.status !== 201) throw new Error(`upload failed ${up.status} ${up.raw}`);

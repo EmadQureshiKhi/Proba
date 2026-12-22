@@ -229,6 +229,39 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "tester-custom-pictures",
+    persona: "tester",
+    params: "mock-speed=fast",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      const shot = { name: "score.png", mimeType: "image/png", buffer: await p.screenshot() };
+      await p.locator('input[type="file"]').setInputFiles([shot, { ...shot, name: "again.png" }]);
+      await p.getByText("You already added this picture.").waitFor();
+      await p.getByText("1 added, at least 2 needed.").waitFor();
+    },
+  },
+  {
+    name: "builder-custom-review-pictures",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      await p.getByText("Show your best score").first().click();
+      await p.waitForTimeout(600);
+    },
+  },
+  {
+    name: "builder-custom-pictures",
+    persona: "builder",
+    path: "/build/new/custom",
+    after: async (p) => {
+      await p.getByLabel("Proof 1", { exact: true }).selectOption("screenshot");
+      await p.getByLabel("At most").fill("9");
+      await p.getByLabel("At most").blur();
+      await p.waitForTimeout(300);
+    },
+  },
+  {
     name: "tester-custom-wrong-code",
     persona: "tester",
     params: "mock-speed=fast",
@@ -551,7 +584,7 @@ async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: 
 /** Operator recordings tool: paste a hash and search. */
 async function findRecording(page: Page, hash: string) {
   await page.getByLabel("Evidence hash").fill(hash);
-  await page.getByRole("button", { name: "Find recording" }).click();
+  await page.getByRole("button", { name: "Find files" }).click();
   await page.waitForTimeout(600);
 }
 

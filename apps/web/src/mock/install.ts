@@ -6,7 +6,7 @@ import { publish, subscribe } from "./bus";
 import { sampleClipUrl } from "./clip";
 import { IDS, SAMPLE_MERCHANT_PUBKEY, getDb, loadDb, save } from "./db";
 import { rememberPersona } from "./passkey";
-import { config, handle, handleEvidence, tickTimeouts } from "./server";
+import { config, handle, handleEvidence, handleParts, tickTimeouts } from "./server";
 import { oneShot, readSettings, settings } from "./settings";
 
 export async function installMock(): Promise<void> {
@@ -112,7 +112,12 @@ function patchXhr() {
         }
         void (async () => {
           const m = /^\/api\/claims\/([^/]+)\/evidence$/.exec(s.path);
-          const res = m ? await handleEvidence(decodeURIComponent(m[1]!), blob, s.headers["x-proba-duration-s"] ?? null, s.query.get("proof")) : await handle({ method: s.method, path: s.path, query: new URLSearchParams(), body: undefined, headers: s.headers });
+          const parts = /^\/api\/claims\/([^/]+)\/uploads(?:\/([^/]+))?(?:\/(finish))?$/.exec(s.path);
+          const res = m
+            ? await handleEvidence(decodeURIComponent(m[1]!), blob, s.headers["x-proba-duration-s"] ?? null, s.query.get("proof"))
+            : parts
+              ? await handleParts(s.method, parts[1]!, parts[2] ?? null, parts[3] ?? null, s.query, blob)
+              : await handle({ method: s.method, path: s.path, query: new URLSearchParams(), body: undefined, headers: s.headers });
           if (s.aborted) return;
           s.status = res.status;
           s.text = res.text ?? JSON.stringify(res.json ?? {});

@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 378 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 88 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 424 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 99 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,17 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## Files as proof (22 Dec)
+
+- `journey-real.ts media` on local testnet: a campaign that asks for a recording and for screenshots, done by a new tester with files as phones make them.
+- An iPhone-style recording (HEVC in a .mov, large enough to go up in parts): the connection was cut in the middle of the upload and the page reloaded; choosing the same file again went on from the part the server already had.
+- The builder's page showed the recording as being prepared, then played the copy every browser can read; the evidence hash is still the hash of the file the tester sent, which stays available to download.
+- A photo chosen from the device and two pasted pictures, one of them removed again: the page kept them over a reload, and the place the photo was taken was gone from the file the builder opened. A text file named `notes.png` was refused with the reason.
+- The builder reviewed both proofs and approved, and the tester was paid; the tester then deleted the files, and both pages said so.
+- Server tests cover files that lie about what they are, pictures that hide other data, a recording that claims a length it does not have, parts that arrive twice or out of order, a file that changes between parts, a full disk, the daily limit, a picture saved again to pass as a new one, and deletion of every copy.
+- Finding: pasting a picture while a recording was uploading put the step's answers back to what they were when the page opened, so the finished recording was lost from the form; each proof now changes only its own answer.
+- Finding: converting a phone's 60 frames a second recording takes about three times its length on the server's two processors, so the time limit now follows the length and the copy is made at 30 frames a second.
 
 ## Steps a builder writes themself (22 Dec)
 

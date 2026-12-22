@@ -7,7 +7,7 @@ HUB_HOST="${2:?hub hostname}"
 cd /opt/proba
 
 apt-get update
-apt-get install -y curl ca-certificates gnupg postgresql debian-keyring debian-archive-keyring apt-transport-https
+apt-get install -y curl ca-certificates gnupg postgresql ffmpeg debian-keyring debian-archive-keyring apt-transport-https
 if ! command -v node >/dev/null; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs

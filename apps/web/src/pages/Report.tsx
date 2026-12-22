@@ -271,7 +271,7 @@ function ReportView({ r }: { r: ReportDto }) {
               <strong>Check nothing was removed.</strong> Ledger events are hash-chained; the head hash above changes if any earlier event is edited or dropped.
             </li>
           </ol>
-          <p className="small ink-2">Recordings stay private to the builder and the tester (and Proba's operator when a tester appeals), and are deleted 30 days after close. Only their hashes are public.</p>
+          <p className="small ink-2">Recordings and pictures stay private to the builder and the tester (and Proba's operator when a tester appeals), and are deleted 30 days after close. Only their hashes are public.</p>
         </section>
       </div>
     </div>

@@ -8,6 +8,7 @@ import type { PayoutService } from "./services/payouts.js";
 import type { SponsorPool } from "./ckb/sponsor-pool.js";
 import type { HubFunds } from "./services/hub-funds.js";
 import type { RpcStats } from "./fiber/rpc.js";
+import type { MediaTool } from "./services/media.js";
 import type { CampaignFunding, PaymentSteps } from "./services/funding.js";
 
 export interface HubIdentity {
@@ -34,6 +35,8 @@ export interface Ctx {
   rpcStats?: () => RpcStats;
   /** Tranche lifecycle at campaign close (cancel, settle, refund). */
   funding: CampaignFunding;
+  /** Reads and converts recordings; absent where ffmpeg is not installed. */
+  media?: MediaTool | null;
   /** make_payment steps against the app under test (sample merchant or partner node). */
   paymentSteps: PaymentSteps | null;
 }

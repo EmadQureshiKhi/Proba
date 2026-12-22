@@ -8,6 +8,10 @@ export function evidenceUrl(uploadId: string): string {
   return `/api/evidence/${uploadId}`;
 }
 
+/** What the reviewer's player gets: the copy made for browsers once there is one, else the file as handed in. */
+const servedMime = (u: EvidenceUpload) => (u.copy_state === "ready" ? u.copy_mime! : u.mime);
+const preparing = (u: EvidenceUpload) => !u.deleted_at && (u.copy_state === "remux" || u.copy_state === "convert");
+
 function proofDto(p: StoredProof, uploads: Map<string, EvidenceUpload>): SubmittedProofDto {
   const { uploadIds, ...rest } = p;
   if (!uploadIds) return rest;
@@ -18,9 +22,12 @@ function proofDto(p: StoredProof, uploads: Map<string, EvidenceUpload>): Submitt
       {
         uploadId: u.id,
         url: u.deleted_at ? null : evidenceUrl(u.id),
-        mime: u.mime,
+        mime: servedMime(u),
         sha256: u.sha256,
         durationS: u.duration_s === null ? null : Number(u.duration_s),
+        width: u.width,
+        height: u.height,
+        preparing: preparing(u),
         deleted: u.deleted_at ? { at: u.deleted_at.toISOString(), reason: u.deleted_reason } : null,
       },
     ];
@@ -73,6 +80,7 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       evidenceSha256: s.evidence_sha256,
       evidenceUrl: upload && !upload.deleted_at ? evidenceUrl(upload.id) : null,
       evidenceDeleted: upload?.deleted_at ? { at: upload.deleted_at.toISOString(), reason: upload.deleted_reason } : null,
+      evidencePreparing: upload ? preparing(upload) : false,
       durationS: s.duration_s === null ? null : Number(s.duration_s),
       form: s.form,
       sessionCode: claim.session_code,

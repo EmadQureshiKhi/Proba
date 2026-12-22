@@ -12,7 +12,7 @@ import { EmptyState, ErrorState, PageLoading } from "../ui/States";
 import { PageHead } from "../ui/PageHead";
 
 const OUTBOX_ORDER = ["ready", "sending", "waiting_payee", "needs_invoice", "needs_capacity", "superseded", "frozen", "failed_final", "paid"];
-const ALERT_TITLE: Record<string, string> = { reconcile: "Reconciliation", liquidity: "Liquidity", payout: "Payout", tranche: "Tranche hold", sponsor: "Sponsor pool" };
+const ALERT_TITLE: Record<string, string> = { reconcile: "Reconciliation", liquidity: "Liquidity", payout: "Payout", tranche: "Tranche hold", sponsor: "Sponsor pool", storage: "Disk space" };
 /** Operator wording: hub-side states, not the builder's "returned to you". */
 const OPS_TRANCHE: Record<string, string> = { requested: "Requested", received: "Received, held", settled: "Settled", cancelled: "Cancelled", expired: "Expired", failed: "Failed" };
 const TRANCHE_ORDER = ["requested", "received", "settled", "cancelled", "expired", "failed"];
@@ -47,6 +47,8 @@ export function Ops() {
     </div>
   );
 }
+
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 function OpsView({ o }: { o: OpsOverviewDto }) {
   const local = toBig(o.hub.localShannons);
@@ -83,13 +85,13 @@ function OpsView({ o }: { o: OpsOverviewDto }) {
             </span>
             <div className="stack stack-1">
               <h2 id="recordings-h" className="h-card">
-                Delete a recording
+                Delete a file
               </h2>
               <p className="small ink-2">Deletion on request, by the evidence hash the tester sends.</p>
             </div>
           </div>
           <Link to="/ops/recordings" className="btn btn-sm">
-            Find a recording
+            Find a file
             <Icon name="arrowRight" size={15} />
           </Link>
         </section>
@@ -160,6 +162,16 @@ function OpsView({ o }: { o: OpsOverviewDto }) {
               Hub funds for new channels:{" "}
               <strong className="num">{o.hubFunds ? `${o.hubFunds.channelsLeft} more (${(Number(BigInt(o.hubFunds.shannons) / 100_000_000n)).toLocaleString("en-US")} CKB)` : "Not watched"}</strong>
             </div>
+            {o.storage ? (
+              <div className="small ink-2">
+                Disk:{" "}
+                <strong className="num" style={o.storage.acceptsUploads ? undefined : { color: "var(--danger)" }}>
+                  {gb(o.storage.freeBytes)} free of {gb(o.storage.totalBytes)}
+                  {o.storage.acceptsUploads ? "" : ", uploads refused"}
+                </strong>
+                , {o.storage.files.toLocaleString("en-US")} {o.storage.files === 1 ? "file" : "files"} from testers ({gb(o.storage.filesBytes)})
+              </div>
+            ) : null}
           </div>
         </section>
 

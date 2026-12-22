@@ -33,6 +33,9 @@ import { reviewTimeoutsJob } from "./workers/review-timeouts.js";
 import { claimExpiryJob } from "./workers/claim-expiry.js";
 import { campaignCloserJob } from "./workers/campaign-closer.js";
 import { evidenceRetentionJob } from "./workers/evidence-retention.js";
+import { mediaCopiesJob } from "./workers/media-copies.js";
+import { Ffmpeg } from "./services/media.js";
+import { storageJob } from "./services/storage.js";
 import { scriptToAddress } from "@fiber-pay/sdk";
 import { PORTS } from "./config/ports.js";
 import type { Ctx } from "./context.js";
@@ -93,11 +96,13 @@ const ctx: Ctx = {
   hubFunds,
   rpcStats: () => rpc.stats,
   funding: tranches,
+  media: await Ffmpeg.detect(),
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
 const app = await buildApp(ctx, [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
+if (!ctx.media) app.log.warn("ffmpeg is not installed: recording lengths come from the browser and iPhone recordings are not converted");
 await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
 
 const runner = new JobRunner((msg, err) => app.log.error({ err }, msg));
@@ -112,6 +117,8 @@ if (env.PROBA_WORKERS === "1") {
     claimExpiryJob(ctx),
     campaignCloserJob(ctx),
     evidenceRetentionJob(ctx),
+    mediaCopiesJob(ctx),
+    storageJob(ctx),
     ...(custody ? [{ name: "custody-credits", everyMs: 5000, run: () => custody.refresh() }] : []),
     ...(demoFunder ? [{ name: "demo-funder", everyMs: 30_000, run: () => demoFunder.run() }] : []),
     ...(hubFunds ? [{ name: "hub-funds", everyMs: 60_000, run: () => hubFunds.refresh() }] : []),
@@ -124,6 +131,7 @@ const shutdown = async () => {
     app.log.error("shutdown took over 20 s, exiting");
     process.exit(1);
   }, 20_000).unref();
+  ctx.media?.stop();
   await runner.stop();
   await app.close();
   await db.destroy();

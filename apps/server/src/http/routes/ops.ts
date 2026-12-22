@@ -11,6 +11,7 @@ import { submissionDetails } from "../../services/submission-view.js";
 import { appendLedger } from "../../services/ledger.js";
 import { badRequest, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
+import { storageOverview } from "../../services/storage.js";
 import { idParam } from "./params.js";
 
 const countBy = (rows: Array<{ status: string; n: string | number | bigint }>) => Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
@@ -48,7 +49,8 @@ async function overview(ctx: Ctx): Promise<OpsOverviewDto> {
   }
   const funds = ctx.hubFunds?.snapshot();
   const hubFunds = funds && funds.shannons !== null && funds.channelsLeft !== null ? { shannons: funds.shannons.toString(), channelsLeft: funds.channelsLeft } : null;
-  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, openAppeals: Number(appeals.n) };
+  const storage = await storageOverview(ctx).catch(() => null);
+  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, storage, openAppeals: Number(appeals.n) };
 }
 
 export function opsRoutes(app: FastifyInstance, ctx: Ctx): void {

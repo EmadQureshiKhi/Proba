@@ -3,11 +3,13 @@
  * The recording opens on Proba's full-screen session code, then the tester switches to the app tab.
  */
 import { useEffect, useReducer, useRef, useState } from "react";
+import { MAX_RECORDING_BYTES, span } from "@proba/shared";
 import { uploadEvidence, type UploadHandle } from "../../api/upload";
+import { tester } from "../../api/endpoints";
 import { errorMessage } from "../../api/errors";
 import { sha256OfBlob } from "../../lib/evidence";
 import { fmtTimer, shortHash } from "../../lib/format";
-import { RecorderError, canRecordScreen, checkDuration, readVideoDuration, recordingGuard, startScreenRecording, uploadContentType, type DurationRule, type ScreenRecording } from "../../lib/recorder";
+import { RecorderError, canRecordScreen, checkDuration, isAppleMobile, readVideoDuration, recordingGuard, startScreenRecording, uploadContentType, type DurationRule, type ScreenRecording } from "../../lib/recorder";
 import { captureReducer, initialCapture, type Uploaded } from "../../lib/recorderMachine";
 import { Icon } from "../../ui/Icon";
 import { Banner } from "../../ui/States";
@@ -43,6 +45,7 @@ export function Capture({
   const [overlay, setOverlay] = useState<"off" | "choose" | "hold" | "go">("off");
   const [now, setNow] = useState(() => performance.now());
   const [surfaceWarning, setSurfaceWarning] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   // Tick the timer while recording.
@@ -131,6 +134,12 @@ export function Capture({
 
   async function onFile(file: File | undefined) {
     if (!file) return;
+    // Before anything is read: hashing a file that cannot be sent only drains the phone.
+    if (file.size > MAX_RECORDING_BYTES) {
+      dispatch({ type: "fail", message: `This file is ${megabytes(file.size)}. Recordings are limited to ${megabytes(MAX_RECORDING_BYTES)}: trim it, or record again at a lower quality.` });
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
     dispatch({ type: "processing" });
     try {
       const [durationS, sha256] = await Promise.all([readVideoDuration(file), sha256OfBlob(file)]);
@@ -148,7 +157,8 @@ export function Capture({
     if (s.kind !== "review" || !s.clip.check.ok) return;
     const clip = s.clip;
     dispatch({ type: "upload" });
-    const h = uploadEvidence(claimId, clip.blob, { contentType: clip.contentType, durationS: clip.durationS, proofId, onProgress: (f) => dispatch({ type: "progress", fraction: f }) });
+    setWaiting(false);
+    const h = uploadEvidence(claimId, clip.blob, { contentType: clip.contentType, sha256: clip.sha256, durationS: clip.durationS, proofId, onWaiting: setWaiting, onProgress: (f) => dispatch({ type: "progress", fraction: f }) });
     upload.current = h;
     try {
       const res = await h.promise;
@@ -166,7 +176,11 @@ export function Capture({
     }
   }
 
+  /** Replaced before it was submitted, so nobody needs the uploaded file any more. */
+  const withdraw = (u: Uploaded) => void tester.withdrawFile(u.uploadId).catch(() => undefined);
+
   function redo() {
+    if (s.kind === "uploaded") withdraw(s.result);
     onCleared();
     dispatch({ type: "reset" });
     if (fileInput.current) fileInput.current.value = "";
@@ -189,6 +203,7 @@ export function Capture({
             type="button"
             className="btn btn-ghost"
             onClick={() => {
+              withdraw(earlier);
               setEarlier(null);
               onCleared();
             }}
@@ -227,6 +242,12 @@ export function Capture({
                     Record {rule.minS < 60 ? `${rule.minS} s` : fmtTimer(rule.minS)} to {fmtTimer(rule.maxS)}.{withMic ? " Your microphone records too, so say what you think." : ""}
                   </span>
                 </li>
+                <li>
+                  <Icon name="eye" size={18} />
+                  <span>
+                    <strong>The builder sees everything on the screen.</strong> Close messages, email and other tabs first, and turn off notifications.
+                  </span>
+                </li>
               </ul>
               {s.error ? <Banner tone={surfaceWarning ? "warn" : "danger"}>{s.error}</Banner> : null}
               <div className="row row-3">
@@ -241,7 +262,7 @@ export function Capture({
               <p className="xsmall muted">Your recording is shared only with the builder and kept for 30 days after the campaign closes. Only its hash is public.</p>
             </>
           ) : (
-            <UploadPath code={sessionCode} rule={rule} desktop={desktop} error={s.error} fileInput={fileInput} onFile={(f) => void onFile(f)} onRecordInstead={() => dispatch({ type: "mode", mode: "record" })} />
+            <UploadPath code={sessionCode} rule={rule} withMic={withMic} desktop={desktop} error={s.error} fileInput={fileInput} onFile={(f) => void onFile(f)} onRecordInstead={() => dispatch({ type: "mode", mode: "record" })} />
           )}
         </div>
       ) : null}
@@ -304,12 +325,17 @@ export function Capture({
       {s.kind === "review" || s.kind === "uploading" || s.kind === "uploaded" ? (
         <div className="stack stack-4">
           <div className="video-frame preview-frame">
-            <video src={s.clip.url} controls playsInline preload="metadata" aria-label="Your recording" />
+            {s.clip.check.ok && s.clip.check.unread ? (
+              <span className="small preview-none">This browser cannot play this file. Proba reads it once it is uploaded, and makes a copy the builder can watch.</span>
+            ) : (
+              // The time makes phones draw the first frame instead of a black box.
+              <video src={`${s.clip.url}#t=0.1`} controls playsInline preload="metadata" aria-label="Your recording" />
+            )}
           </div>
           <dl className="clip-facts">
             <div>
               <dt>Length</dt>
-              <dd className="num">{s.clip.durationS !== null ? fmtTimer(s.clip.durationS) : "Unknown"}</dd>
+              <dd className="num">{s.clip.durationS !== null ? fmtTimer(s.clip.durationS) : "Read after upload"}</dd>
             </div>
             <div>
               <dt>Size</dt>
@@ -323,7 +349,7 @@ export function Capture({
             </div>
           </dl>
           {!s.clip.check.ok ? (
-            <Banner tone="danger" title={s.clip.check.code === "too_short" ? "Too short for this step" : s.clip.check.code === "too_long" ? "Too long for this step" : "Length unknown"}>
+            <Banner tone="danger" title={s.clip.check.code === "too_short" ? "Too short for this step" : "Too long for this step"}>
               {s.clip.check.message}
             </Banner>
           ) : null}
@@ -331,18 +357,19 @@ export function Capture({
           {s.kind === "uploading" ? (
             <div className="stack stack-2" role="status" aria-live="polite">
               <div className="row row-between small">
-                <span>Uploading</span>
+                <span>{s.progress >= 1 ? "Checking your recording" : waiting ? "Waiting for your connection" : "Uploading"}</span>
                 <span className="num">{Math.round(s.progress * 100)}%</span>
               </div>
               <div className="progress">
                 <span style={{ width: `${s.progress * 100}%` }} />
               </div>
+              <p className="xsmall muted">{waiting ? "Nothing is lost: it goes on from where it stopped as soon as you are back online." : "Keep this page open. If the connection drops, the upload goes on from where it stopped."}</p>
             </div>
           ) : null}
           {s.kind === "uploaded" ? (
             <div className="uploaded-line" role="status">
               <Icon name="checkCircle" size={18} />
-              Uploaded. The server re-checks the hash and length.
+              Uploaded and checked{s.result.durationS !== null ? `: ${fmtTimer(s.result.durationS)} long` : ""}.
             </div>
           ) : null}
           <div className="row row-3">
@@ -368,9 +395,12 @@ export function Capture({
   );
 }
 
+const megabytes = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+
 function UploadPath({
   code,
   rule,
+  withMic,
   desktop,
   error,
   fileInput,
@@ -379,12 +409,14 @@ function UploadPath({
 }: {
   code: string;
   rule: DurationRule;
+  withMic: boolean;
   desktop: boolean;
   error: string | null;
   fileInput: React.RefObject<HTMLInputElement | null>;
   onFile: (f: File | undefined) => void;
   onRecordInstead: () => void;
 }) {
+  const apple = isAppleMobile();
   return (
     <div className="stack stack-4">
       <div className="code-card">
@@ -393,11 +425,16 @@ function UploadPath({
         <span className="xsmall">Show it at the start of your recording</span>
       </div>
       <ol className="upload-steps small">
-        <li>Start your phone's screen recorder.</li>
+        <li>Turn on Do Not Disturb: the builder sees everything on the screen, messages too.</li>
+        <li>
+          Start your phone's screen recorder.{" "}
+          {apple ? "Swipe down from the top right corner and tap the round record button. If it is missing, add Screen Recording to Control Center in Settings." : "Swipe down twice from the top and tap Screen record."}
+          {withMic ? (apple ? " Press and hold it first to turn on the microphone." : " Choose to record the microphone.") : ""}
+        </li>
         <li>Show this code for 3 seconds.</li>
         <li>Open the app and do the step. Keep the address bar visible if it is a website.</li>
         <li>
-          Stop after {rule.minS < 60 ? `${rule.minS} s` : fmtTimer(rule.minS)} to {fmtTimer(rule.maxS)}, then choose the file below.
+          Stop after {span(rule.minS)} to {span(rule.maxS)}, come back here and choose the file.
         </li>
       </ol>
       {error ? <Banner tone="danger">{error}</Banner> : null}
@@ -405,7 +442,7 @@ function UploadPath({
         <input ref={fileInput} type="file" accept="video/*" onChange={(e) => onFile(e.target.files?.[0])} />
         <Icon name="upload" size={22} />
         <span className="strong">Choose a recording</span>
-        <span className="xsmall muted">MP4, WebM or MOV from your screen recorder</span>
+        <span className="xsmall muted">MP4, MOV or WebM, up to {megabytes(MAX_RECORDING_BYTES)}</span>
       </label>
       {desktop ? (
         <button type="button" className="link-btn small" onClick={onRecordInstead}>

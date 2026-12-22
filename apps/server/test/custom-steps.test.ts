@@ -1,6 +1,5 @@
 /** Custom steps end to end over HTTP: writing them, doing them, every refusal, and who is paid when. */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
 import {
   MAX_WRONG_ANSWERS,
   customEvidenceSha256,
@@ -20,7 +19,7 @@ import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
 import { SampleMerchant } from "../src/services/merchant.js";
 import { mcpRoutes } from "../src/http/routes/mcp.js";
 import { runReviewTimeouts } from "../src/workers/review-timeouts.js";
-import { ALL_ROUTES, CKB, call, claim, createDraft, enroll, errorCode, liveCampaign, makeTester, setup, testerInvoice, upload, type Res, type TestEnv, type Tester, type User } from "./fixtures.js";
+import { ALL_ROUTES, CKB, call, claim, createDraft, enroll, errorCode, fakeWebm, liveCampaign, makeTester, setup, testerInvoice, upload, type Res, type TestEnv, type Tester, type User } from "./fixtures.js";
 
 const APP_NODE = `02${"d".repeat(64)}`;
 const HOUR = 3600;
@@ -69,7 +68,7 @@ async function joined(c: BuilderCampaignDto): Promise<Tester> {
 // ---------- Handing in ----------
 
 function partOf(p: SubmittedProof, config: ProofConfig, hashes: Record<string, string>): EvidencePart {
-  if (config.type === "recording") return { id: p.id, type: "recording", sha256: (p.uploadIds ?? []).map((id) => hashes[id]!) };
+  if (config.type === "recording" || config.type === "screenshot") return { id: p.id, type: config.type, sha256: (p.uploadIds ?? []).map((id) => hashes[id]!) };
   if (config.type === "payment") return { id: p.id, type: "payment", ...p.payment! };
   return { id: p.id, type: config.type, value: p.text ?? "" };
 }
@@ -319,7 +318,7 @@ describe("single-use codes", () => {
 describe("recordings", () => {
   const two = () => live([step([recording("p1", 10, 60), recording("p2", 20, 90)])]);
 
-  async function record(t: Tester, claimId: string, proof: string, durationS: number, data: Buffer = randomBytes(512)) {
+  async function record(t: Tester, claimId: string, proof: string, durationS: number, data: Buffer = fakeWebm(512)) {
     const r = await upload(env.h, t, claimId, data, { durationS, proof });
     if (r.status !== 201) throw new Error(r.raw);
     return r.body;
@@ -356,29 +355,30 @@ describe("recordings", () => {
     const c = await two();
     const t = await joined(c);
     const cl = await claim(env.h, t, c.steps[0]!.id);
-    expect(errorCode(await upload(env.h, t, cl.id, randomBytes(64), { durationS: 15 }))).toBe("no_recording");
-    expect(errorCode(await upload(env.h, t, cl.id, randomBytes(64), { durationS: 15, proof: "p3" }))).toBe("no_recording");
-    const same = randomBytes(512);
+    expect(errorCode(await upload(env.h, t, cl.id, fakeWebm(64), { durationS: 15 }))).toBe("no_recording");
+    expect(errorCode(await upload(env.h, t, cl.id, fakeWebm(64), { durationS: 15, proof: "p3" }))).toBe("no_recording");
+    const same = fakeWebm(512);
     const a = await record(t, cl.id, "p1", 25, same);
     const b = await record(t, cl.id, "p2", 25, same);
-    const short = await record(t, cl.id, "p2", 12);
-    const hashes = { [a.uploadId]: a.sha256, [b.uploadId]: b.sha256, [short.uploadId]: short.sha256 };
+    const short = await upload(env.h, t, cl.id, fakeWebm(512), { durationS: 12, proof: "p2" });
+    expect(short.status).toBe(422);
+    expect(message(short)).toBe("This recording is 12 seconds long. This step needs at least 20 seconds.");
+    const hashes = { [a.uploadId]: a.sha256, [b.uploadId]: b.sha256 };
     expect(errorCode(await submit(t, c, c.steps[0]!, cl.id, [{ id: "p1", uploadIds: [a.uploadId] }, { id: "p2", uploadIds: [b.uploadId] }], hashes))).toBe("same_file_twice");
-    expect(message(await submit(t, c, c.steps[0]!, cl.id, [{ id: "p1", uploadIds: [a.uploadId] }, { id: "p2", uploadIds: [short.uploadId] }], hashes))).toMatch(/20 to 90 seconds/);
   });
 
   it("copied from anyone, in any proof, are rejected as duplicates and never paid", async () => {
     const c = await two();
     const [t, copycat] = [await joined(c), await joined(c)];
-    const file = randomBytes(512);
+    const file = fakeWebm(512);
     const send = async (who: Tester, first: Buffer, second: Buffer) => {
       const cl = await claim(env.h, who, c.steps[0]!.id);
       const a = await record(who, cl.id, "p1", 25, first);
       const b = await record(who, cl.id, "p2", 25, second);
       return submit(who, c, c.steps[0]!, cl.id, [{ id: "p1", uploadIds: [a.uploadId] }, { id: "p2", uploadIds: [b.uploadId] }], { [a.uploadId]: a.sha256, [b.uploadId]: b.sha256 });
     };
-    expect((await send(t, file, randomBytes(512))).body.status).toBe("pending_review");
-    const copy = await send(copycat, randomBytes(512), file);
+    expect((await send(t, file, fakeWebm(512))).body.status).toBe("pending_review");
+    const copy = await send(copycat, fakeWebm(512), file);
     expect(copy.body).toMatchObject({ status: "rejected", reasonCode: "duplicate_evidence", decidedBy: "automatic" });
     expect(await paid(copy.body.id)).toEqual([]);
   });

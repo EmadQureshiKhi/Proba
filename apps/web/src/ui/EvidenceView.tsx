@@ -1,25 +1,37 @@
 import { PROOF_LABELS, STEP_RULES, parseLink, type ProofFileDto, type SubmissionDto, type SubmittedProofDto } from "@proba/shared";
+import { useEffect } from "react";
 import { fmtDate, fmtTimer } from "../lib/format";
 import { Hash } from "./Copy";
 import { Icon } from "./Icon";
 import { MockTag } from "./Status";
 
+/** Recordings browsers cannot play are copied after they arrive: look again until each copy is there. */
+export function useReloadWhilePreparing(subs: SubmissionDto[] | undefined, reload: () => Promise<void>) {
+  const waiting = subs?.some((s) => s.evidencePreparing || s.proofs?.some((p) => p.files?.some((f) => f.preparing))) ?? false;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => void reload(), 4000);
+    return () => clearInterval(t);
+  }, [waiting, reload]);
+}
+
 type Deleted = NonNullable<SubmissionDto["evidenceDeleted"]>;
 
 /** One line on why and when a recording was deleted, the same on every screen. */
-export function recordingDeletedTitle(d: Deleted): string {
-  if (d.reason === "request") return "This recording was deleted on request";
-  if (d.reason === "retention") return "This recording was deleted 30 days after the campaign closed";
-  return "This recording was deleted";
+export function recordingDeletedTitle(d: Deleted, what = "This recording"): string {
+  if (d.reason === "request") return `${what} ${were(what)} deleted on request`;
+  if (d.reason === "retention") return `${what} ${were(what)} deleted 30 days after the campaign closed`;
+  return `${what} ${were(what)} deleted`;
 }
+const were = (what: string) => (what.startsWith("These") ? "were" : "was");
 
 /** Shown where the video would play once its file is gone. The hash, and so the proof, stays. */
-export function RecordingDeleted({ deleted, compact = false }: { deleted: Deleted; compact?: boolean }) {
+export function RecordingDeleted({ deleted, compact = false, what }: { deleted: Deleted; compact?: boolean; what?: string }) {
   return (
     <div className={`recording-deleted${compact ? " compact" : ""}`} role="note">
       <Icon name="trash" size={compact ? 16 : 18} />
       <div>
-        <div className="strong">{recordingDeletedTitle(deleted)}</div>
+        <div className="strong">{recordingDeletedTitle(deleted, what)}</div>
         <div className="xsmall ink-2">Deleted {fmtDate(deleted.at)}. Its evidence hash stays on the public report and the ledger.</div>
       </div>
     </div>
@@ -70,7 +82,7 @@ function ProofsView({ s, proofs }: { s: SubmissionDto; proofs: SubmittedProofDto
             </span>
             <h3 className="proof-view-title">{p.label}</h3>
           </div>
-          {p.files?.map((f) => <ProofVideo key={f.uploadId} file={f} who={s.testerName} />)}
+          {p.type === "screenshot" ? <ProofPictures files={p.files ?? []} who={s.testerName} /> : p.files?.map((f) => <ProofVideo key={f.uploadId} file={f} who={s.testerName} />)}
           {p.type === "text" ? <blockquote className="proof-answer pre-wrap">{p.text}</blockquote> : null}
           {p.type === "link" && p.text ? <ProofLink url={p.text} /> : null}
           {p.payment ? (
@@ -95,17 +107,59 @@ function ProofsView({ s, proofs }: { s: SubmissionDto; proofs: SubmittedProofDto
           ) : null}
         </section>
       ))}
-      {proofs.some((p) => p.files?.some((f) => f.url)) ? <p className="xsmall muted">Check that each recording shows the one-time code.</p> : null}
+      {proofs.some((p) => p.files?.some((f) => f.url)) ? <p className="xsmall muted">Check that the one-time code is visible: it shows the evidence is this tester's and new.</p> : null}
     </div>
   );
 }
 
 function ProofVideo({ file, who }: { file: ProofFileDto; who: string }) {
   if (file.deleted) return <RecordingDeleted deleted={file.deleted} />;
+  return <Player url={file.url} preparing={file.preparing} who={who} />;
+}
+
+/** A recording, once every browser can play it, and the file exactly as handed in, whose hash is the evidence. */
+export function Player({ url, preparing = false, who }: { url: string | null; preparing?: boolean; who: string }) {
   return (
-    <div className="video-frame">
-      {file.url ? <video src={file.url} controls preload="metadata" playsInline aria-label={`Recording from ${who}`} /> : <span className="small">The recording is not available.</span>}
+    <div className="stack stack-2">
+      <div className="video-frame">
+        {!url ? (
+          <span className="small">The recording is not available.</span>
+        ) : preparing ? (
+          <span className="small preview-none" role="status">
+            <span className="spinner" aria-hidden="true" />
+            Making a copy that plays in every browser. A long recording takes a few minutes.
+          </span>
+        ) : (
+          // The new address loads the copy once it is there; the time draws the first frame on phones.
+          <video src={`${url}#t=0.1`} controls preload="metadata" playsInline aria-label={`Recording from ${who}`} />
+        )}
+      </div>
+      {url?.startsWith("/api/") ? (
+        <a className="link-btn xsmall self-start" href={`${url}?original=1`} download>
+          Download the original file
+        </a>
+      ) : null}
     </div>
+  );
+}
+
+function ProofPictures({ files, who }: { files: ProofFileDto[]; who: string }) {
+  const gone = files.find((f) => f.deleted);
+  if (gone) return <RecordingDeleted deleted={gone.deleted!} what={files.length > 1 ? "These pictures" : "This picture"} />;
+  return (
+    <ul className={`proof-pictures${files.length === 1 ? " one" : ""}`}>
+      {files.map((f, i) => (
+        <li key={f.uploadId}>
+          {f.url ? (
+            <a href={f.url} target="_blank" rel="noreferrer" aria-label={`Open picture ${i + 1} from ${who} in full size`}>
+              <img src={f.url} alt={`Picture ${i + 1} from ${who}`} width={f.width ?? undefined} height={f.height ?? undefined} />
+            </a>
+          ) : (
+            <span className="small">The picture is not available.</span>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -136,13 +190,7 @@ function BuiltInEvidence({ s }: { s: SubmissionDto }) {
         {s.evidenceDeleted ? (
           <RecordingDeleted deleted={s.evidenceDeleted} />
         ) : (
-          <div className="video-frame">
-            {s.evidenceUrl ? (
-              <video src={s.evidenceUrl} controls preload="auto" playsInline aria-label={`Recording from ${s.testerName}`} />
-            ) : (
-              <span className="small">The recording is not available.</span>
-            )}
-          </div>
+          <Player url={s.evidenceUrl} preparing={s.evidencePreparing} who={s.testerName} />
         )}
         <div className="evidence-chips">
           <span className="chip">

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
 import type { BuilderCampaignDto, ReportDto } from "@proba/shared";
-import { call, createDraft, enroll, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type Tester, type TestEnv, type User } from "./fixtures.js";
+import { call, createDraft, enroll, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type Tester, type TestEnv, type User } from "./fixtures.js";
 import { verifyLedger } from "../src/services/ledger.js";
 import { testerLabels } from "../src/services/pseudonym.js";
 
@@ -25,7 +24,7 @@ beforeAll(async () => {
   ];
   for (const [i, t] of testers.entries()) await enroll(env.h, t, live.id, i === 0 ? { "cf-ipcountry": "KE" } : {});
   const step = stepOf(live, "first_run");
-  const shared = randomBytes(1000);
+  const shared = fakeWebm(1000);
   const [a, b, c, d] = testers as [Tester, Tester, Tester, Tester];
   ids.paidA = (await recordAndSubmit(env.h, a, live, step, { durationS: 90, data: shared })).res.body.id;
   ids.paidB = (await recordAndSubmit(env.h, b, live, step, { durationS: 90 })).res.body.id;

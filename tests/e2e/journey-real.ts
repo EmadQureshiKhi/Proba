@@ -10,6 +10,7 @@
  *   budget-change: npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>   (too big a budget, change it, reword, delete)
  *   partner-pay: npx tsx tests/e2e/journey-real.ts partner-pay   (an app with its own node: paste its invoice, pay both ways; local stack)
  *   custom: npx tsx tests/e2e/journey-real.ts custom   (a campaign from scratch: own steps, proofs, codes, reviews and an appeal; local stack)
+ *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -17,7 +18,7 @@
 import { chromium, devices, expect, type BrowserContext, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LabUser, appInvoice, fundHolds, labCampaign, nodePubkey, payFrom } from "./lab.js";
 
@@ -376,7 +377,7 @@ async function builderSetup(appPubkey: string, spec: CampaignSpec = {}) {
   const prices = spec.prices ?? ["0.50"];
   for (const [i, v] of prices.entries()) await page.getByLabel("Pay per approved step").nth(i).fill(v);
   for (const [i, v] of (spec.times ?? []).entries()) await page.getByLabel("Times per tester").nth(i).fill(v);
-  const demo = page.getByRole("switch");
+  const demo = page.getByRole("switch", { name: /Demo clock/ });
   if (!(await demo.isChecked())) await demo.check();
   await snap(page, "b-editor");
   await page.getByRole("button", { name: "Save and fund" }).click();
@@ -459,7 +460,7 @@ async function budgetChange(appPubkey: string) {
   // spendable) locks the first and cannot fit the second, the mixed case a builder actually meets.
   await page.getByLabel("How many testers").fill("8");
   await page.getByLabel("Pay per approved step").first().fill("0.30");
-  const demo = page.getByRole("switch");
+  const demo = page.getByRole("switch", { name: /Demo clock/ });
   if (!(await demo.isChecked())) await demo.check();
   await page.getByRole("button", { name: "Save and fund" }).click();
   await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible({ timeout: 30_000 });
@@ -1210,8 +1211,144 @@ async function custom() {
   await b.ctx.close();
 }
 
+/** An iPhone's screen recording: HEVC in a MOV file, large enough to go up in parts, and different every run. */
+function phoneRecording(): string {
+  const out = path.join(OUT, `phone-${randomUUID()}.mov`);
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=1280x720:rate=30:duration=12,noise=alls=40:allf=t:all_seed=${Math.floor(Math.random() * 1e6)}`, "-f", "lavfi", "-i", "sine=frequency=300:duration=12", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-b:v", "9M", "-tag:v", "hvc1", "-c:a", "aac", "-shortest", out]);
+  return out;
+}
+
+/** A photo as a phone saves it, with the place it was taken in its details. */
+function withPlace(jpeg: Buffer): Buffer {
+  const details = Buffer.from("Exif\0\0II*\0GPSLatitude 24.8607 N", "latin1");
+  const head = Buffer.from([0xff, 0xe1, 0, details.length + 2]);
+  return Buffer.concat([jpeg.subarray(0, 2), head, details, jpeg.subarray(2)]);
+}
+
+/**
+ * Files as proof: an iPhone recording whose upload is cut off, goes on after a reload and is copied so every browser
+ * plays it, and pictures that lose their hidden details. The builder sees them all, pays, and the tester deletes them.
+ */
+async function media() {
+  const c = await labCampaign({
+    title: "Journey: files as proof",
+    steps: [
+      {
+        kind: "custom",
+        title: "Show the game and the score",
+        instructions: "Play one game, record it and take pictures of the score.",
+        priceUsd: 0.1,
+        maxPerTester: 1,
+        custom: {
+          doneRule: "The recording and the pictures show the same score.",
+          proofs: [
+            { id: "p1", type: "recording", label: "The game", minS: 10, maxS: 30, voice: false },
+            { id: "p2", type: "screenshot", label: "The score", min: 2, max: 3, showCode: true },
+          ],
+          review: "builder",
+          claimWindowS: 7200,
+          reviewWindowS: 86_400,
+          device: "any",
+          daily: false,
+        },
+      },
+    ],
+  });
+  const { ctx, page } = await joinCampaign(c.slug, "media-tester", "Files Tester");
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: Show the game and the score" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+
+  // The connection breaks after the first part and stays away.
+  const file = phoneRecording();
+  const offsets: number[] = [];
+  page.on("request", (r) => r.method() === "PUT" && offsets.push(Number(new URL(r.url()).searchParams.get("offset"))));
+  const isPart = (u: URL) => /\/uploads\/[^/]+$/.test(u.pathname) && Number(u.searchParams.get("offset")) > 0;
+  await page.route(isPart, (r) => r.abort());
+  await chooseUpload(page);
+  const video = page.locator('input[type=file][accept*="video"]');
+  await video.setInputFiles(file);
+  await page.getByRole("button", { name: "Upload recording" }).click({ timeout: 60_000 });
+  await expect(page.getByText("Waiting for your connection")).toBeVisible({ timeout: 60_000 });
+  await snap(page, "me-t-connection-lost");
+  await page.unroute(isPart);
+  await page.reload();
+  await waitWalletReady(page);
+  offsets.length = 0;
+  await chooseUpload(page);
+  await video.setInputFiles(file);
+  await page.getByRole("button", { name: "Upload recording" }).click({ timeout: 60_000 });
+  await expect(page.getByText(/Uploaded and checked/)).toBeVisible({ timeout: 120_000 });
+  if (!(offsets[0]! > 0)) throw new Error(`the upload started again from ${offsets[0]}`);
+  console.log(`  ${(statSync(file).size / 1e6).toFixed(1)} MB recording: cut off, then went on from ${(offsets[0]! / 1e6).toFixed(1)} MB after a reload`);
+
+  const pictures = page.locator('input[type=file][accept*="image/png"]');
+  await pictures.setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: Buffer.from("not a picture") });
+  await expect(page.getByText(/Proba cannot read this file as a picture/)).toBeVisible();
+  const photo = withPlace(await page.screenshot({ type: "jpeg", quality: 80 }));
+  await pictures.setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: photo });
+  await expect(page.getByText("1 added, at least 2 needed.")).toBeVisible({ timeout: 30_000 });
+  // The second one is pasted, the third dropped by mistake and removed.
+  const paste = async (png: Buffer) =>
+    page.evaluate((b64) => {
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], "pasted.png", { type: "image/png" }));
+      document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png.toString("base64"));
+  await page.mouse.wheel(0, 300);
+  await paste(await page.screenshot());
+  await expect(page.getByText("2 added, up to 3.")).toBeVisible({ timeout: 30_000 });
+  await page.mouse.wheel(0, 300);
+  await paste(await page.locator(".shots").screenshot());
+  await expect(page.getByText("3 added, up to 3.")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Remove picture 3" }).click();
+  await expect(page.getByText("2 added, up to 3.")).toBeVisible();
+  await page.reload();
+  await waitWalletReady(page);
+  await expect(page.getByText("2 added, up to 3.")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => page.locator(".shot img").evaluateAll((all) => all.every((i) => (i as HTMLImageElement).naturalWidth > 0)), { timeout: 30_000 }).toBe(true);
+  await snap(page, "me-t-ready");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+
+  const b = await labPage(c.builder, "media-builder");
+  await b.page.goto(`${BASE}/build/${c.id}/review`);
+  await b.page.locator("button.review-item").first().click();
+  const player = b.page.locator("video");
+  await expect(player).toBeVisible({ timeout: 90_000 });
+  await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => b.page.locator(".proof-pictures img").evaluateAll((all) => all.filter((i) => (i as HTMLImageElement).naturalWidth > 0).length), { timeout: 30_000 }).toBe(2);
+  await snap(b.page, "me-b-review");
+  const served = await b.ctx.request.get(new URL((await b.page.locator(".proof-pictures a").first().getAttribute("href"))!, BASE).href);
+  const bytes = await served.body();
+  if (bytes.includes("GPSLatitude") || bytes.length >= photo.length) throw new Error("the photo still carries the place it was taken");
+  const original = await b.ctx.request.get(new URL((await b.page.getByRole("link", { name: "Download the original file" }).getAttribute("href"))!, BASE).href);
+  if (!(await original.body()).equals(readFileSync(file))) throw new Error("the original file is not the one the tester handed in");
+  console.log("  the builder plays the copy, sees both pictures without their place, and can download the original");
+  await b.page.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(page, "My payouts");
+  await expect(page.locator("article.receipt-card").filter({ hasText: "Show the game and the score" })).toBeVisible({ timeout: 60_000 });
+
+  await nav(page, "Submissions");
+  await page.getByRole("button", { name: "Delete files" }).click({ timeout: 30_000 });
+  await page.getByRole("dialog").getByRole("button", { name: "Delete files" }).click();
+  await expect(page.getByText("These files were deleted on request")).toBeVisible({ timeout: 30_000 });
+  await snap(page, "me-t-deleted");
+  const after = await b.ctx.request.get(served.url());
+  if (after.status() !== 410) throw new Error(`a deleted picture answers ${after.status()}`);
+  await b.page.reload();
+  await b.page.getByRole("tab", { name: /Decided/ }).click();
+  await b.page.locator("button.review-item").first().click();
+  await expect(b.page.getByText("These pictures were deleted on request")).toBeVisible({ timeout: 30_000 });
+  console.log("  paid, then deleted by the tester");
+  await Promise.all([ctx.close(), b.ctx.close()]);
+  await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
+else if (mode === "media") await media();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);
 else if (mode === "playpass") await playPass(arg!);

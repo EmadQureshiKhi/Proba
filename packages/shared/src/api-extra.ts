@@ -168,6 +168,8 @@ export interface AppNodeDto {
 export interface OpsEvidenceDto {
   uploadId: string;
   sha256: string;
+  /** A screenshot or photo rather than a recording. */
+  picture: boolean;
   campaignId: string;
   campaignTitle: string;
   stepTitle: string;

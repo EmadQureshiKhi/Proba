@@ -1,6 +1,6 @@
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   CLAIM_WINDOW_S,
   REFERENCE_CKB_USD_RATE,
@@ -24,7 +24,7 @@ import {
   claim,
   enroll,
   errorCode,
-  liveCampaign,
+  fakeWebm, liveCampaign,
   makeTester,
   recordAndSubmit,
   setup,
@@ -85,7 +85,7 @@ async function freshTester(e: TestEnv = env, campaignId = live.id, opts: { node?
 async function prepared(t: Tester, durationS = 90) {
   const fr = stepOf(live, "first_run");
   const c = await claim(env.h, t, fr.id);
-  const data = randomBytes(4096);
+  const data = fakeWebm(4096);
   const up = (await upload(env.h, t, c.id, data, { durationS })).body;
   const inv = testerInvoice(t, live.id, c.id, up.sha256, BigInt(fr.payoutShannons));
   const body = { uploadId: up.uploadId, evidenceSha256: up.sha256, durationS, payoutInvoice: inv.invoice };
@@ -127,14 +127,19 @@ describe("submit", () => {
     expect(errorCode(res)).toBe("hash_mismatch");
   });
 
-  it("rejects a recording outside the step's duration range, using the declared length when the body has none", async () => {
+  it("goes by the length known from the upload, and by the body's own only when the upload has none", async () => {
     const t = await freshTester();
-    const p = await prepared(t, 59);
-    const { durationS: _omit, ...noDuration } = p.body;
-    const header = await submit(env, t, p.c.id, noDuration);
-    expect(errorCode(header)).toBe("duration_out_of_range");
-    expect(errorCode(await submit(env, t, p.c.id, { ...p.body, durationS: 121 }))).toBe("duration_out_of_range");
-    expect((await submit(env, t, p.c.id, { ...p.body, durationS: 60 })).status).toBe(201);
+    const p = await prepared(t);
+    await env.h.db.updateTable("evidence_upload").set({ duration_s: 50 }).where("id", "=", p.body.uploadId as string).execute();
+    const short = await submit(env, t, p.c.id, { ...p.body, durationS: 90 });
+    expect(errorCode(short)).toBe("duration_out_of_range");
+    expect((short.body as unknown as { error: { message: string } }).error.message).toBe("This recording is 50 seconds long. This step needs at least 60 seconds.");
+    await env.h.db.updateTable("evidence_upload").set({ duration_s: null }).where("id", "=", p.body.uploadId as string).execute();
+    const { durationS: _omit, ...unknown } = p.body;
+    expect(errorCode(await submit(env, t, p.c.id, unknown))).toBe("duration_out_of_range");
+    expect(errorCode(await submit(env, t, p.c.id, { ...p.body, durationS: 130 }))).toBe("duration_out_of_range");
+    // Two programs measuring one file may differ by a moment.
+    expect((await submit(env, t, p.c.id, { ...p.body, durationS: 59.4 })).status).toBe(201);
   });
 
   it("requires the recording on recording steps", async () => {
@@ -172,7 +177,7 @@ describe("submit", () => {
     const t = await freshTester(env, live.id, { node: false });
     const fr = stepOf(live, "first_run");
     const c = await claim(env.h, t, fr.id);
-    const up = (await upload(env.h, t, c.id, randomBytes(100), { durationS: 90 })).body;
+    const up = (await upload(env.h, t, c.id, fakeWebm(100), { durationS: 90 })).body;
     const inv = testerInvoice(t, live.id, c.id, up.sha256, BigInt(fr.payoutShannons));
     const res = await submit(env, t, c.id, { uploadId: up.uploadId, evidenceSha256: up.sha256, durationS: 90, payoutInvoice: inv.invoice });
     expect(res.status).toBe(400);
@@ -205,7 +210,7 @@ describe("submit", () => {
     const bugs = await liveCampaign(env.h, builder, { template: "bug_bash" });
     const bug = stepOf(bugs, "bug_report");
     const [a, b] = [await freshTester(env, bugs.id), await freshTester(env, bugs.id)];
-    const data = randomBytes(3000);
+    const data = fakeWebm(3000);
     const first = await recordAndSubmit(env.h, a, bugs, bug, { form: BUG_FORM, data, durationS: 30 });
     expect(first.res.body.status).toBe("pending_review");
     const dup = await recordAndSubmit(env.h, b, bugs, bug, { form: BUG_FORM, data, durationS: 30 });

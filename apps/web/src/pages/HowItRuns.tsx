@@ -8,7 +8,7 @@ const LIVE: Array<[string, string]> = [
   ["Budgets locked, not sent", "Builders pay hold invoices in tranches. Until a tranche settles, the money stays locked in the builder's own channel."],
   ["Refunds at close", "Unused tranches are cancelled, and the unused part of a settled tranche is refunded to the builder's wallet."],
   ["Receipts", "A receipt appears only after Fiber reports the payment as Success. Its payment hash and preimage can be checked by anyone."],
-  ["Evidence hashes", "Recordings are hashed with SHA-256 in your browser, and the hash is written into the payout invoice's description."],
+  ["Evidence hashes", "Recordings and pictures are hashed with SHA-256 in your browser, and the hash is written into the payout invoice's description."],
 ];
 
 const DEMO: Array<[IconName, string, string]> = [

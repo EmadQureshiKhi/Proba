@@ -10,6 +10,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Channel funding uses real testnet CKB, sent from Proba's treasury and claimed from the public testnet faucet.
 - Passkeys are real WebAuthn credentials verified by the server.
 - Evidence is uploaded, hashed (SHA-256) and stored; duplicates are rejected; the hash is bound into the payout invoice.
+- Recordings are measured with `ffprobe`, and those that not every browser plays get a copy that does; the original stays as the evidence.
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)

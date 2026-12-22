@@ -81,7 +81,7 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
         items: [
           { to: "/ops", label: "Overview", icon: "server", end: true },
           { to: "/ops/appeals", label: "Appeals", icon: "flag" },
-          { to: "/ops/recordings", label: "Recordings", icon: "video" },
+          { to: "/ops/recordings", label: "Delete a file", icon: "trash" },
         ],
       },
       LEARN,

@@ -29,11 +29,21 @@ Your review time and the 48 hours for an appeal come on top, and all of it has t
 | Proof | What the tester does | What Proba checks by itself |
 | --- | --- | --- |
 | Screen recording | Records in the page or uploads a file, 5 seconds to 10 minutes, with or without their voice | Length, and that nobody handed in the same file before |
+| Screenshots or photos | Adds 1 to 6 pictures, with their code visible | That it is a real picture nobody handed in before; you look at each one, and a picture that looks like another tester's is pointed out |
 | Written answer | Types a sentence, a number, an email address, or a text in a pattern you set (`AAA-9999`) | The form of the answer |
 | One of your answers | Types the word or number your app shows | That it is on your list |
 | A single-use code | Types the code your app gave them | That it is on your list and unused; each works once |
 | Link | Pastes a web address, on a site you name if you like | The form and the site; Proba never opens the link, you do |
 | Payment in the app | Pays an invoice from your app's own Fiber node | That your node signed the invoice, that it was paid, the amount, and the tester's code |
+
+### What happens to files
+
+- Recordings can be MP4, MOV or WebM, up to 250 MB. Pictures can be PNG, JPEG or WebP, up to 15 MB each.
+- Proba reads the real length of every recording. One that is too short or too long is refused before the tester submits.
+- An iPhone's recording often does not play in other browsers, so Proba makes a copy that does. The original stays, its hash is the evidence, and you can download it.
+- Location and camera details are removed from pictures before they leave the tester's device.
+- A broken upload goes on from where it stopped.
+- Only you, the tester and Proba's operator can open the files. They are deleted 30 days after the campaign closes, and a tester can delete theirs as soon as the step is decided.
 
 "Proba alone" is offered when a proof can only come from doing the step: a payment that carries the tester's code, or single-use codes.
 Your list of answers and codes is never shown to testers, and five wrong answers end that try.
@@ -48,6 +58,8 @@ https://your-app.example/play?proba=K7MPQ4
 ```
 
 - In a recording, the tester shows the code first, so a reviewer knows the recording is theirs and new.
+- In a screenshot, the tester keeps the code beside your app, or writes it on the picture with their phone's markup tool.
+  You can turn this off for a picture that already shows something personal, such as their account name in your app.
 - In a payment, your app puts the code in the description of the invoice it creates.
   That ties the payment to one tester, and Proba can approve the step with nobody looking.
 

@@ -8,6 +8,7 @@ import {
   MAX_WRONG_ANSWERS,
   answerProblem,
   customEvidenceSha256,
+  lengthProblem,
   linkProblem,
   mentionsCode,
   normaliseAnswer,
@@ -23,9 +24,10 @@ import {
 } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import type { Db, Tx } from "../db/index.js";
-import type { Campaign, Claim, ClaimStatus, StepDef, StoredProof } from "../db/types.js";
+import type { Campaign, Claim, ClaimStatus, EvidenceUpload, StepDef, StoredProof } from "../db/types.js";
 import { ApiError, badRequest, conflict } from "../http/errors.js";
 import type { PaymentRules } from "./funding.js";
+import { sameLook } from "./media.js";
 import { isSampleMerchant } from "./sample-merchant.js";
 
 /** Whether a step is done once a day: the built-in daily open, and custom steps marked daily. */
@@ -95,6 +97,27 @@ async function ownFiles(ctx: Ctx, claim: Claim, proof: ProofConfig, ids: string[
   return files.map((f) => f!);
 }
 
+/**
+ * A picture handed in before and saved again has another hash but looks the same. Two people can honestly end on the same
+ * screen, so this is only ever a note for the reviewer.
+ */
+async function copiedPictures(db: Db, claim: Claim, files: Array<Pick<EvidenceUpload, "look">>): Promise<string | null> {
+  if (!files.some((f) => f.look)) return null;
+  const { campaign_id, tester_id } = await db.selectFrom("enrollment").select(["campaign_id", "tester_id"]).where("id", "=", claim.enrollment_id).executeTakeFirstOrThrow();
+  const earlier = await db
+    .selectFrom("evidence_upload as u")
+    .innerJoin("submission as s", "s.id", "u.submission_id")
+    .select(["u.look", "s.tester_id"])
+    .where("s.campaign_id", "=", campaign_id)
+    .where("u.look", "is not", null)
+    .orderBy("u.created_at", "desc")
+    .limit(5000)
+    .execute();
+  const twins = earlier.filter((e) => files.some((f) => f.look && sameLook(f.look, e.look!)));
+  if (!twins.length) return null;
+  return twins.some((t) => t.tester_id !== tester_id) ? "Looks almost the same as a picture another tester handed in, so compare the two" : "Looks almost the same as a picture this tester handed in before";
+}
+
 /** Read and check every proof a custom step asks for. Remote calls only; the transaction re-checks what can race. */
 export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, claim: Claim, handed: SubmittedProof[]): Promise<HandedIn> {
   const checksFirst = reviewModeOf(step.reviewer) !== "builder";
@@ -114,9 +137,8 @@ export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, cl
         if (h.uploadIds?.length !== 1) throw missing();
         const [file] = await ownFiles(ctx, claim, p, h.uploadIds);
         const seconds = file!.duration_s === null ? null : Number(file!.duration_s);
-        if (seconds === null || seconds < p.minS || seconds > p.maxS) {
-          throw badRequest("duration_out_of_range", `${p.label}: the recording must be ${p.minS} to ${p.maxS} seconds long.`, { proof: p.id, minS: p.minS, maxS: p.maxS, durationS: seconds });
-        }
+        const wrongLength = seconds === null ? "Proba could not read how long this recording is. Upload another one." : lengthProblem(seconds, p);
+        if (seconds === null || wrongLength) throw badRequest("duration_out_of_range", `${p.label}: ${wrongLength}`, { proof: p.id, minS: p.minS, maxS: p.maxS, durationS: seconds });
         checks.push({ ok: true, note: `${Math.round(seconds)} seconds long` });
         out.durationS = (out.durationS ?? 0) + seconds;
         if (out.fileHashes.includes(file!.sha256)) throw badRequest("same_file_twice", `${p.label}: this is the same file as another proof. Each proof needs its own recording.`, { proof: p.id });
@@ -124,6 +146,22 @@ export async function readProofs(ctx: Ctx, step: StepDef, campaign: Campaign, cl
         out.fileHashes.push(file!.sha256);
         parts.push({ id: p.id, type: "recording", sha256: [file!.sha256] });
         out.stored.push({ id: p.id, type: p.type, label: p.label, uploadIds: [file!.id], checks });
+        break;
+      }
+      case "screenshot": {
+        const ids = h.uploadIds ?? [];
+        if (new Set(ids).size !== ids.length || ids.length < p.min) throw missing();
+        if (ids.length > p.max) throw badRequest("too_many_files", `${p.label}: hand in ${p.max} at most.`, { proof: p.id });
+        const files = await ownFiles(ctx, claim, p, ids);
+        const hashes = files.map((f) => f.sha256);
+        if (new Set([...out.fileHashes, ...hashes]).size !== out.fileHashes.length + hashes.length) throw badRequest("same_file_twice", `${p.label}: the same picture is here twice. Each one has to be different.`, { proof: p.id });
+        checks.push({ ok: true, note: `${files.length} ${files.length === 1 ? "picture" : "pictures"}, saved without location or camera details` });
+        const copied = await copiedPictures(ctx.db, claim, files);
+        if (copied) checks.push({ ok: false, note: copied });
+        out.uploadIds.push(...files.map((f) => f.id));
+        out.fileHashes.push(...hashes);
+        parts.push({ id: p.id, type: "screenshot", sha256: hashes });
+        out.stored.push({ id: p.id, type: p.type, label: p.label, uploadIds: files.map((f) => f.id), checks });
         break;
       }
       case "text": {

@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import { STEP_KINDS, REJECT_REASON_CODES } from "./steps.js";
-import { CustomStep, SubmittedProof, type ProofConfig, type StepDevice } from "./custom.js";
+import { CustomStep, MAX_RECORDING_BYTES, SubmittedProof, type ProofConfig, type StepDevice } from "./custom.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
 
@@ -214,6 +214,8 @@ export interface SubmissionDto {
   evidenceUrl: string | null;
   /** Set once the recording file is deleted; the hash stays on the report and ledger. Reason null: not recorded. */
   evidenceDeleted: { at: string; reason: "request" | "retention" | "orphan" | null } | null;
+  /** The file is there, but a copy every browser can play is still being made. */
+  evidencePreparing?: boolean;
   durationS: number | null;
   form: Record<string, unknown>;
   sessionCode: string;
@@ -239,9 +241,15 @@ export interface ProofFileDto {
   uploadId: string;
   /** Null once deleted. */
   url: string | null;
+  /** What `url` serves: the copy made for browsers where there is one. `url?original=1` is the file as handed in. */
   mime: string;
   sha256: string;
   durationS: number | null;
+  /** Pictures: their size, so the page does not jump while they load. */
+  width?: number | null;
+  height?: number | null;
+  /** A copy every browser can play is still being made. */
+  preparing?: boolean;
   deleted: { at: string; reason: "request" | "retention" | "orphan" | null } | null;
 }
 export interface SubmittedProofDto {
@@ -289,10 +297,30 @@ export interface ClaimDto {
 /** POST /api/claims/:id/evidence - raw body upload; headers: content-type, x-proba-duration-s. */
 export interface EvidenceUploadDto {
   uploadId: string;
+  /** Hash of the file as stored: a recording exactly as sent, a picture without its location and camera details. */
   sha256: string;
   bytes: number;
+  /** As the server measured it. */
   durationS: number | null;
 }
+
+/**
+ * A large file sent in parts, so a dropped connection costs one part. POST /api/claims/:id/uploads starts one, or finds
+ * the unfinished one for the same file; PUT .../uploads/:uploadId?offset=N adds a part; POST .../finish checks the whole.
+ */
+export const StartUploadBody = z.object({
+  bytes: z.number().int().min(1).max(MAX_RECORDING_BYTES, `Recordings are limited to ${MAX_RECORDING_BYTES / 1024 / 1024} MB.`),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  proof: z.string().max(4).optional(),
+  durationS: z.number().min(0).max(3600).optional(),
+});
+export interface UploadPartsDto {
+  uploadId: string;
+  /** Bytes the server has. The next part starts here. */
+  received: number;
+  partBytes: number;
+}
+export const UPLOAD_PART_BYTES = 4 * 1024 * 1024;
 
 export const BugForm = z.object({
   title: z.string().trim().min(3).max(120),
@@ -387,6 +415,8 @@ export interface OpsOverviewDto {
   sponsorPool: { available: number } | null;
   /** The hub's on-chain funds for new channels and how many more it can open; null where not watched. */
   hubFunds: { shannons: string; channelsLeft: number } | null;
+  /** The disk that holds testers' files. */
+  storage: { freeBytes: number; totalBytes: number; filesBytes: number; files: number; acceptsUploads: boolean } | null;
   /** Operator-route appeals waiting for a decision. */
   openAppeals: number;
 }

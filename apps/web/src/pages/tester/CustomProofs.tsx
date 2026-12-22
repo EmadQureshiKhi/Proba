@@ -20,12 +20,15 @@ import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { Capture } from "./Capture";
 import { PaymentEvidence } from "./PaymentEvidence";
+import { Screenshots } from "./Screenshots";
 
 /** Whether this proof is there and has the right form; what only the server can check comes back after submitting. */
 export function proofReady(p: ProofConfig, v: ProofValue | undefined): boolean {
   switch (p.type) {
     case "recording":
       return Boolean(v?.upload);
+    case "screenshot":
+      return (v?.pictures?.length ?? 0) >= p.min;
     case "payment":
       return Boolean(v?.payment);
     case "text":
@@ -44,6 +47,9 @@ export async function handIn(claimId: string, proofs: ProofConfig[], values: Pro
     if (p.type === "recording") {
       parts.push({ id: p.id, type: "recording", sha256: [v.upload!.sha256] });
       out.push({ id: p.id, uploadIds: [v.upload!.uploadId] });
+    } else if (p.type === "screenshot") {
+      parts.push({ id: p.id, type: "screenshot", sha256: v.pictures!.map((u) => u.sha256) });
+      out.push({ id: p.id, uploadIds: v.pictures!.map((u) => u.uploadId) });
     } else if (p.type === "payment") {
       const paid = normalisePaymentProof(v.payment!);
       parts.push({ id: p.id, type: "payment", ...paid });
@@ -60,7 +66,9 @@ export async function handIn(claimId: string, proofs: ProofConfig[], values: Pro
 /** The tester's one-time code, and where it has to show up. */
 export function CodeCard({ code, proofs }: { code: string; proofs: ProofConfig[] }) {
   const recorded = proofs.some((p) => p.type === "recording");
+  const pictured = proofs.some((p) => p.type === "screenshot" && p.showCode);
   const invoiced = proofs.some((p) => p.type === "payment" && p.requireCode);
+  const show = recorded && pictured ? "Show it at the start of your recording and in a picture" : recorded ? "Show it at the start of your recording" : pictured ? "It has to be visible in your pictures" : null;
   return (
     <section className="card card-pad code-strip" aria-label="Your one-time code">
       <div className="stack stack-1">
@@ -71,10 +79,10 @@ export function CodeCard({ code, proofs }: { code: string; proofs: ProofConfig[]
         </span>
       </div>
       <p className="small ink-2">
-        {recorded && invoiced
-          ? "Show it at the start of your recording. The app gets it when you open it from here, and puts it in the invoice."
-          : recorded
-            ? "Show it at the start of your recording, so the reviewer knows it is yours and new."
+        {show && invoiced
+          ? `${show}. The app gets it when you open it from here, and puts it in the invoice.`
+          : show
+            ? `${show}, so the reviewer knows it is yours and new.`
             : invoiced
               ? "The app gets it when you open it from here, and puts it in the invoice you pay."
               : "The app gets it when you open it from here. If the app asks for a Proba code, this is it."}
@@ -137,6 +145,8 @@ export function ProofCards({
                   onUploaded={(upload) => onChange(p.id, { upload })}
                   onCleared={() => onChange(p.id, {})}
                 />
+              ) : p.type === "screenshot" ? (
+                <Screenshots claimId={claim.id} proof={p} code={claim.sessionCode} initial={v?.pictures ?? []} onChange={(pictures) => onChange(p.id, { pictures })} />
               ) : p.type === "payment" ? (
                 <PaymentEvidence sample={c.sampleMerchant !== false} code={p.requireCode ? claim.sessionCode : null} minCkb={p.minCkb} claimId={claim.id} rate={c.ckbUsdRate} proof={v?.payment ?? null} onProof={(payment) => onChange(p.id, { payment })} />
               ) : (

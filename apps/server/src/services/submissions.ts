@@ -13,6 +13,7 @@ import {
   ReproductionForm,
   STEP_RULES,
   attestationEvidenceSha256,
+  lengthProblem,
   normalisePaymentProof,
   paymentProofEvidenceSha256,
   reviewModeOf,
@@ -84,12 +85,11 @@ async function readRecording(ctx: Ctx, step: StepDef, claim: Claim, body: Submit
     .executeTakeFirst();
   if (!up) throw badRequest("upload_not_found", "Upload the recording for this step first.");
   sameHash(up.sha256, body.evidenceSha256, "uploaded recording");
-  const durationS = body.durationS ?? (up.duration_s === null ? null : Number(up.duration_s));
-  const min = step.min_duration_s ?? limits.minS;
-  const max = step.max_duration_s ?? limits.maxS;
-  if (durationS === null || durationS < min || durationS > max) {
-    throw badRequest("duration_out_of_range", `The recording must be ${min} to ${max} seconds long.`, { minS: min, maxS: max, durationS });
-  }
+  // What the server measured counts; the browser's own number only where it could not measure.
+  const durationS = up.duration_s === null ? (body.durationS ?? null) : Number(up.duration_s);
+  const length = { minS: step.min_duration_s ?? limits.minS, maxS: step.max_duration_s ?? limits.maxS };
+  const wrong = durationS === null ? "Proba could not read how long this recording is. Upload another one." : lengthProblem(durationS, length);
+  if (wrong) throw badRequest("duration_out_of_range", wrong, { ...length, durationS });
   return { ...builtIn(body.evidenceSha256), uploadIds: [up.id], durationS };
 }
 

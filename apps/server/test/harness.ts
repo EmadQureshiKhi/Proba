@@ -15,6 +15,7 @@ import { createSessionToken } from "../src/services/auth.js";
 import type { Ctx } from "../src/context.js";
 import type { AccountRole } from "../src/db/types.js";
 import type { CampaignFunding, PaymentSteps } from "../src/services/funding.js";
+import type { MediaTool } from "../src/services/media.js";
 
 /** Records finalize() calls; tests assert the closer reached it. */
 export class FakeFunding implements CampaignFunding {
@@ -57,7 +58,7 @@ export async function createTestDb(): Promise<{ url: string; drop: () => Promise
   };
 }
 
-export async function createHarness(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps } = {}): Promise<Harness> {
+export async function createHarness(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null } = {}): Promise<Harness> {
   const { url, drop } = await createTestDb();
   const db = createDb(url, 5);
   await migrate(db);
@@ -77,6 +78,7 @@ export async function createHarness(opts: { routes?: RouteModule[]; env?: Record
     ckb: null,
     funding,
     paymentSteps: opts.paymentSteps ?? null,
+    media: opts.media ?? null,
   };
   const app = await buildApp(ctx, opts.routes ?? []);
   return {

@@ -14,6 +14,8 @@ export interface PaidInvoice {
 
 export interface ProofValue {
   upload?: Uploaded;
+  /** Screenshots and photos, in the order the tester added them. */
+  pictures?: Uploaded[];
   text?: string;
   payment?: PaidInvoice;
 }
@@ -35,7 +37,7 @@ export function loadClaimDraft(claim: Pick<ClaimDto, "id" | "expiresAt">): Proof
   const s = read(PREFIX + claim.id);
   if (!s) return {};
   if (s.expiresAt === claim.expiresAt) return s.values;
-  return Object.fromEntries(Object.entries(s.values).map(([id, { upload: _gone, ...rest }]) => [id, rest]));
+  return Object.fromEntries(Object.entries(s.values).map(([id, { upload: _gone, pictures: _too, ...rest }]) => [id, rest]));
 }
 
 export function saveClaimDraft(claim: Pick<ClaimDto, "id" | "expiresAt">, values: ProofValues): void {

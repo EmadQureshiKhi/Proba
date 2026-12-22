@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { BuilderCampaignDto, DeleteRecordingDto, OpsEvidenceDto, ReportDto, SubmissionDetailDto } from "@proba/shared";
-import { BUG_FORM, call, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, sha256, stepOf, type Tester, type TestEnv, type User } from "./fixtures.js";
+import { BUG_FORM, call, enroll, errorCode, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, sha256, stepOf, type Tester, type TestEnv, type User } from "./fixtures.js";
 
 let env: TestEnv;
 let operator: User;
@@ -87,7 +87,7 @@ describe("operator lookup by evidence hash", () => {
   });
 
   it("lists every recording that shares a hash (a rejected duplicate) with its own tester", async () => {
-    const data = randomBytes(3000);
+    const data = fakeWebm(3000);
     const [a, b] = [await tester(), await tester()];
     const first = await firstRun(a, data);
     const dup = await firstRun(b, data);

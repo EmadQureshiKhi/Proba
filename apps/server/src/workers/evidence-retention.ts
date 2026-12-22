@@ -1,11 +1,15 @@
 /**
- * Evidence retention (hourly). Deletes recordings 30 days (campaign time) after their campaign closed, and
- * uploads no submission ever used once their claim is over and a day has passed. Hashes always stay.
+ * Evidence retention (hourly). Deletes files 30 days after their campaign closed, and uploads no submission ever used
+ * once their claim is over and a day has passed. Hashes always stay. Also drops uploads nobody finished, and files on
+ * disk that no row knows (left by a crash between writing and recording).
  */
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
 import { sql } from "kysely";
 import type { Ctx } from "../context.js";
 import { EVIDENCE_RETENTION_S, systemNow, type Now } from "../services/clock.js";
-import { deleteUpload } from "../services/evidence.js";
+import { deleteUpload, removeFile, uploadDir } from "../services/evidence.js";
+import { STALE_UPLOAD_MS, dropUpload } from "../services/uploads.js";
 import type { Job } from "./runner.js";
 
 const BATCH = 500;
@@ -38,7 +42,31 @@ export async function runEvidenceRetention(ctx: Ctx, now: Date): Promise<{ reten
   let orphaned = 0;
   for (const { id } of expired) if (await deleteUpload(ctx, id, "retention", now)) retention++;
   for (const { id } of orphans) if (await deleteUpload(ctx, id, "orphan", now)) orphaned++;
+  const stale = await ctx.db.selectFrom("upload_session").select("id").where("updated_at", "<=", new Date(now.getTime() - STALE_UPLOAD_MS)).limit(BATCH).execute();
+  for (const { id } of stale) await dropUpload(ctx, id);
+  await sweepUnknownFiles(ctx, now);
   return { retention, orphans: orphaned };
+}
+
+/** Files named after an upload (`<id>`, `<id>.part`, `<id>.copy`) that neither table lists, once a day old. */
+async function sweepUnknownFiles(ctx: Ctx, now: Date): Promise<void> {
+  const dir = uploadDir(ctx);
+  const names = (await readdir(dir).catch(() => [])).filter((n) => /^[0-9a-f-]{36}(\.|$)/.test(n));
+  for (let i = 0; i < names.length; i += BATCH) {
+    const batch = names.slice(i, i + BATCH);
+    const ids = [...new Set(batch.map((n) => n.slice(0, 36)))];
+    const [stored, arriving] = await Promise.all([
+      ctx.db.selectFrom("evidence_upload").select("object_key").where("object_key", "in", ids).execute(),
+      ctx.db.selectFrom("upload_session").select("id").where("id", "in", ids).execute(),
+    ]);
+    const known = new Set([...stored.map((r) => r.object_key), ...arriving.map((r) => r.id)]);
+    for (const n of batch) {
+      if (known.has(n.slice(0, 36))) continue;
+      const file = path.join(dir, n);
+      const st = await stat(file).catch(() => null);
+      if (st && now.getTime() - st.mtimeMs > ORPHAN_AFTER_MS) await removeFile(file);
+    }
+  }
 }
 
 export function evidenceRetentionJob(ctx: Ctx, opts: { now?: Now } = {}): Job {

@@ -4,29 +4,23 @@
  * Phones cannot share their screen from Chrome, so they upload a file from the phone's own recorder.
  */
 
+import { lengthProblem } from "@proba/shared";
+
 export interface DurationRule {
   minS: number;
   maxS: number;
 }
 
 export type DurationCheck =
-  | { ok: true }
-  | { ok: false; code: "too_short" | "too_long" | "unknown"; message: string };
+  | { ok: true; /** This browser cannot play the file, so Proba reads its length after the upload. */ unread?: true }
+  | { ok: false; code: "too_short" | "too_long"; message: string };
 
-/** Mirrors the server's duration check so the tester learns before uploading. */
+/** The server's own check, so the tester learns before uploading. Not every browser plays an iPhone's recording. */
 export function checkDuration(durationS: number | null | undefined, rule: DurationRule | null | undefined): DurationCheck {
   if (!rule) return { ok: true };
-  if (durationS === null || durationS === undefined || !Number.isFinite(durationS)) {
-    return { ok: false, code: "unknown", message: "We could not read how long this video is. Try another file or record again." };
-  }
-  // Allow half a second of slack for container rounding.
-  if (durationS + 0.5 < rule.minS) {
-    return { ok: false, code: "too_short", message: `This recording is ${Math.round(durationS)} s. This step needs at least ${rule.minS} s.` };
-  }
-  if (durationS - 0.5 > rule.maxS) {
-    return { ok: false, code: "too_long", message: `This recording is ${Math.round(durationS)} s. This step allows at most ${rule.maxS} s.` };
-  }
-  return { ok: true };
+  if (durationS === null || durationS === undefined || !Number.isFinite(durationS)) return { ok: true, unread: true };
+  const message = lengthProblem(durationS, rule);
+  return message ? { ok: false, code: durationS < rule.minS ? "too_short" : "too_long", message } : { ok: true };
 }
 
 export type GuardState = "too_short" | "ok" | "near_max" | "at_max";
@@ -76,6 +70,7 @@ export function uploadContentType(blobType: string | null | undefined, fileName?
   if (ext === "mov") return "video/quicktime";
   if (ext === "webm") return "video/webm";
   if (ext === "3gp") return "video/3gpp";
+  if (ext === "mkv") return "video/x-matroska";
   return "application/octet-stream";
 }
 
@@ -86,12 +81,16 @@ export function isMobileDevice(): boolean {
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 }
 
+/** iPhones and iPads; an iPad says it is a Mac, and no Mac has a touch screen. */
+export function isAppleMobile(): boolean {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+}
+
 /** What a step for phones or computers only counts this device as. Tablets run phone apps, so they count as phones. */
 export function deviceKind(): "phone" | "desktop" {
   if (isMobileDevice()) return "phone";
-  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
-  // iPadOS says it is a Mac; no Mac has a touch screen.
-  return /Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "phone" : "desktop";
+  return /Android/i.test(typeof navigator === "undefined" ? "" : navigator.userAgent) || isAppleMobile() ? "phone" : "desktop";
 }
 
 /** Desktop browsers with getDisplayMedia and MediaRecorder can record here; phones upload instead. */

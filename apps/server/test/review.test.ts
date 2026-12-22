@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { BuilderCampaignDto, InvoiceRequestDto, OpsAppealDto, SubmissionDetailDto, TaskFeedDetailDto } from "@proba/shared";
-import { randomBytes } from "node:crypto";
 import { sql } from "kysely";
-import { BUG_FORM, call, claim, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
+import { BUG_FORM, call, claim, enroll, errorCode, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type Tester, type TestEnv, type User } from "./fixtures.js";
 import { campaignBudget } from "../src/services/budget.js";
 import { registerNode } from "../src/services/nodes.js";
 import { verifyLedger } from "../src/services/ledger.js";
@@ -271,7 +270,7 @@ describe("races", () => {
     const bugId = bug.res.body.id;
     const reproStep = stepOf(bugs, "reproduction");
     const c = await claim(env.h, reproducer, reproStep.id, bugId);
-    const up = (await upload(env.h, reproducer, c.id, randomBytes(1500), { durationS: 20 })).body;
+    const up = (await upload(env.h, reproducer, c.id, fakeWebm(1500), { durationS: 20 })).body;
     const inv = testerInvoice(reproducer, bugs.id, c.id, up.sha256, BigInt(reproStep.payoutShannons));
     const body = { uploadId: up.uploadId, evidenceSha256: up.sha256, durationS: 20, form: { reproduced: true, notes: "Same freeze." }, payoutInvoice: inv.invoice };
     const waiting = async (n: number) => {
