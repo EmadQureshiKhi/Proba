@@ -17,6 +17,7 @@ import type { Ctx } from "../src/context.js";
 import type { AccountRole } from "../src/db/types.js";
 import type { CampaignFunding, PaymentSteps } from "../src/services/funding.js";
 import type { MediaTool } from "../src/services/media.js";
+import type { PushSender } from "../src/services/push.js";
 
 /** Records finalize() calls; tests assert the closer reached it. */
 export class FakeFunding implements CampaignFunding {
@@ -59,7 +60,7 @@ export async function createTestDb(): Promise<{ url: string; drop: () => Promise
   };
 }
 
-export async function createHarness(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null } = {}): Promise<Harness> {
+export async function createHarness(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null; push?: PushSender | null } = {}): Promise<Harness> {
   const { url, drop } = await createTestDb();
   const db = createDb(url, 5);
   await migrate(db);
@@ -81,6 +82,7 @@ export async function createHarness(opts: { routes?: RouteModule[]; env?: Record
     box: new SecretBox(randomBytes(32)),
     paymentSteps: opts.paymentSteps ?? null,
     media: opts.media ?? null,
+    push: opts.push ?? null,
   };
   const app = await buildApp(ctx, opts.routes ?? []);
   return {

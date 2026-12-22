@@ -3,7 +3,7 @@
  * Access: role builder (or operator) and, per campaign, the owner (or an operator).
  */
 import type { FastifyInstance } from "fastify";
-import { CreateCampaignBody, PublishCampaignBody, RejectBody, type AppNodeDto, type RejectReason } from "@proba/shared";
+import { CreateCampaignBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../../context.js";
 import type { Account, DecidedBy } from "../../db/types.js";
 import {
@@ -15,6 +15,7 @@ import {
   updateCampaign,
 } from "../../services/campaigns.js";
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
+import { campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
 import { submissionDetails } from "../../services/submission-view.js";
 import { isSampleMerchant } from "../../services/sample-merchant.js";
 import { badRequest, forbidden, notFound } from "../errors.js";
@@ -105,6 +106,34 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
     const closed = await closeCampaign(ctx, c.id, new Date(), c.builder_id === account.id ? "builder" : "operator");
     return builderCampaignDto(ctx.db, closed);
+  });
+
+  /** Stop new testers and steps for a while; running steps keep their time. Again: only the words change. */
+  app.post("/api/campaigns/:id/pause", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    const { note } = PauseCampaignBody.parse(req.body ?? {});
+    return builderCampaignDto(ctx.db, await pauseCampaign(ctx, c.id, note || null, new Date()));
+  });
+
+  app.post("/api/campaigns/:id/resume", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    return builderCampaignDto(ctx.db, await resumeCampaign(ctx, c.id, new Date()));
+  });
+
+  /** What testers said about the app. */
+  app.get("/api/campaigns/:id/problems", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    return { problems: await campaignProblems(ctx.db, c.id) };
+  });
+
+  app.post("/api/campaigns/:id/problems/resolve", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    const { note } = ResolveProblemsBody.parse(req.body ?? {});
+    return { resolved: await resolveProblems(ctx, c.id, note || null, new Date()) };
   });
 
   /** Submissions waiting for the builder (pending_review) or under appeal, oldest first. */

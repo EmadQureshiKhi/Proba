@@ -21,6 +21,10 @@ export default tseslint.config(
     languageOptions: { globals: { process: "readonly", console: "readonly", fetch: "readonly", URL: "readonly", AbortSignal: "readonly", setTimeout: "readonly" } },
   },
   {
+    files: ["apps/web/public/sw.js"],
+    languageOptions: { globals: { self: "readonly" } },
+  },
+  {
     // No em dash anywhere in source: project writing rule.
     files: ["**/*.{ts,tsx}"],
     rules: { "no-restricted-syntax": ["error", { selector: "Literal[value=/—/]", message: "Do not use the em dash; use a plain dash." }, { selector: "TemplateElement[value.raw=/—/]", message: "Do not use the em dash; use a plain dash." }] },

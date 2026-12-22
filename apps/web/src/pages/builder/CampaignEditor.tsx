@@ -1,4 +1,4 @@
-import { REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, stepTerms, type StepKind, type TemplateId } from "@proba/shared";
+import { DEMO_KINDS, REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, stepTerms, type StepKind, type TemplateId } from "@proba/shared";
 import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -14,7 +14,7 @@ import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { PageHead } from "../../ui/PageHead";
 import { ErrorState, PageLoading } from "../../ui/States";
-import { UNIT, UNIT_CAP } from "../../lib/network";
+import { RULES, UNIT, UNIT_CAP } from "../../lib/network";
 import { Banner } from "../../ui/States";
 import { AppNodeNote } from "./AppNodeNote";
 import { CustomStepEditor, PaymentCode } from "./CustomStepEditor";
@@ -121,7 +121,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     }
   }
 
-  const missingKinds = STEP_KINDS.filter((k) => k !== "reproduction" || draft.template === "bug_bash");
+  const missingKinds = STEP_KINDS.filter((k) => (k !== "reproduction" || draft.template === "bug_bash") && !(RULES === "mainnet" && DEMO_KINDS.includes(k)));
 
   return (
     <div className="page builder">

@@ -9,9 +9,10 @@ import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { clearClaimDraft, loadClaimDraft, saveClaimDraft, type ProofValue, type ProofValues } from "../../lib/claimDraft";
-import { fmtDateTime, fmtLatency, hoursLabel, occurrenceLabel, secondsBetween, toBig } from "../../lib/format";
+import { fmtDuration, fmtLatency, fmtRelative, fmtWhen, hoursLabel, occurrenceLabel, secondsBetween, toBig } from "../../lib/format";
 import { deviceKind } from "../../lib/recorder";
 import { canIssueInvoices } from "../../wallet/phases";
+import { ReminderOffer } from "../../ui/Reminders";
 import { useWallet } from "../../wallet/WalletProvider";
 import { WalletSetup } from "../../wallet/WalletSetup";
 import { HashFull } from "../../ui/Copy";
@@ -23,7 +24,9 @@ import { CampaignTags } from "../builder/parts";
 import { Field } from "../../ui/Field";
 import { PageHead } from "../../ui/PageHead";
 import { stepFacts, stepLabel, stepSummary, windowWords } from "../../lib/step-facts";
+import { ProblemAnswer, ReportProblem } from "./AppProblem";
 import { Capture } from "./Capture";
+import { handsInLate } from "./late";
 import { CodeCard, ProofCards, handIn, missingText } from "./CustomProofs";
 import { PaymentEvidence } from "./PaymentEvidence";
 import { AttestEvidence, BugForm, ReproForm, emptyBug, validateBug, type BugFields } from "./stepParts";
@@ -76,14 +79,18 @@ export function StepRunner() {
       </div>
     );
   }
-  return <Runner key={step.step.id} c={entry.campaign} s={step} all={entry.steps} />;
+  return <Runner key={step.step.id} c={entry.campaign} s={step} all={entry.steps} reload={res.reload} />;
 }
 
-function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEntry[] }) {
+const TIME_UP = "Your time for this step ran out, and its pay went back to the campaign. Start it again to get a new reservation.";
+
+function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all: StepEntry[]; reload: () => Promise<void> }) {
   const step = s.step;
   const rule = STEP_RULES[step.kind];
   const { controller, state: wallet } = useWallet();
   const [claim, setClaim] = useState<ClaimDto | null>(s.activeClaim);
+  /** The claim's time is over and the tester hands their work in all the same. */
+  const [late, setLate] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [full, setFull] = useState(s.blocked === "campaign_full" || s.blocked === "budget");
@@ -132,18 +139,60 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
     saveClaimDraft(claim, next);
   }
 
-  // The reservation can run out while the page is open: say so, and offer to start again.
+  function openClaim(next: ClaimDto, isLate = false) {
+    const draft = loadClaimDraft(next);
+    latestValues.current = draft;
+    setValues(draft);
+    setClaim(next);
+    setLate(isLate);
+    setClaimError(null);
+    setSubmitError(null);
+    setProofErrors({});
+  }
+
+  // A pause, its end and the builder's answers change this step while it is open here.
+  const refresh = useRef(() => {});
+  refresh.current = () => {
+    if (!submitted) void reload();
+  };
+  useStreamEvents(["campaign.updated", "campaign.closed", "campaign.problem"], (e) => {
+    if (e.campaignId === c.id) refresh.current();
+  });
   useEffect(() => {
-    if (!claim || submitted) return;
+    const look = () => document.visibilityState === "visible" && refresh.current();
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, []);
+  const running = s.activeClaim;
+  useEffect(() => {
+    if (!running || submitted) return;
+    // Started again elsewhere: what was uploaded for the last try is gone.
+    if (claim?.id !== running.id || claim.startedAt !== running.startedAt) openClaim(running);
+    else if (claim.expiresAt !== running.expiresAt || claim.frozenLeftS !== running.frozenLeftS) setClaim({ ...claim, expiresAt: running.expiresAt, frozenLeftS: running.frozenLeftS });
+  }, [running]);
+
+  // The reservation can run out while the page is open: say so, and offer to hand in late or start again.
+  useEffect(() => {
+    if (!claim || submitted || late || claim.frozenLeftS != null) return;
     const left = Date.parse(claim.expiresAt) - Date.now();
     // Already over by this device's clock but not by the server's: the clock is wrong, and the server decides.
-    if (left <= 0) return;
+    if (left <= 0) {
+      const ask = setInterval(() => refresh.current(), 15_000);
+      return () => clearInterval(ask);
+    }
     const t = setTimeout(expire, left);
     return () => clearTimeout(t);
-  }, [claim, submitted]);
+  }, [claim, submitted, late]);
+  useEffect(() => {
+    if (!claim || submitted || late || s.late?.claim.id !== claim.id || s.late.claim.startedAt !== claim.startedAt) return;
+    setClaim(null);
+    setClaimError(TIME_UP);
+  }, [s.late]);
   function expire() {
     setClaim(null);
-    setClaimError("Your time for this step ran out, and its pay went back to the campaign. Start it again to get a new reservation.");
+    setLate(false);
+    setClaimError(TIME_UP);
+    void reload();
   }
 
   /** The step was handed in without this page: by the app's message, now or while the tester was away. */
@@ -190,13 +239,14 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
       const next = await tester.claim(step.id, key, deviceKind());
       // What the app confirmed before this step was started counts at once.
       if (next.status === "submitted") return await showHandedIn(next);
-      setClaim(next);
-      setValues(loadClaimDraft(next));
-      setSubmitError(null);
+      openClaim(next);
+      // Whatever the feed says about this step is from before it was started.
+      void reload();
     } catch (err) {
       const code = errorCode(err);
       if (code === "campaign_full" || code === "budget" || code === "budget_exhausted") setFull(true);
       else if (code === "no_tries") setNoTries(true);
+      else if (code === "paused" || code === "not_live") void reload();
       else if (code === "no_target") setClaimError("No bug is waiting for a reproduction right now. Check back later.");
       else setClaimError(errorMessage(err));
     } finally {
@@ -289,6 +339,8 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
 
   if (submitted) return <Submitted c={c} step={step} sub={submitted} next={next} />;
 
+  const canHandInLate = !claim && handsInLate(c, s);
+  const until = claim?.frozenLeftS != null ? `Your time stands still: ${fmtDuration(claim.frozenLeftS)} left` : late ? (s.late ? `Accepted until ${fmtWhen(s.late.until)}` : "This step takes no late work any more") : claim ? `Reserved for you until ${fmtWhen(claim.expiresAt)}` : "";
   const occurrence = s.nextOccurrenceKey && s.nextOccurrenceKey !== "once" ? occurrenceLabel(s.nextOccurrenceKey) : null;
   const facts = stepFacts(step, c.clockSpeed);
 
@@ -344,18 +396,41 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                 <summary>How this step is checked</summary>
                 <p className="small ink-2">{stepSummary(step)}</p>
               </details>
+              {claim ? <ReportProblem claimId={claim.id} problem={s.problem} builderName={c.builderName} onReported={reload} /> : null}
             </div>
           </section>
 
+          {c.pause && claim && !late ? (
+            <Banner tone="info" icon="pause" title={`${c.builderName} paused this campaign`}>
+              {c.pause.note ? <p>"{c.pause.note}"</p> : null}
+              {claim.frozenLeftS != null ? `Your time stands still. You have ${fmtDuration(claim.frozenLeftS)} when it goes on, and` : "You"} can hand in what you have now.
+            </Banner>
+          ) : null}
+          <ProblemAnswer problem={s.problem} builderName={c.builderName} />
+          {canHandInLate && s.late ? (
+            <section className="card card-pad stack stack-4 late-card">
+              <div className="stack stack-1">
+                <h2 className="h-card">Did you finish? Hand it in late</h2>
+                <p className="small ink-2">
+                  Your time ran out {fmtRelative(s.late.claim.expiresAt)}. What you did still counts until {fmtWhen(s.late.until)}: {c.builderName} looks at it, and it pays the same while the campaign has money for it.
+                </p>
+              </div>
+              <div>
+                <button type="button" className="btn btn-primary btn-lg" onClick={() => openClaim(s.late!.claim, true)}>
+                  Hand it in late
+                </button>
+              </div>
+            </section>
+          ) : null}
           {noTries && !claim ? (
             <Banner tone="warn" icon="alert" title="No tries left for this step">
               The answer did not match {MAX_WRONG_ANSWERS} times, so this step is closed for you. Your other steps are not affected.
             </Banner>
-          ) : !claim && (s.blocked === "done" || s.blocked === "wait_next_day" || s.blocked === "ended" || s.blocked === "not_live") ? (
+          ) : !claim && (s.blocked === "done" || s.blocked === "wait_next_day" || s.blocked === "ended" || s.blocked === "not_live" || s.blocked === "paused") ? (
             <Banner
               tone={s.blocked === "done" ? "success" : "info"}
-              icon={s.blocked === "done" ? "checkCircle" : "clock"}
-              title={s.blocked === "done" ? "You have done this step" : s.blocked === "wait_next_day" ? "Come back tomorrow" : s.blocked === "ended" ? "Your days for this step are over" : "This campaign is paused"}
+              icon={s.blocked === "done" ? "checkCircle" : s.blocked === "paused" ? "pause" : "clock"}
+              title={s.blocked === "done" ? "You have done this step" : s.blocked === "wait_next_day" ? "Come back tomorrow" : s.blocked === "ended" ? "Your days for this step are over" : s.blocked === "paused" ? `${c.builderName} paused this campaign` : "This campaign has ended"}
             >
               {s.blocked === "done"
                 ? "See how it went on your submissions page."
@@ -363,7 +438,9 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                   ? `${custom ? "Today's part" : "Today's open"} is done. Your next day starts within 24 hours of this one.`
                   : s.blocked === "ended"
                     ? `${custom ? "Each day you handed in is" : "Each day you opened the app was paid. See them"} on your submissions page.`
-                    : "The builder is not taking new steps right now."}
+                    : s.blocked === "paused"
+                      ? `${c.pause?.note ? `"${c.pause.note}" ` : ""}You can start this step when it goes on.`
+                      : "No new steps start. What you handed in is still decided and paid."}
             </Banner>
           ) : full && !claim ? (
             <Banner tone="warn" icon="users" title="Campaign full">
@@ -392,15 +469,16 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                 </fieldset>
               ) : null}
               <div className="stack stack-1">
-                <h2 className="h-card">Ready when you are</h2>
+                <h2 className="h-card">{canHandInLate ? "Or start it again" : "Ready when you are"}</h2>
                 <p className="small ink-2">Starting reserves this step's pay for you for {windowWords(step.claimWindowS ?? CLAIM_WINDOW_S)} and gives you a one-time code{custom || step.proofs ? " that ties your proof to you" : " to show in your evidence"}.</p>
               </div>
-              {claimError ? <Banner tone="danger">{claimError}</Banner> : null}
+              {claimError && !(canHandInLate && claimError === TIME_UP) ? <Banner tone="danger">{claimError}</Banner> : null}
               <div>
-                <button type="button" className="btn btn-primary btn-lg" onClick={() => void startClaim()} disabled={claiming}>
+                <button type="button" className={`btn btn-lg${canHandInLate ? "" : " btn-primary"}`} onClick={() => void startClaim()} disabled={claiming}>
                   {claiming ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={14} />}
-                  Start this step
+                  {canHandInLate ? "Start again" : "Start this step"}
                 </button>
+                {canHandInLate ? <p className="xsmall muted" style={{ marginTop: 8 }}>A new try starts from nothing: the files of your last one are deleted.</p> : null}
               </div>
             </section>
           ) : (
@@ -408,13 +486,13 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
               {custom ? (
                 <>
                   <CodeCard code={claim.sessionCode} proofs={custom} />
-                  <ProofCards key={`${claim.id} ${claim.expiresAt}`} claim={claim} c={c} appUrl={appUrl} proofs={custom} values={values} errors={proofErrors} onChange={setValue} />
+                  <ProofCards key={`${claim.id} ${claim.startedAt}`} claim={claim} c={c} appUrl={appUrl} proofs={custom} values={values} errors={proofErrors} onChange={setValue} />
                 </>
               ) : (
                 <section className="card">
                   <div className="card-head">
                     <h2 className="section-title">{step.kind === "make_payment" ? "Pay the app" : step.kind === "daily_open" ? "Today's open" : "Your recording"}</h2>
-                    <span className="xsmall muted">Reserved until {fmtDateTime(claim.expiresAt).split(", ")[1] ?? fmtDateTime(claim.expiresAt)}</span>
+                    <span className="xsmall muted">{claim.frozenLeftS != null || late ? until : `Reserved until ${fmtWhen(claim.expiresAt).split(", ")[1]}`}</span>
                   </div>
                   <div className="card-body">
                     {needsRecording && rule.recording ? (
@@ -491,7 +569,7 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                   <p className="small ink-2">
                     {claim.confirmation
                       ? "The app confirmed your step. It is handed in as soon as your wallet is ready."
-                      : `Reserved for you until ${fmtDateTime(claim.expiresAt)}. When the app confirms, ${step.reviewer === "automatic" ? "Proba pays you" : `${c.builderName} looks at it`} without another click. Your wallet collects the pay the next time Proba is open.`}
+                      : `${until}. When the app confirms, ${step.reviewer === "automatic" ? "Proba pays you" : `${c.builderName} looks at it`} without another click. Your wallet collects the pay the next time Proba is open.`}
                   </p>
                 </section>
               ) : (
@@ -500,7 +578,13 @@ function Runner({ c, s, all }: { c: PublicCampaignDto; s: StepEntry; all: StepEn
                     <h2 className="h-card">Submit</h2>
                     <Money shannons={step.payoutShannons} rate={c.ckbUsdRate} inline />
                   </div>
-                  {custom ? <p className="small ink-2">Reserved for you until {fmtDateTime(claim.expiresAt)}.</p> : null}
+                  {late ? (
+                    <p className="small ink-2">
+                      {until}. {c.builderName} looks at late work before it pays{step.reviewer === "automatic" ? ", also on a step that checks itself" : ""}.
+                    </p>
+                  ) : custom ? (
+                    <p className="small ink-2">{until}.</p>
+                  ) : null}
                   <p className="small ink-2">
                     Your wallet signs a payout invoice for this step. Its description carries your evidence hash, so the payment proves which evidence it paid for.
                   </p>
@@ -596,7 +680,7 @@ function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step
         ? sub.payout
           ? (payoutWaitText(sub.payout.status) ?? "Paying you now.")
           : "Paying you now."
-        : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(step.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
+        : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(sub.rules.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
   return (
     <div className="page page-narrow tp-page result-page">
       <Link to="/tasks" className="tp-back">
@@ -670,6 +754,7 @@ function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step
             </div>
           </dl>
         </section>
+        {!paid && !rejected ? <ReminderOffer title="Know when it is decided and paid">Proba tells you when money waits for your wallet, or if something is missing.</ReminderOffer> : null}
         <div className="stack stack-3">
           {next ? (
             <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => navigate(`/tasks/${c.id}/${next.step.id}`)}>

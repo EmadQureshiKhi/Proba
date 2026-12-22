@@ -12,6 +12,7 @@ import { Icon, type IconName } from "../ui/Icon";
 import { Logo } from "../ui/Logo";
 import { ErrorState, PageLoading } from "../ui/States";
 import { UnlockProblem } from "../ui/PasskeyRoutes";
+import { ReminderEffects } from "../ui/Reminders";
 import { useToast } from "../ui/Toast";
 import { homeFor } from "./guards";
 import { isActive, navFor, TESTER_TABS, type NavGroup, type NavItem } from "./nav";
@@ -101,6 +102,7 @@ export function AppShell() {
       )}
       {tabbar ? <TabBar /> : null}
       <WalletEffects />
+      <ReminderEffects />
       <ScrollRestoration />
     </ShellContext.Provider>
   );

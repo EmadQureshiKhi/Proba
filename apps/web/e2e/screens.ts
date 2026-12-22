@@ -25,7 +25,7 @@ interface Shot {
   path: string | ((ids: Ids) => string);
   params?: string;
   before?: (page: Page, ctx: BrowserContext) => Promise<void>;
-  after?: (page: Page, ctx: BrowserContext) => Promise<void>;
+  after?: (page: Page, ctx: BrowserContext, ids: Ids) => Promise<void>;
   wait?: number;
   full?: boolean;
   /** Phones cannot share their screen, so recorder shots exist only at desktop width. */
@@ -421,6 +421,159 @@ const SHOTS: Shot[] = [
       await p.waitForTimeout(300);
     },
   },
+  // ---------- Running a campaign ----------
+  {
+    name: "builder-pause-dialog",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Pause", exact: true }).click();
+      await p.getByLabel(/A note for testers/).fill(PAUSE_NOTE);
+    },
+  },
+  {
+    name: "builder-dashboard-paused",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    after: async (p, _c, ids) => {
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, { note: PAUSE_NOTE });
+      await p.getByRole("button", { name: "Continue campaign" }).waitFor();
+    },
+  },
+  {
+    name: "builder-home-paused",
+    persona: "builder",
+    path: "/build",
+    after: async (p, _c, ids) => {
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, {});
+      await p.getByText("Paused").first().waitFor();
+      await p.getByRole("button", { name: /Actions for Lantern/ }).click();
+    },
+  },
+  {
+    name: "builder-problems-answer",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "It works again" }).click();
+      await p.getByLabel(/Your answer/).fill("Fixed in version 1.4.2. Update the app and start level two again.");
+    },
+  },
+  { name: "builder-reminder-offer", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}`, params: "mock-push=off" },
+  { name: "settings", persona: "builder", path: "/settings" },
+  { name: "settings-reminders-off", persona: "builder", path: "/settings", params: "mock-push=off" },
+  { name: "settings-reminders-on", persona: "tester", path: "/settings", params: "mock-push=on" },
+  { name: "settings-reminders-blocked", persona: "tester", path: "/settings", params: "mock-push=denied" },
+  { name: "settings-reminders-iphone", persona: "tester", path: "/settings", params: "mock-push=apple" },
+  { name: "settings-reminders-none", persona: "operator", path: "/settings", params: "mock-push=none" },
+  {
+    name: "card-paused",
+    persona: "guest",
+    path: "/",
+    after: async (p, _c, ids) => {
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, { note: PAUSE_NOTE });
+      await p.goto(`${BASE}/c/lantern-levels-t5n7`);
+      await p.getByText("Paused, nobody can join right now").waitFor();
+    },
+  },
+  {
+    name: "tester-tasks-paused",
+    persona: "tester",
+    path: "/tasks",
+    after: async (p, _c, ids) => {
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, { note: PAUSE_NOTE });
+      await p.getByText("Harbor Labs paused this campaign").waitFor();
+    },
+  },
+  {
+    name: "tester-runner-paused",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p, _c, ids) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByText("Your one-time code").waitFor();
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, { note: PAUSE_NOTE });
+      await p.getByText("Harbor Labs paused this campaign").waitFor();
+    },
+  },
+  {
+    name: "tester-runner-paused-not-started",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p, _c, ids) => {
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/pause`, { note: PAUSE_NOTE });
+      await p.getByText("Harbor Labs paused this campaign").waitFor();
+    },
+  },
+  {
+    name: "tester-problem-dialog",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "The app isn't working?" }).click();
+      await p.getByRole("radio", { name: "It shows an error or crashes" }).check();
+      await p.getByRole("button", { name: "Tell the builder" }).click();
+    },
+  },
+  {
+    name: "tester-problem-answered",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p, _c, ids) => {
+      await p.getByRole("button", { name: "Start this step" }).click();
+      await p.getByRole("button", { name: "The app isn't working?" }).click();
+      await p.getByLabel("In your words").fill("The profile page stays empty after a game.");
+      await p.getByRole("button", { name: "Tell the builder" }).click();
+      await p.getByText(/You told Harbor Labs/).waitFor();
+      await asBuilder(p, `/api/campaigns/${ids.c["lantern-levels-t5n7"]}/problems/resolve`, { note: "Fixed in version 1.4.2. Update the app first." });
+      await p.getByText("says the app works again").waitFor();
+    },
+  },
+  {
+    name: "tester-late",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => timeRunsOut(p),
+  },
+  {
+    name: "tester-late-open",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      await timeRunsOut(p);
+      await p.getByRole("button", { name: "Hand it in late" }).click();
+      await p.getByText(/Accepted until/).first().waitFor();
+    },
+  },
+  {
+    name: "tester-tasks-late",
+    persona: "tester",
+    path: (ids) => `/tasks/${ids.c["lantern-levels-t5n7"]}/${ids.steps["lantern-levels-t5n7"]![3]}`,
+    after: async (p) => {
+      await timeRunsOut(p);
+      await p.goto(`${BASE}/tasks`);
+      await p.getByText(/Time ran out/).waitFor();
+    },
+  },
+  {
+    name: "builder-review-late",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      await p.evaluate(() => {
+        const m = (window as unknown as { probaMock: { save: () => void; db: () => { submissions: Array<{ status: string; lateByS?: number }> } } }).probaMock;
+        for (const x of m.db().submissions) if (x.status === "pending_review") x.lateByS = 5400;
+        m.save();
+      });
+      await p.reload();
+      await p.locator("button.review-item").first().click();
+      await p.getByText(/after the time ran out/).waitFor();
+    },
+  },
   { name: "tester-welcome-fresh", persona: "fresh", path: "/c/harbor-pay-k3m9/welcome", wait: 4000 },
   {
     name: "tester-runner-daily",
@@ -641,6 +794,38 @@ async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: 
   return s[field];
 }
 
+const PAUSE_NOTE = "Our server is being repaired. We expect to go on this evening.";
+
+/** Something the campaign's builder does while this page is open. */
+async function asBuilder(page: Page, path: string, body: object) {
+  await page.evaluate(
+    async ([path, body]) => {
+      const m = (window as unknown as { probaMock: { save: () => void; db: () => { sessionId: string | null; accounts: Array<{ id: string; displayName: string }> } } }).probaMock;
+      const d = m.db();
+      const was = d.sessionId;
+      d.sessionId = d.accounts.find((a) => a.displayName === "Harbor Labs")!.id;
+      const res = await fetch(path as string, { method: "POST", body: JSON.stringify(body) });
+      d.sessionId = was;
+      m.save();
+      if (!res.ok) throw new Error(await res.text());
+    },
+    [path, body] as const,
+  );
+}
+
+/** Starts the step, and lets its time run out an hour ago. */
+async function timeRunsOut(page: Page) {
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByText("Your one-time code").waitFor();
+  await page.evaluate(() => {
+    const m = (window as unknown as { probaMock: { save: () => void; db: () => { claims: Array<{ status: string; expiresAt: string }> } } }).probaMock;
+    for (const c of m.db().claims) if (c.status === "active") c.expiresAt = new Date(Date.now() - 3_600_000).toISOString();
+    m.save();
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Hand it in late" }).waitFor();
+}
+
 /** Operator recordings tool: paste a hash and search. */
 async function findRecording(page: Page, hash: string) {
   await page.getByLabel("Evidence hash").fill(hash);
@@ -712,7 +897,7 @@ async function run(browser: Browser) {
       await page.waitForLoadState("networkidle");
       await page.waitForTimeout(shot.wait ?? 1200);
       try {
-        await shot.after?.(page, ctx);
+        await shot.after?.(page, ctx, ids);
       } catch (e) {
         errors.push(`after(): ${(e as Error).message.split("\n")[0]}`);
       }

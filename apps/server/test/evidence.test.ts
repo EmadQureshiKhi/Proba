@@ -83,7 +83,8 @@ describe("upload", () => {
     await enroll(env.h, other, live.id);
     expect((await upload(env.h, other, c.id, fakeWebm(10))).status).toBe(404);
     expect((await upload(env.h, builder as Tester, c.id, fakeWebm(10))).status).toBe(403);
-    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 1000) }).where("id", "=", c.id).execute();
+    // A day after the time ran out, not even late work is taken.
+    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 86_401_000) }).where("id", "=", c.id).execute();
     expect(errorCode(await upload(env.h, tester, c.id, fakeWebm(10)))).toBe("claim_not_active");
   });
 
@@ -199,8 +200,15 @@ describe("deletion and retention", () => {
     // An abandoned upload on the main campaign: claim expired, never submitted, two days old.
     const orphanClaim = await freshClaim(t);
     const orphan = (await upload(env.h, t, orphanClaim.id, fakeWebm(300))).body;
-    await env.h.db.updateTable("claim").set({ status: "expired" }).where("id", "=", orphanClaim.id).execute();
+    await env.h.db.updateTable("claim").set({ status: "expired", expires_at: new Date(now.getTime() - 86_400_000) }).where("id", "=", orphanClaim.id).execute();
     await env.h.db.updateTable("evidence_upload").set({ created_at: new Date(now.getTime() - 2 * 86_400_000) }).where("id", "=", orphan.uploadId).execute();
+    // The same, but its time ran out an hour ago, so the tester can still hand it in late.
+    const slow = await makeTester(env.h);
+    await enroll(env.h, slow, live.id);
+    const lateClaim = await freshClaim(slow);
+    const lateUp = (await upload(env.h, slow, lateClaim.id, fakeWebm(300))).body;
+    await env.h.db.updateTable("claim").set({ status: "expired", expires_at: new Date(now.getTime() - 3_600_000) }).where("id", "=", lateClaim.id).execute();
+    await env.h.db.updateTable("evidence_upload").set({ created_at: new Date(now.getTime() - 2 * 86_400_000) }).where("id", "=", lateUp.uploadId).execute();
 
     const res = await runEvidenceRetention(env.h.ctx, now);
     expect(res.retention).toBeGreaterThanOrEqual(1);
@@ -211,6 +219,7 @@ describe("deletion and retention", () => {
     expect(await deleted(recentUp.uploadId)).toBe(false);
     expect(existsSync(path.join(env.uploadDir, recentUp.uploadId))).toBe(true);
     expect(await deleted(orphan.uploadId)).toBe(true);
+    expect(await deleted(lateUp.uploadId)).toBe(false);
   });
 });
 

@@ -86,6 +86,13 @@ export function fmtDateTime(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "-" : dtFmt.format(d);
 }
 
+const whenFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** "26 Dec, 14:05": a moment to plan around, where seconds would only be noise. */
+export function fmtWhen(iso: string): string {
+  return whenFmt.format(new Date(iso));
+}
+
 export function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);

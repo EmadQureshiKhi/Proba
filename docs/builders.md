@@ -143,6 +143,46 @@ The editor asks Fiber's public graph about it and tells you if testers' wallets 
 Your app has to show the tester the full invoice, and the preimage after a payment made inside the app.
 The tester pastes the invoice into Proba and pays it from their Proba wallet, or pastes the preimage of a payment they already made.
 
+## While your campaign runs
+
+### Pause it
+
+Press **Pause** when your app is down or you need time.
+Nobody can join or start a step, and testers read your note at once.
+
+- A step somebody had started stands still, and goes on with the time it had left, at least 30 minutes.
+- Testers can still hand in what they have.
+- Steps in your review queue keep their time: one you do not decide is approved and paid, paused or not.
+- The end of the campaign moves by the length of the pause, as far as your locked budget lasts.
+- After 3 days on pause the campaign ends by itself and what is left comes back to you.
+
+### When testers say your app isn't working
+
+Every step has "The app isn't working?" for its testers.
+What they write is on your campaign's page within a second.
+Pause if you need to, and press **It works again** when it does: everybody who reported it reads your answer on their step.
+
+### Work that comes late
+
+A tester whose time ran out can hand in finished work for 24 more hours, if there is still budget for it.
+You always look at late work yourself, also on a step Proba normally checks alone, and it pays the same.
+If you do not decide in time it is approved, like every other step.
+A step done once a day takes no late work.
+
+### The end
+
+A campaign ends by itself on the day shown at the top of its page.
+Steps in progress get up to two more hours, everything handed in is still decided, and the unused budget goes back to your wallet.
+Testers of a Play 12-tester pass finish the days they began.
+A campaign on the demo clock stays open until you close it.
+
+### Reminders
+
+Turn on notifications under **Settings**, or where a campaign offers them.
+Proba then tells you when a step waits for your decision, when its time is nearly over, when testers report your app, when your wallet is needed, and when the campaign is about to end.
+They come through your browser, also with Proba closed, in Chrome, Edge, Firefox and Safari on a computer and in Chrome on Android.
+News of the same kind about one campaign comes at most every half hour.
+
 ## What no step may ask
 
 Proba refuses these on both your screen and the server:

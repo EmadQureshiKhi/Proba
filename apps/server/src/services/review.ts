@@ -224,12 +224,17 @@ export function appealRoute(disputeRule: string): "reproduction" | "operator" | 
   return null;
 }
 
+/** Late work is always a person's decision, so it always has an appeal. */
+export function disputeRuleOf(rule: string, lateByS: number | null): string {
+  return lateByS !== null && !appealRoute(rule) ? "one_appeal_operator" : rule;
+}
+
 /** A tester appeals a rejected submission, once, where the step's dispute rule allows it. */
 export async function openAppeal(ctx: Ctx, testerId: string, submissionId: string, note: string, now: Date): Promise<{ submission: Submission; appeal: Appeal }> {
   const pre = await ctx.db.selectFrom("submission").selectAll().where("id", "=", submissionId).executeTakeFirst();
   if (!pre || pre.tester_id !== testerId) throw notFound("Submission not found");
   const step = await ctx.db.selectFrom("step_def").select(["dispute_rule"]).where("id", "=", pre.step_def_id).executeTakeFirstOrThrow();
-  const route = appealRoute(step.dispute_rule);
+  const route = appealRoute(disputeRuleOf(step.dispute_rule, pre.late_by_s));
   if (!route) throw conflict("appeal_not_allowed", "This step has no appeal.");
   // Automatic rejections (evidence seen before) are objective; a builder's decision always gets the step's appeal,
   // whatever reason the builder picked.

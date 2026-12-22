@@ -1,3 +1,4 @@
+import { CreateCampaignBody } from "@proba/shared";
 import { describe, expect, it } from "vitest";
 import { draftBudget, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, needsAppNode, validateDraft, type Draft } from "./campaignDraft";
 
@@ -11,6 +12,15 @@ describe("campaign draft", () => {
     const d = draftFromTemplate("play_pass");
     expect(d.testers).toBe("14");
     expect(d.steps.map((s) => s.kind)).toEqual(["daily_open"]);
+  });
+
+  it("proves each day of a Play pass with a screenshot where real money is paid", () => {
+    const d = { ...draftFromTemplate("play_pass", "mainnet"), title: "Tally closed test", appUrl: "https://play.google.com/apps/testing/x" };
+    expect(d.steps).toMatchObject([{ kind: "custom", maxPerTester: "14", custom: { daily: true, device: "phone", review: "builder", proofs: [{ type: "screenshot" }] } }]);
+    expect(validateDraft(d)).toEqual({});
+    expect(CreateCampaignBody.safeParse(draftToBody(d)).success).toBe(true);
+    // The other templates are the same everywhere.
+    expect(draftFromTemplate("bug_bash", "mainnet").steps.map((s) => s.kind)).toEqual(draftFromTemplate("bug_bash", "testnet").steps.map((s) => s.kind));
   });
 
   it("accepts a complete draft and builds the API body", () => {

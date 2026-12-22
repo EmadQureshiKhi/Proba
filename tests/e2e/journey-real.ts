@@ -12,6 +12,7 @@
  *   custom: npx tsx tests/e2e/journey-real.ts custom   (a campaign from scratch: own steps, proofs, codes, reviews and an appeal; local stack)
  *   app-confirm: npx tsx tests/e2e/journey-real.ts app-confirm   (the sample partner app confirms steps while Proba is closed; local stack)
  *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
+ *   running: npx tsx tests/e2e/journey-real.ts running   (pause, a broken app, late work, the end by itself, and real notifications in Google Chrome; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -21,7 +22,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LabUser, appInvoice, fundHolds, labCampaign, nodePubkey, payFrom } from "./lab.js";
+import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -35,7 +36,10 @@ async function snap(page: Page, name: string) {
   console.log(`  [${shot}] ${name} (${page.url().replace(BASE, "")})`);
 }
 
-async function profile(name: string): Promise<{ ctx: BrowserContext; page: Page }> {
+/** Notifications need Google Chrome itself, with the connection to its push service that test runs normally cut. */
+const PUSH = { channel: "chrome", ignoreDefaultArgs: ["--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync"] };
+
+async function profile(name: string, opts: { push?: boolean } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
   const dir = path.join(OUT, `profile-${name}`);
   rmSync(dir, { recursive: true, force: true });
   const device = process.env.PROBA_DEVICE ? devices[process.env.PROBA_DEVICE] : undefined;
@@ -45,7 +49,8 @@ async function profile(name: string): Promise<{ ctx: BrowserContext; page: Page 
   // Screen capture without a picker: Chrome's own getDisplayMedia path, answered by its fake capture source.
   const args = ["--auto-select-desktop-capture-source=Entire screen", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"];
   // PROBA_BROWSER_CHANNEL=chrome runs Google Chrome itself (with its back-forward cache) instead of Playwright's Chromium.
-  const ctx = await chromium.launchPersistentContext(dir, { headless: process.env.HEADED !== "1", args, ...emulation, ...(process.env.PROBA_BROWSER_CHANNEL ? { channel: process.env.PROBA_BROWSER_CHANNEL } : {}) });
+  const ctx = await chromium.launchPersistentContext(dir, { headless: process.env.HEADED !== "1", args, ...emulation, ...(process.env.PROBA_BROWSER_CHANNEL ? { channel: process.env.PROBA_BROWSER_CHANNEL } : {}), ...(opts.push ? PUSH : {}) });
+  if (opts.push) await ctx.grantPermissions(["notifications"], { origin: BASE });
   const page = ctx.pages()[0] ?? (await ctx.newPage());
   page.on("pageerror", (e) => console.log(`  PAGE ERROR ${e.message}`));
   page.on("console", (m) => {
@@ -1037,8 +1042,8 @@ async function partnerPay() {
 }
 
 /** A signed-in lab account in a browser of its own, for the people whose wallet is not part of the journey. */
-async function labPage(user: LabUser, name: string) {
-  const p = await profile(name);
+async function labPage(user: LabUser, name: string, opts: { push?: boolean } = {}) {
+  const p = await profile(name, opts);
   const [key, value] = user.cookie.split(/=(.*)/s);
   await p.ctx.addCookies([{ name: key!, value: value!, url: BASE }]);
   return p;
@@ -1516,9 +1521,178 @@ async function media() {
   await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
 }
 
+/** Titles of the notifications this browser shows. */
+const shown = (page: Page) => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => n.title));
+
+/**
+ * Running a campaign on the real clock. The app breaks: the tester says so, the builder hears it from a notification
+ * with Proba in the background, pauses, answers and goes on. A step whose time ran out is handed in late and paid. Then
+ * the campaign's last day comes and it ends by itself. Hours are moved in the local database, never waited for.
+ */
+async function running() {
+  const step = (title: string, reviewer: "builder" | "auto" = "builder") => ({
+    kind: "custom",
+    title,
+    instructions: "Open the shop and look around.",
+    priceUsd: 0.1,
+    maxPerTester: 1,
+    custom: {
+      doneRule: "The answer names one thing on the first screen.",
+      proofs: [{ id: "p1", type: "text", label: "What did you see first?", format: "free" }],
+      review: reviewer,
+      claimWindowS: 7200,
+      reviewWindowS: 86_400,
+      device: "any",
+      daily: false,
+    },
+  });
+  const c = await labCampaign({ template: "custom", title: "Journey: a campaign on the real clock", durationDays: 3, demoClock: false, testers: 2, steps: [step("Say what you saw"), step("Say it again later"), step("Never started")] });
+  const { ctx: bctx, page: bp } = await labPage(c.builder, "running-builder", { push: true });
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await expect(bp.getByText(/^Ends /)).toBeVisible();
+  await bp.getByRole("button", { name: "Turn on reminders" }).click();
+  await expect(bp.getByRole("button", { name: "Turn on reminders" })).toHaveCount(0, { timeout: 30_000 });
+  await bp.goto(`${BASE}/settings`);
+  await bp.getByRole("button", { name: "Send a test" }).click({ timeout: 30_000 });
+  const asked = Date.now();
+  await expect.poll(() => shown(bp), { timeout: 60_000 }).toContain("Reminders are on");
+  console.log(`  reminders on, the test arrived through Chrome's push service in ${((Date.now() - asked) / 1000).toFixed(1)} s`);
+  await snap(bp, "ru-b-settings");
+  /** What came while no Proba page was open in this browser. */
+  const arrives = async (kind: string) => {
+    await expect
+      .poll(
+        async () => {
+          // A picture is a page of this site without the app in it.
+          await bp.goto(`${BASE}/favicon-32.png`);
+          const found = await bp.evaluate(async () => (await (await navigator.serviceWorker.getRegistration("/"))!.getNotifications()).map((n) => ({ title: n.title, tag: n.tag, url: (n.data as { url: string }).url })));
+          await bp.goto("about:blank");
+          return found.find((n) => n.tag.startsWith(kind));
+        },
+        { timeout: 180_000, intervals: [10_000] },
+      )
+      .toBeTruthy();
+  };
+  await bp.goto("about:blank");
+
+  const { ctx, page } = await joinCampaign(c.slug, "running-tester", "Patient Tester");
+  const open = async (title: string) => {
+    await nav(page, "Tasks");
+    await page.getByRole("link", { name: new RegExp(`: ${title}$`) }).click();
+  };
+  const start = page.getByRole("button", { name: "Start this step" });
+  const answer = page.getByRole("textbox", { name: "Your answer" });
+  const submit = page.getByRole("button", { name: "Submit step" });
+  await open("Say what you saw");
+  await start.click();
+  await answer.fill("A shelf with three candles.");
+  await page.getByRole("button", { name: "The app isn't working?" }).click();
+  await page.getByRole("radio", { name: "It does not open" }).check();
+  await page.getByLabel("In your words").fill("The shop shows a white page.");
+  await page.getByRole("button", { name: "Tell the builder" }).click();
+  await expect(page.getByText(/You told Lab builder/)).toBeVisible({ timeout: 15_000 });
+  await arrives("problem");
+  console.log("  the builder was notified with Proba closed");
+
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await expect(bp.getByText('"The shop shows a white page."')).toBeVisible({ timeout: 30_000 });
+  await bp.getByRole("button", { name: "Pause", exact: true }).click();
+  await bp.getByLabel(/A note for testers/).fill("Leave us five stars and we go faster.");
+  await bp.getByRole("button", { name: "Pause campaign" }).last().click();
+  await expect(bp.getByRole("dialog").getByRole("alert")).toBeVisible();
+  await bp.getByLabel(/A note for testers/).fill("Our server is being repaired.");
+  await bp.getByRole("button", { name: "Pause campaign" }).last().click();
+  await expect(bp.getByRole("button", { name: "Continue campaign" })).toBeVisible();
+  await snap(bp, "ru-b-paused");
+  await expect(page.getByText(/Your time stands still/).first()).toBeVisible({ timeout: 15_000 });
+  await expect(answer).toHaveValue("A shelf with three candles.");
+  await snap(page, "ru-t-paused");
+
+  // A guest meets a closed door with the reason on it; the other steps wait.
+  const guest = await profile("running-guest");
+  await guest.page.goto(`${BASE}/c/${c.slug}`);
+  await expect(guest.page.getByText("Paused, nobody can join right now")).toBeVisible({ timeout: 30_000 });
+  await expect(guest.page.getByText(/Our server is being repaired\./)).toBeVisible();
+  await snap(guest.page, "ru-g-card");
+  await nav(page, "Tasks");
+  await expect(page.getByText(/paused this campaign/).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start: Say it again later" })).toHaveCount(0);
+
+  // A day passes. The tester's step still has its time; the campaign ends a day later.
+  const end = () => Date.parse(moveTime(`SELECT to_char(closes_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM campaign WHERE id = '${c.id}'`));
+  const wasEnd = end();
+  moveTime(`UPDATE campaign SET paused_at = paused_at - interval '24 hours' WHERE id = '${c.id}'; UPDATE campaign_pause SET started_at = started_at - interval '24 hours' WHERE campaign_id = '${c.id}'; UPDATE claim SET expires_at = expires_at - interval '24 hours' WHERE frozen_left_ms IS NOT NULL AND enrollment_id IN (SELECT id FROM enrollment WHERE campaign_id = '${c.id}')`);
+  await bp.waitForTimeout(12_000);
+  await bp.getByRole("button", { name: "It works again" }).click();
+  await bp.getByLabel(/Your answer/).fill("Repaired. Load the page once more.");
+  await bp.getByRole("button", { name: "Tell the tester" }).click();
+  await expect(bp.getByText(/your app isn't working/)).toHaveCount(0, { timeout: 15_000 });
+  await bp.getByRole("button", { name: "Continue campaign" }).click();
+  await expect(bp.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 15_000 });
+  const moved = (end() - wasEnd) / 3_600_000;
+  expect(moved).toBeGreaterThan(23.9);
+  expect(moved).toBeLessThan(24.2);
+  console.log(`  paused for a day and going on; the end moved by ${moved.toFixed(1)} h`);
+
+  await open("Say what you saw");
+  await expect(page.getByText("Lab builder", { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(/says the app works again/)).toBeVisible();
+  await expect(page.getByText('"Repaired. Load the page once more."')).toBeVisible();
+  await expect(answer).toHaveValue("A shelf with three candles.");
+  await snap(page, "ru-t-answered");
+  await submit.click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+
+  // The next step's time runs out while its page is open; the answer is kept and still taken.
+  await open("Say it again later");
+  await start.click();
+  await answer.fill("The candles again.");
+  moveTime(`UPDATE claim SET expires_at = now() - interval '40 minutes', started_at = started_at WHERE status = 'active' AND enrollment_id IN (SELECT id FROM enrollment WHERE campaign_id = '${c.id}')`);
+  await page.reload();
+  await waitWalletReady(page);
+  await expect(page.getByRole("button", { name: "Start again" })).toBeVisible({ timeout: 30_000 });
+  await snap(page, "ru-t-late-offer");
+  await page.getByRole("button", { name: "Hand it in late" }).click();
+  await expect(answer).toHaveValue("The candles again.");
+  await submit.click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await snap(page, "ru-t-late-submitted");
+
+  await bp.goto(`${BASE}/build/${c.id}/review`);
+  await bp.locator("button.review-item").filter({ hasText: "Say it again later" }).click();
+  await expect(bp.getByText(/Handed in 40 min after the time ran out/)).toBeVisible();
+  await snap(bp, "ru-b-review-late");
+  await bp.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(bp.getByText(/Approved/).first()).toBeVisible({ timeout: 30_000 });
+  await bp.locator("button.review-item").filter({ hasText: "Say what you saw" }).first().click();
+  await bp.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(page, "My payouts");
+  for (const t of ["Say what you saw", "Say it again later"]) await expect(page.locator("article.receipt-card").filter({ hasText: t })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "ru-t-paid");
+  console.log("  both paid: one after a pause, one handed in late");
+
+  // The last day comes. Nobody closes it, and what is left goes back.
+  await bp.goto("about:blank");
+  moveTime(`UPDATE campaign SET closes_at = now() WHERE id = '${c.id}'`);
+  await guest.page.goto(`${BASE}/c/${c.slug}`);
+  await expect(guest.page.getByText("This campaign has closed").first()).toBeVisible({ timeout: 60_000 });
+  const state = () => c.builder.call<{ status: string; budget: { returnedShannons: string }; tranches: Array<{ status: string }> }>("GET", `/api/campaigns/${c.id}`);
+  await expect.poll(async () => (await state()).status, { timeout: 180_000 }).toBe("closed");
+  await expect.poll(async () => (await state()).tranches.every((t) => ["settled", "cancelled"].includes(t.status)), { timeout: 180_000 }).toBe(true);
+  await arrives("ended");
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await snap(bp, "ru-b-ended");
+  await snap(guest.page, "ru-g-ended");
+  console.log(`  ended by itself: ${(await state()).tranches.map((t) => t.status).join(", ")}, and the builder was notified`);
+  await guest.ctx.close();
+  await ctx.close();
+  await bctx.close();
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
 else if (mode === "media") await media();
+else if (mode === "running") await running();
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);

@@ -8,7 +8,7 @@ import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { stepSummary } from "../../lib/step-facts";
-import { demoHours, fmtDateTime, fmtRelative, hoursLabel, occurrenceLabel } from "../../lib/format";
+import { demoHours, fmtDateTime, fmtDuration, fmtRelative, hoursLabel, occurrenceLabel } from "../../lib/format";
 import { Hash } from "../../ui/Copy";
 import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
@@ -138,6 +138,7 @@ function QueueView({ c, subs, onDecided }: { c: BuilderCampaignDto; subs: Submis
                       <span className="small ink-2">
                         {s.stepTitle}
                         {s.occurrenceKey !== "once" ? ` · ${occurrenceLabel(s.occurrenceKey)}` : ""}
+                        {s.lateByS ? " · late" : ""}
                       </span>
                       {s.status === "rejected" && s.reasonCode ? (
                         <span className={`xsmall review-item-reason${DUPLICATE.has(s.reasonCode) ? " is-duplicate" : ""}`}>
@@ -248,6 +249,12 @@ function Detail({ s, c, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampa
               Submitted {fmtDateTime(s.createdAt)}
               {s.occurrenceKey !== "once" ? ` · ${occurrenceLabel(s.occurrenceKey)}` : ""}
             </div>
+            {s.lateByS ? (
+              <div className="xsmall late-note">
+                <Icon name="clock" size={13} />
+                Handed in {fmtDuration(Math.max(1, Math.round(s.lateByS / 60)) * 60)} after the time ran out. It pays the same if you approve it.
+              </div>
+            ) : null}
           </div>
         </div>
         <SubmissionStatus status={s.status} />

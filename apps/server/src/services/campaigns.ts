@@ -5,6 +5,7 @@
 import { randomInt } from "node:crypto";
 import type { Insertable } from "kysely";
 import {
+  DEMO_KINDS,
   MAX_HELD_DAYS,
   TEMPLATES,
   campaignEvents,
@@ -15,11 +16,12 @@ import {
   reviewModeOf,
   shannonsToUsd,
   stepTerms,
+  templateStepsFor,
   usdToShannons,
   type BuilderCampaignDto,
-  type CampaignTimesDto,
   type CreateCampaignBody,
   type CustomStep,
+  type Network,
   type PolicyViolation,
   type StepTerms,
   type PublicCampaignDto,
@@ -35,6 +37,7 @@ import { campaignBudget } from "./budget.js";
 import { budgetDto, campaignDto, trancheDto } from "./dto.js";
 import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
+import { endPauseInTx } from "./pause.js";
 import { currentCkbUsdRate } from "./rates.js";
 import { isSampleMerchant } from "./sample-merchant.js";
 
@@ -60,12 +63,11 @@ export interface CampaignDraft {
 }
 
 /** Template default steps, minus Fiber-app-only steps when the builder gave no app node. */
-export function templateSteps(template: TemplateId, appNodePubkey: string | null): StepInput[] {
-  const t = TEMPLATES[template];
-  const fiberOnly = new Set(t.fiberAppOnly ?? []);
-  return t.steps
+export function templateSteps(template: TemplateId, appNodePubkey: string | null, policy: Network = "testnet"): StepInput[] {
+  const fiberOnly = new Set(TEMPLATES[template].fiberAppOnly ?? []);
+  return templateStepsFor(template, policy)
     .filter((s) => appNodePubkey || !fiberOnly.has(s.kind))
-    .map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: s.priceUsd, maxPerTester: s.maxPerTester }));
+    .map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: s.priceUsd, maxPerTester: s.maxPerTester, ...(s.custom ? { custom: s.custom } : {}) }));
 }
 
 export function policyViolations(d: Pick<CampaignDraft, "title" | "appUrl" | "steps">): PolicyViolation[] {
@@ -93,6 +95,13 @@ const POLICY_LINE = "This campaign is not allowed on Proba: no step may reward a
 function assertPolicy(d: Pick<CampaignDraft, "title" | "appUrl" | "steps">): void {
   const v = policyViolations(d);
   if (v.length) throw badRequest("policy_breach", v.every((x) => x.term === "personal secret") ? v[0]!.message : POLICY_LINE, { violations: v });
+}
+
+/** Real money is never paid for a step that only a demo proves. */
+function assertRealProof(ctx: Ctx, steps: StepInput[]): void {
+  if (ctx.env.PROBA_POLICY === "mainnet" && steps.some((s) => DEMO_KINDS.includes(s.kind))) {
+    throw badRequest("demo_step", "The daily open is proven by a demo attestation, so it pays testnet money only. Use a custom step done once a day, with a screenshot as proof.");
+  }
 }
 
 const roundPrice = (usd: number) => Math.round(usd * 100) / 100;
@@ -210,10 +219,11 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
     title: body.title,
     appUrl: body.appUrl,
     appNodePubkey,
-    steps: body.steps ?? templateSteps(body.template, appNodePubkey),
+    steps: body.steps ?? templateSteps(body.template, appNodePubkey, ctx.env.PROBA_POLICY),
     testers: body.testers,
     durationDays: body.template === "custom" ? (body.durationDays ?? TEMPLATES.custom.durationDays) : null,
   };
+  assertRealProof(ctx, draft.steps);
   const { rate } = await currentCkbUsdRate();
   // Validate before any write so a breach never leaves a half-created draft.
   buildStepRows("00000000-0000-0000-0000-000000000000", draft, rate);
@@ -325,6 +335,7 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
       testers: body.testers ?? c.tester_cap,
       durationDays: c.template === "custom" ? (body.durationDays ?? c.duration_days) : null,
     };
+    assertRealProof(ctx, draft.steps);
     const rows = buildStepRows(c.id, draft, Number(c.ckb_usd_rate));
     const demo = has("demoClock") ? Boolean(body.demoClock) : c.demo;
     const updated = await tx
@@ -410,9 +421,11 @@ export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): 
     const budget = await campaignBudget(tx, c.id);
     if (budget.funded <= 0n) throw conflict("not_funded", "No tranche is locked yet. Pay at least one tranche first.");
     const closesAt = closesAtFor(now, c.clock_speed, campaignDays(c));
+    // On the demo clock the days pass in minutes, so only its builder ends it.
+    const autoEnd = c.clock_speed === 1;
     const updated = await tx
       .updateTable("campaign")
-      .set({ status: "live", published_at: now, policy_attested_at: now, closes_at: closesAt, updated_at: new Date() })
+      .set({ status: "live", published_at: now, policy_attested_at: now, closes_at: closesAt, auto_end: autoEnd, updated_at: new Date() })
       .where("id", "=", c.id)
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -420,7 +433,7 @@ export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): 
       campaignId: c.id,
       type: "campaign.published",
       refId: c.id,
-      data: { policyAttested: true, fundedShannons: budget.funded.toString(), closesAt: closesAt.toISOString() },
+      data: { policyAttested: true, fundedShannons: budget.funded.toString(), closesAt: autoEnd ? closesAt.toISOString() : null },
     });
     return { campaign: updated, changed: true };
   });
@@ -430,9 +443,10 @@ export async function publishCampaign(ctx: Ctx, campaignId: string, now: Date): 
 
 /**
  * Move a live (or funded, unpublished) campaign to closing inside the caller's transaction, which must hold
- * the campaign row lock. In-progress claims keep a grace period (see closeGraceEnd).
+ * the campaign row lock. In-progress claims keep a grace period (see closeGraceEnd), also when it was paused.
  */
-export async function startClosingInTx(tx: Tx, c: Campaign, now: Date, reason: "builder" | "operator" | "schedule"): Promise<Campaign> {
+export async function startClosingInTx(tx: Tx, c: Campaign, now: Date, reason: "builder" | "operator" | "schedule" | "pause"): Promise<Campaign> {
+  await endPauseInTx(tx, c, now);
   const updated = await tx
     .updateTable("campaign")
     .set({ status: "closing", updated_at: new Date() })
@@ -501,8 +515,8 @@ function untestedEvents(c: Campaign, steps: StepDef[]): string[] {
   return campaignEvents([...steps].sort((a, b) => a.position - b.position)).flatMap((e) => (c.app_tests[e.event] ? [] : [e.event]));
 }
 
-export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCampaignDto & CampaignTimesDto> {
-  const [steps, tranches, budget, testers, byStatus, paid] = await Promise.all([
+export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCampaignDto> {
+  const [steps, tranches, budget, testers, byStatus, paid, problems] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("tranche").selectAll().where("campaign_id", "=", c.id).orderBy("idx").execute(),
     campaignBudget(db, c.id),
@@ -520,6 +534,12 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
       .where("status", "=", "paid")
       .where("kind", "<>", "refund")
       .executeTakeFirstOrThrow(),
+    db
+      .selectFrom("app_problem")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("campaign_id", "=", c.id)
+      .where("resolved_at", "is", null)
+      .executeTakeFirstOrThrow(),
   ]);
   const count = (s: string) => Number(byStatus.find((r) => r.status === s)?.n ?? 0);
   return {
@@ -527,6 +547,7 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
     tranches: tranches.map(trancheDto),
     budget: budgetDto(budget),
     untestedEvents: untestedEvents(c, steps),
+    openProblems: Number(problems.n),
     counts: {
       testers,
       pendingReview: count("pending_review") + count("appealed"),
@@ -537,7 +558,7 @@ export async function builderCampaignDto(db: Db, c: Campaign): Promise<BuilderCa
   };
 }
 
-export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null): Promise<PublicCampaignDto & CampaignTimesDto> {
+export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null): Promise<PublicCampaignDto> {
   const [steps, builder, enrolled, budget, mine] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),

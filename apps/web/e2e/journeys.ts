@@ -6,7 +6,9 @@
  *            a tester runs out of tries on one step and is paid on another
  *   app:     a campaign whose steps the app confirms opens for publishing only once each event was tested; a tester is
  *            paid without submitting anything, also with Proba closed in between
- * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts
+ *   running: the app breaks: a tester says so, the builder pauses and answers, the tester goes on and is paid; a step
+ *            handed in late waits for the builder
+ * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running]
  */
 import { chromium, expect, type Page } from "@playwright/test";
 
@@ -196,15 +198,93 @@ async function app(page: Page) {
   console.log("app: confirmed, answered and handed in for review");
 }
 
+/** What the other side does meanwhile, in the same mock: one browser cannot be two people at once. */
+async function as(page: Page, name: string, path: string, body: object) {
+  await page.evaluate(
+    async ([name, path, body]) => {
+      const m = (window as unknown as { probaMock: { save: () => void; db: () => { sessionId: string | null; accounts: Array<{ id: string; displayName: string }> } } }).probaMock;
+      const d = m.db();
+      const was = d.sessionId;
+      d.sessionId = d.accounts.find((a) => a.displayName === name)!.id;
+      const res = await fetch(path, { method: "POST", body: JSON.stringify(body) });
+      d.sessionId = was;
+      m.save();
+      if (!res.ok) throw new Error(await res.text());
+    },
+    [name, path, body] as const,
+  );
+}
+
+async function running(page: Page) {
+  await page.goto(`${BASE}/tasks?mock-reset=1&mock-as=tester&mock-speed=fast`);
+  await page.getByRole("link", { name: "Start: Show your best score" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await expect(page.getByText("Your one-time code")).toBeVisible();
+  const campaign = new URL(page.url()).pathname.split("/")[2]!;
+
+  await page.getByRole("button", { name: "The app isn't working?" }).click();
+  await page.getByRole("radio", { name: "It shows an error or crashes" }).check();
+  await page.getByRole("button", { name: "Tell the builder" }).click();
+  await expect(page.getByText("Say in a few words what happens.")).toBeVisible();
+  await page.getByLabel("In your words").fill("The profile page stays empty.");
+  await page.getByRole("button", { name: "Tell the builder" }).click();
+  await expect(page.getByText(/You told Harbor Labs/)).toBeVisible();
+
+  // The page follows the pause and the answer without a reload.
+  await as(page, "Harbor Labs", `/api/campaigns/${campaign}/pause`, { note: "Our server is being repaired." });
+  await expect(page.getByText(/Your time stands still/).first()).toBeVisible();
+  await expect(page.getByText('"Our server is being repaired."')).toBeVisible();
+  await page.goto(`${BASE}/tasks`);
+  await expect(page.getByRole("link", { name: "Start: Finish level one" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Show your best score/ })).toBeVisible();
+
+  await page.goto(`${BASE}/build/${campaign}?mock-as=builder`);
+  await expect(page.getByText("2 reports that your app isn't working")).toBeVisible();
+  await expect(page.getByText('"The profile page stays empty."')).toBeVisible();
+  await page.getByRole("button", { name: "It works again" }).click();
+  await page.getByLabel(/Your answer/).fill("Update the app first.");
+  await page.getByRole("button", { name: "Tell them" }).click();
+  await expect(page.getByText(/reports that your app isn't working/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue campaign" }).click();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  console.log("running: problem told, paused, answered and going on");
+
+  await page.goto(`${BASE}/tasks?mock-as=tester`);
+  await page.getByRole("link", { name: /Show your best score/ }).click();
+  await expect(page.getByText("Harbor Labs says the app works again")).toBeVisible();
+  await expect(page.getByText(/Reserved for you until/).first()).toBeVisible();
+
+  // The time runs out while the page is open; what was done is still taken.
+  await page.evaluate(() => {
+    const m = (window as unknown as { probaMock: { save: () => void; db: () => { claims: Array<{ status: string; expiresAt: string }> } } }).probaMock;
+    for (const c of m.db().claims) if (c.status === "active") c.expiresAt = new Date(Date.now() - 1000).toISOString();
+    m.save();
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Hand it in late" }).click();
+  await expect(page.getByText(/Accepted until/).first()).toBeVisible();
+  const picture = async (n: number) => ({ name: `score-${n}.png`, mimeType: "image/png", buffer: await page.screenshot({ clip: { x: 0, y: 0, width: 900 + n, height: 600 } }) });
+  await page.locator('input[type=file][accept*="image"]').setInputFiles([await picture(1), await picture(2)]);
+  await expect(page.getByText(/^2 added/)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 10_000 });
+
+  await page.goto(`${BASE}/build/${campaign}/review?mock-as=builder`);
+  await page.getByRole("button", { name: /Wanjiru K\..*Show your best score/ }).click();
+  await expect(page.getByText(/after the time ran out/)).toBeVisible();
+  await page.getByRole("button", { name: "Approve and pay" }).click();
+  await expect(page.getByText(/Approved\. Paying/)).toBeVisible();
+  console.log("running: handed in late, looked at and paid");
+}
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
-  const slug = await builder(page);
-  await tester(page, slug);
-  await review(page);
-  await custom(page);
-  await app(page);
+  const only = process.argv[2];
+  const parts = { review, custom, app, running };
+  if (!only) await tester(page, await builder(page));
+  for (const [name, run] of Object.entries(parts)) if (!only || only === name) await run(page);
   console.log("journeys passed");
 } finally {
   await browser.close();

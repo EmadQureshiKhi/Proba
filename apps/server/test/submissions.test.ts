@@ -189,7 +189,7 @@ describe("submit", () => {
     const p = await prepared(t);
     const other = await freshTester();
     expect((await submit(env, other, p.c.id, p.body)).status).toBe(404);
-    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 1000) }).where("id", "=", p.c.id).execute();
+    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 86_401_000) }).where("id", "=", p.c.id).execute();
     const expired = await submit(env, t, p.c.id, p.body);
     expect(expired.status).toBe(409);
     expect(errorCode(expired)).toBe("claim_expired");

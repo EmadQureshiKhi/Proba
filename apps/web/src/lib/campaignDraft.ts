@@ -10,13 +10,17 @@ import {
   checkEventPolicy,
   checkStepPolicy,
   maxCampaignDays,
+  stepTerms,
+  templateStepsFor,
   type CampaignDto,
   type CreateCampaignBody,
+  type Network,
   type StepDto,
   type StepKind,
   type TemplateId,
 } from "@proba/shared";
 import { customErrors, customFrom, customFromStep, newCustom, toCustomStep, type DraftCustom } from "./customDraft";
+import { RULES } from "./network";
 
 export interface DraftStep {
   key: string;
@@ -63,7 +67,7 @@ export type DraftAction =
 let seq = 0;
 const nextKey = () => `s${++seq}`;
 
-export function draftFromTemplate(id: TemplateId): Draft {
+export function draftFromTemplate(id: TemplateId, rules: Network = RULES): Draft {
   const t = TEMPLATES[id];
   return {
     template: id,
@@ -73,7 +77,19 @@ export function draftFromTemplate(id: TemplateId): Draft {
     testers: String(t.testers),
     demoClock: false,
     durationDays: String(t.durationDays),
-    steps: id === "custom" ? [newStep("custom")] : t.steps.map((s) => ({ key: nextKey(), kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: String(s.priceUsd), maxPerTester: String(s.maxPerTester), paymentCode: true })),
+    steps:
+      id === "custom"
+        ? [newStep("custom")]
+        : templateStepsFor(id, rules).map((s) => ({
+            key: nextKey(),
+            kind: s.kind,
+            title: s.title,
+            instructions: s.instructions,
+            priceUsd: String(s.priceUsd),
+            maxPerTester: String(s.maxPerTester),
+            paymentCode: true,
+            ...(s.custom ? { custom: customFromStep(stepTerms(s, { sampleShop: false })) } : {}),
+          })),
   };
 }
 

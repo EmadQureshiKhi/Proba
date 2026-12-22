@@ -24,6 +24,8 @@ export async function installMock(): Promise<void> {
   config.holdQueue = settings.holdQueue;
   config.payeeOffline = settings.payeeOffline;
   config.appSilent = settings.appSilent;
+  config.push = settings.push !== null;
+  if (settings.push) playNotifications(settings.push);
 
   (globalThis as { __probaSampleMerchant?: string }).__probaSampleMerchant = SAMPLE_MERCHANT_PUBKEY;
   // Simulate a device without WebAssembly threads, where only the custodial fallback works.
@@ -33,7 +35,7 @@ export async function installMock(): Promise<void> {
   patchEventSource();
   setInterval(tickTimeouts, 1000);
   void sampleClipUrl();
-  (window as unknown as { probaMock: unknown }).probaMock = { db: getDb, publish, settings, config };
+  (window as unknown as { probaMock: unknown }).probaMock = { db: getDb, save, publish, settings, config };
   if (import.meta.env.VITE_PROBA_DEMO === "1") {
     const { mountDemoBar } = await import("./demo-bar");
     const id = getDb().sessionId;
@@ -41,6 +43,42 @@ export async function installMock(): Promise<void> {
     mountDemoBar(view, import.meta.env.VITE_PROBA_LIVE_URL ?? "");
   }
   console.info("[proba] mock mode: API, wallet and passkeys are simulated in this tab.");
+}
+
+/** The browser's side of notifications, so every state of the reminders can be looked at without a push service. */
+function playNotifications(mode: NonNullable<typeof settings.push>): void {
+  if (mode === "apple" || mode === "none") {
+    delete (window as { PushManager?: unknown }).PushManager;
+    if (mode === "apple") Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1" });
+    return;
+  }
+  let permission: NotificationPermission = mode === "on" ? "granted" : mode === "denied" ? "denied" : "default";
+  let on = mode === "on";
+  if (on) localStorage.setItem("proba.reminders.for", getDb().sessionId ?? "");
+  Object.defineProperty(Notification, "permission", { configurable: true, get: () => permission });
+  Notification.requestPermission = async () => (permission = permission === "default" ? "granted" : permission);
+  const sub = {
+    endpoint: "https://push.example/mock",
+    options: { applicationServerKey: null },
+    toJSON: () => ({ endpoint: "https://push.example/mock", keys: { p256dh: "mock", auth: "mock" } }),
+    unsubscribe: async () => {
+      on = false;
+      return true;
+    },
+  };
+  const reg = {
+    pushManager: {
+      getSubscription: async () => (on ? sub : null),
+      subscribe: async () => {
+        on = true;
+        return sub;
+      },
+    },
+  } as unknown as ServiceWorkerRegistration;
+  const sw = navigator.serviceWorker;
+  sw.getRegistration = async () => reg;
+  sw.register = async () => reg;
+  Object.defineProperty(sw, "ready", { configurable: true, value: Promise.resolve(reg) });
 }
 
 function isApi(u: URL): boolean {

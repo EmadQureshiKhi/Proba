@@ -15,6 +15,7 @@ import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { EmptyState, ErrorState, Skeleton } from "../../ui/States";
 import { rateOf, stepName } from "./Earnings";
+import { handsInLate } from "./late";
 
 interface Data {
   tasks: TaskFeedDetailDto;
@@ -31,7 +32,7 @@ export function Overview() {
     const [tasks, p, s] = await Promise.all([meApi.tasks(), meApi.payouts(), meApi.submissions()]);
     return { tasks, payouts: p.payouts.filter((x) => x.kind !== "refund"), subs: s.submissions };
   });
-  useStreamEvents(["payout.paid", "payout.updated", "submission.decided", "campaign.updated"], () => void res.reload());
+  useStreamEvents(["payout.paid", "payout.updated", "submission.decided", "campaign.updated", "campaign.closed"], () => void res.reload());
   const { state } = res;
   const first = me?.account.displayName.split(" ")[0] ?? "";
 
@@ -49,7 +50,7 @@ export function Overview() {
   const inReview = d?.subs.filter((s) => s.status === "pending_review" || s.status === "appealed").length ?? 0;
   const steps = d?.tasks.campaigns.flatMap((c) => c.steps.map((s) => ({ ...s, campaign: c.campaign }))) ?? [];
   const open = steps.filter((s) => !s.blocked);
-  const next = open.find((s) => s.activeClaim) ?? open[0] ?? null;
+  const next = open.find((s) => s.activeClaim) ?? steps.find((s) => handsInLate(s.campaign, s)) ?? open[0] ?? null;
   const subsById = new Map(d?.subs.map((s) => [s.id, s]) ?? []);
   const chip = chipFor(wallet);
 
@@ -97,7 +98,7 @@ export function Overview() {
                   </div>
                   <Money shannons={next.step.payoutShannons} rate={next.campaign.ckbUsdRate} />
                   <Link to={`/tasks/${next.campaign.id}/${next.step.id}`} className="btn btn-primary">
-                    {next.activeClaim ? "Continue" : "Start"}
+                    {next.activeClaim ? "Continue" : handsInLate(next.campaign, next) ? "Hand in" : "Start"}
                     <Icon name="arrowRight" size={16} />
                   </Link>
                 </div>

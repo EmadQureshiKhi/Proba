@@ -86,6 +86,16 @@ With no Received tranche left, nothing is fronted.
 - When nothing is undecided: tranches that committed payouts need are settled, the unused remainder of a partly used tranche is refunded to an invoice the builder's own node issues, and every other hold is cancelled.
   Measured: cancelling a Received hold returned the builder's funds exactly; settling while the builder was offline completed when the builder reconnected.
 
+## Time while a campaign runs
+
+A campaign is live from publishing to `closes_at`; a job then closes it, and the steps in progress get a closing grace of up to two hours.
+`closes_at` is set so that the last review and the last appeal still fit in the time the budget is held.
+A pause keeps the campaign live but parks its running claims: each keeps the milliseconds it had left (`claim.frozen_left_ms`), and going on gives them back with at least 30 minutes.
+The pause moves `closes_at` as far as the holds' settle deadline allows, and does not count towards the days of a daily step.
+Review timeouts run on during a pause, so pausing never delays a tester's pay.
+A claim whose time ran out takes late work for 24 hours while the budget covers it, always reviewed by the builder and with an appeal, whatever the step's own rule (`services/late.ts`).
+Every decision takes its locks in one order: campaign, enrollment, claim or submission, appeal, then the ledger's.
+
 ## make_payment steps
 
 The tester's node pays the app's own invoice through the hub as a trampoline (a browser node has no network graph).

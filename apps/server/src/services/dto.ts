@@ -1,10 +1,11 @@
 /** Row-to-DTO mappers. Every bigint leaves as a decimal string and every numeric as a number. */
 import { isSampleMerchant } from "./sample-merchant.js";
-import { publicProofs, toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto, type CampaignTimesDto } from "@proba/shared";
+import { RESUME_MIN_S, publicProofs, toHex, type BudgetDto, type CampaignDto, type ClaimDto, type StepDto, type TrancheDto } from "@proba/shared";
 import type { AppConfirmation, Campaign, Claim, StepDef, Tranche } from "../db/types.js";
 import type { Budget } from "./budget.js";
 import { campaignDays } from "./clock.js";
 import { confirmationDto } from "./confirmations.js";
+import { pauseEndsAt } from "./pause.js";
 
 /** `forBuilder` adds what only the campaign's builder and operators may see: accepted answers and codes. */
 export function stepDto(s: StepDef, opts: { forBuilder?: boolean } = {}): StepDto {
@@ -30,7 +31,7 @@ export function stepDto(s: StepDef, opts: { forBuilder?: boolean } = {}): StepDt
   };
 }
 
-export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: boolean } = {}): CampaignDto & CampaignTimesDto {
+export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: boolean } = {}): CampaignDto {
   return {
     id: c.id,
     slug: c.slug,
@@ -49,7 +50,8 @@ export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: 
     publishedAt: c.published_at?.toISOString() ?? null,
     closedAt: c.closed_at?.toISOString() ?? null,
     durationDays: campaignDays(c),
-    closesAt: c.closes_at?.toISOString() ?? null,
+    closesAt: c.auto_end ? (c.closes_at?.toISOString() ?? null) : null,
+    pause: c.paused_at ? { since: c.paused_at.toISOString(), note: c.pause_note, endsAt: pauseEndsAt(c.paused_at).toISOString() } : null,
   };
 }
 
@@ -88,9 +90,11 @@ export function claimDto(c: Claim, confirmed?: AppConfirmation): ClaimDto {
     occurrenceKey: c.occurrence_key,
     sessionCode: c.session_code,
     status: c.status,
+    startedAt: c.started_at.toISOString(),
     reservedShannons: c.reserved_shannons.toString(),
     expiresAt: c.expires_at.toISOString(),
     wrongAnswers: c.wrong_answers,
+    frozenLeftS: c.status === "active" && c.frozen_left_ms !== null ? Math.max(RESUME_MIN_S, Math.floor(c.frozen_left_ms / 1000)) : null,
     confirmation: confirmationDto(confirmed),
   };
 }

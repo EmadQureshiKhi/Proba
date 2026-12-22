@@ -6,7 +6,7 @@ import { errorMessage } from "../../api/errors";
 import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
-import { fmtUsd, toBig, usdOf } from "../../lib/format";
+import { fmtUsd, plural, toBig, usdOf } from "../../lib/format";
 import { useWallet } from "../../wallet/WalletProvider";
 import { RULES, UNIT } from "../../lib/network";
 import { Banner } from "../../ui/States";
@@ -291,6 +291,11 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                     {received.length} tranche{received.length === 1 ? "" : "s"} locked. {untested.length ? "One thing is left." : requested.length > 0 ? "You can publish now; the rest lock in the background." : "Ready to publish."}
                   </p>
                 )}
+                {c.clockSpeed === 1 && c.durationDays ? (
+                  <p className="small ink-2">
+                    It runs for {plural(c.durationDays, "day")} from now and ends by itself. You can pause it, or close it sooner.
+                  </p>
+                ) : null}
                 <label className="check">
                   <input
                     id="attest"

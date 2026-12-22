@@ -9,6 +9,7 @@ import type { SponsorPool } from "./ckb/sponsor-pool.js";
 import type { HubFunds } from "./services/hub-funds.js";
 import type { RpcStats } from "./fiber/rpc.js";
 import type { MediaTool } from "./services/media.js";
+import type { PushSender } from "./services/push.js";
 import type { SecretBox } from "./services/secrets.js";
 import type { CampaignFunding, PaymentSteps } from "./services/funding.js";
 
@@ -40,6 +41,8 @@ export interface Ctx {
   funding: CampaignFunding;
   /** Reads and converts recordings; absent where ffmpeg is not installed. */
   media?: MediaTool | null;
+  /** Sends browser notifications; absent where this server sends none. */
+  push?: PushSender | null;
   /** make_payment steps against the app under test (sample merchant or partner node). */
   paymentSteps: PaymentSteps | null;
 }

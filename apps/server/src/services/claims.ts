@@ -16,8 +16,10 @@ import type { Account, Campaign, Claim, Enrollment, StepDef } from "../db/types.
 import { conflict, forbidden, notFound } from "../http/errors.js";
 import { campaignBudget } from "./budget.js";
 import { campaignSteps, isUuid, publicCampaignDto } from "./campaigns.js";
-import { campaignDay, campaignDayEnd, claimExpiry } from "./clock.js";
+import { campaignDay, campaignDayEnd, claimExpiry, closeGraceEnd } from "./clock.js";
 import { attachEarly } from "./confirmations.js";
+import { claimOpen, lateUntil } from "./late.js";
+import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
@@ -55,7 +57,7 @@ export function countryFromHeader(v: string | string[] | undefined): string | nu
 
 // ---------- Enrollment ----------
 
-export async function enroll(ctx: Ctx, account: Account, campaignId: string, meta: { ip: string | null; country: string | null }): Promise<{ enrollment: Enrollment; created: boolean }> {
+export async function enroll(ctx: Ctx, account: Account, campaignId: string, meta: { ip: string | null; country: string | null; now?: Date }): Promise<{ enrollment: Enrollment; created: boolean }> {
   return ctx.db.transaction().execute(async (tx) => {
     const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).forUpdate().executeTakeFirst();
     if (!c) throw notFound("Campaign not found");
@@ -65,7 +67,8 @@ export async function enroll(ctx: Ctx, account: Account, campaignId: string, met
       if (existing.status === "removed") throw forbidden("You were removed from this campaign.");
       return { enrollment: existing, created: false };
     }
-    if (c.status !== "live") throw conflict("not_live", "This campaign is not taking testers.");
+    if (c.status !== "live" || pastEnd(c, meta.now ?? new Date())) throw conflict("not_live", "This campaign is not taking testers.");
+    if (c.paused_at) throw conflict("paused", "The builder has paused this campaign. Come back when it goes on.");
     const n = await tx
       .selectFrom("enrollment")
       .select((eb) => eb.fn.countAll<string>().as("n"))
@@ -93,30 +96,36 @@ export interface OccurrencePlan {
   dayEnd?: Date;
 }
 
+/** Past the day it ends by itself: nobody new joins or starts, though it may still be finishing. */
+const pastEnd = (c: Campaign, now: Date) => c.auto_end && c.closes_at !== null && c.closes_at.getTime() <= now.getTime();
+
 const isLive = (c: Claim, now: Date) => c.status === "active" && c.expires_at.getTime() > now.getTime();
 
 /**
  * Next occurrence for a non-reproduction step, from this tester's claims on it. A daily step's days run from
  * the tester's first open (their first claim on it): Play's rule is consecutive days per tester, so neither
- * joining late nor a slow wallet setup costs a day.
+ * joining late nor a slow wallet setup costs a day, and the time a campaign was paused does not count.
  */
-export function planOccurrence(step: StepDef, campaign: Campaign, claims: Claim[], now: Date, requested?: string): OccurrencePlan {
+export function planOccurrence(step: StepDef, campaign: Campaign, claims: Claim[], now: Date, requested?: string, pauses: Pause[] = []): OccurrencePlan {
   const submitted = new Set(claims.filter((c) => c.status === "submitted").map((c) => c.occurrence_key));
   const active = claims.find((c) => isLive(c, now));
   // Out of tries on a checked answer: that occurrence is closed to this tester.
   const spent = new Set(claims.filter((c) => c.status !== "submitted" && c.wrong_answers >= MAX_WRONG_ANSWERS).map((c) => c.occurrence_key));
   if (isDaily(step)) {
     const first = claims.reduce<Date | null>((m, c) => (m === null || c.created_at < m ? c.created_at : m), null);
-    const dayOne = first ?? now;
+    const dayOne = first ? new Date(first.getTime() + pausedMs(pauses, first, now)) : now;
     const day = campaignDay(dayOne, campaign.clock_speed, now);
+    // A tester who starts late in a campaign with an end gets the days that are left.
+    const endsAt = campaign.auto_end && campaign.template !== "play_pass" ? campaign.closes_at : null;
+    const times = endsAt ? Math.min(step.max_per_tester, campaignDay(dayOne, campaign.clock_speed, new Date(endsAt.getTime() - 1))) : step.max_per_tester;
     const dayEnd = campaignDayEnd(dayOne, campaign.clock_speed, day);
-    if (day > step.max_per_tester && !active) return { key: null, remaining: 0, blocked: submitted.size >= step.max_per_tester ? "done" : "ended" };
+    if (day > times && !active) return { key: null, remaining: 0, blocked: submitted.size >= times ? "done" : "ended" };
     const key = `d${day}`;
     const doneToday = submitted.has(key);
-    const remaining = step.max_per_tester - day + (doneToday ? 0 : 1);
+    const remaining = times - day + (doneToday ? 0 : 1);
     if (active) return { key: active.occurrence_key, remaining, blocked: null, dayEnd };
-    if (doneToday) return { key: null, remaining, blocked: day >= step.max_per_tester ? "done" : "wait_next_day" };
-    if (spent.has(key)) return { key: null, remaining: Math.max(0, remaining - 1), blocked: day >= step.max_per_tester ? "no_tries" : "wait_next_day" };
+    if (doneToday) return { key: null, remaining, blocked: day >= times ? "done" : "wait_next_day" };
+    if (spent.has(key)) return { key: null, remaining: Math.max(0, remaining - 1), blocked: day >= times ? "no_tries" : "wait_next_day" };
     return { key, remaining, blocked: null, dayEnd };
   }
   const keys = step.max_per_tester === 1 ? ["once"] : Array.from({ length: step.max_per_tester }, (_, i) => `n${i + 1}`);
@@ -237,6 +246,9 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     // A claim already running stays available while the campaign closes.
     if (active) return { claim: active, created: false, staleUploads: [] as string[] };
     if (c.status !== "live") throw conflict("not_live", "This campaign is not taking new steps.");
+    if (c.paused_at) throw conflict("paused", "The builder has paused this campaign. You can start steps again when it goes on.");
+    // A Play pass tester who has begun goes on to their last day; nobody else starts anything after the end.
+    if (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0)) throw conflict("not_live", "This campaign has ended, so no new steps start.");
 
     let key: string;
     let expiresAt = claimExpiry(now, c.clock_speed, step.claim_window_s);
@@ -256,7 +268,7 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
       if (requested === undefined) await tx.selectFrom("submission").select("id").where("id", "=", target.id).forUpdate().execute();
       key = target.id;
     } else {
-      const plan = planOccurrence(step, c, mine, now, body.occurrenceKey);
+      const plan = planOccurrence(step, c, mine, now, body.occurrenceKey, await pausesOf(tx, c.id));
       if (plan.blocked === "done") throw conflict("done", "You have completed this step.");
       if (plan.blocked === "ended") throw conflict("ended", "Your days for this step are over.");
       if (plan.blocked === "no_tries") throw noTriesLeft();
@@ -264,6 +276,11 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
       key = plan.key!;
       if (body.occurrenceKey !== undefined && body.occurrenceKey !== key) throw conflict("wrong_occurrence", "That occurrence is not open.");
       if (plan.dayEnd && plan.dayEnd < expiresAt) expiresAt = plan.dayEnd;
+    }
+    // The campaign's end cuts every step short, so the tester sees the real time from the start.
+    if (c.auto_end && c.closes_at && c.template !== "play_pass") {
+      const last = closeGraceEnd(c.closes_at, c.clock_speed);
+      if (last < expiresAt) expiresAt = last;
     }
 
     const reserve = await reservationFor(tx, step, c, enrollment.id);
@@ -274,7 +291,7 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     // An app may already have written this claim's code into an invoice the tester paid just before time ran out: a step
     // with its own proofs keeps its code, so that payment still counts when the tester starts again.
     const code = previous && step.proofs ? previous.session_code : await uniqueSessionCode(tx, c.id);
-    const values = { reserved_shannons: reserve, session_code: code, status: "active" as const, expires_at: expiresAt };
+    const values = { reserved_shannons: reserve, session_code: code, status: "active" as const, expires_at: expiresAt, frozen_left_ms: null, started_at: now };
     const claim = previous
       ? await tx.updateTable("claim").set(values).where("id", "=", previous.id).returningAll().executeTakeFirstOrThrow()
       : await tx.insertInto("claim").values({ enrollment_id: enrollment.id, step_def_id: step.id, occurrence_key: key, ...values }).returningAll().executeTakeFirstOrThrow();
@@ -316,7 +333,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
   const campaigns = await Promise.all(
     enrollments.map(async (e) => {
       const c = await ctx.db.selectFrom("campaign").selectAll().where("id", "=", e.campaign_id).executeTakeFirstOrThrow();
-      const [steps, claims, confirmed, approved, budget, card] = await Promise.all([
+      const [steps, claims, confirmed, approved, budget, card, pauses, problems] = await Promise.all([
         campaignSteps(ctx.db, c.id),
         ctx.db.selectFrom("claim").selectAll().where("enrollment_id", "=", e.id).execute(),
         ctx.db.selectFrom("app_confirmation").selectAll().where("enrollment_id", "=", e.id).execute(),
@@ -330,6 +347,8 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           .execute(),
         campaignBudget(ctx.db, c.id),
         publicCampaignDto(ctx.db, c, account.id),
+        pausesOf(ctx.db, c.id),
+        ctx.db.selectFrom("app_problem").selectAll().where("campaign_id", "=", c.id).where("tester_id", "=", account.id).orderBy("created_at", "desc").execute(),
       ]);
       const cheapest = steps.reduce<bigint | null>((m, s) => (m === null || s.tester_payout_shannons < m ? s.tester_payout_shannons : m), null);
       const out: TaskFeedStepDto[] = [];
@@ -347,15 +366,19 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           next = active?.occurrence_key ?? open[0]?.id ?? null;
           if (!active) blocked = remaining === 0 ? "done" : open.length === 0 ? "no_target" : null;
         } else {
-          const plan = planOccurrence(step, c, mine, now);
+          const plan = planOccurrence(step, c, mine, now, undefined, pauses);
           remaining = plan.remaining;
           next = plan.key;
           blocked = plan.blocked;
         }
         if (!active && blocked === null) {
-          if (c.status !== "live") blocked = "not_live";
+          if (c.status !== "live" || (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0))) blocked = "not_live";
+          else if (c.paused_at) blocked = "paused";
           else if (budget.available < step.tester_payout_shannons) blocked = cheapest !== null && budget.available < cheapest ? "campaign_full" : "budget";
         }
+        // Finished work whose time ran out, while there is still money for it.
+        const last = active || c.finalizing_at || (c.status !== "live" && c.status !== "closing") || budget.available < step.tester_payout_shannons ? undefined : mine.filter((x) => claimOpen(x, step, now) === "late").sort((a, b) => b.expires_at.getTime() - a.expires_at.getTime())[0];
+        const problem = problems.find((p) => p.step_def_id === step.id);
         out.push({
           step: stepDto(step),
           completed: Number(approved.find((a) => a.step_def_id === step.id)?.n ?? 0),
@@ -364,6 +387,8 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           blocked,
           nextOccurrenceKey: blocked ? null : next,
           targets,
+          late: last ? { claim: claimDto(last), until: lateUntil(last).toISOString() } : null,
+          problem: problem ? { kind: problem.kind, note: problem.note, createdAt: problem.created_at.toISOString(), resolvedAt: problem.resolved_at?.toISOString() ?? null, answer: problem.answer } : null,
         });
       }
       return { campaign: card, steps: out };

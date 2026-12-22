@@ -26,6 +26,26 @@ export async function payoutsFrozen(db: Db): Promise<boolean> {
   return f?.value === true;
 }
 
+/** One open alert for what is wrong now: the same finding is not written again, and it closes when all is well. */
+async function noteMismatches(db: Db, mismatches: ReconcileReport["mismatches"]): Promise<void> {
+  const key = (m: ReconcileReport["mismatches"]) => m.map((x) => `${x.kind} ${x.ref}`).sort().join("\n");
+  const open = await db.selectFrom("ops_alert").select(["id", "data"]).where("kind", "=", "reconciliation").where("resolved_at", "is", null).orderBy("created_at", "desc").execute();
+  const same = open.find((a) => key((a.data as unknown as Partial<ReconcileReport>).mismatches ?? []) === key(mismatches));
+  const over = open.filter((a) => a !== same || !mismatches.length).map((a) => a.id);
+  if (over.length) await db.updateTable("ops_alert").set({ resolved_at: new Date() }).where("id", "in", over).execute();
+  if (same || !mismatches.length) return;
+  await db
+    .insertInto("ops_alert")
+    .values({ kind: "reconciliation", message: mismatchMessage(mismatches), data: JSON.stringify({ mismatches }) })
+    .execute();
+}
+
+function mismatchMessage(m: ReconcileReport["mismatches"]): string {
+  const waiting = m.every((x) => x.kind === "tranche_settling_long");
+  if (waiting) return `${m.length === 1 ? "A builder's wallet has" : `${m.length} builders' wallets have`} not completed a settlement for 30 minutes. It completes when they open Proba.`;
+  return `${m.length} mismatch(es) between the database and the hub`;
+}
+
 export async function reconcile(db: Db, hub: HubFiber, payouts: PayoutService, opts: { sampleSize?: number } = {}): Promise<ReconcileReport> {
   const mismatches: ReconcileReport["mismatches"] = [];
   const recentPaid = await db
@@ -79,12 +99,7 @@ export async function reconcile(db: Db, hub: HubFiber, payouts: PayoutService, o
     }
   }
   const dangerous = mismatches.filter((m) => ["paid_not_success", "tranche_settle_lost", "unrecorded_success"].includes(m.kind));
-  if (mismatches.length) {
-    await db
-      .insertInto("ops_alert")
-      .values({ kind: "reconciliation", message: `${mismatches.length} mismatch(es) between the database and the hub`, data: JSON.stringify({ mismatches }) })
-      .execute();
-  }
+  await noteMismatches(db, mismatches);
   if (dangerous.length) {
     await db
       .insertInto("system_flag")

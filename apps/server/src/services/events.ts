@@ -14,6 +14,8 @@ export type ProbaEvent =
   | { type: "claim.confirmed"; campaignId: string; claimId: string; testerId: string }
   /** The app called, rightly or not: the builder's page shows it. */
   | { type: "campaign.app_called"; campaignId: string }
+  /** A tester said the app does not work, or the builder answered them. */
+  | { type: "campaign.problem"; campaignId: string; testerId: string }
   | { type: "node.presence"; accountId: string; online: boolean }
   /** An account created or joined a campaign. For open streams only (`follow`), never sent to a browser. */
   | { type: "campaign.joined"; campaignId: string; accountId: string; as: "builder" | "tester" };
@@ -51,6 +53,7 @@ export function relevant(e: ProbaEvent, viewer: StreamViewer): boolean {
     case "submission.created":
     case "submission.decided":
     case "claim.confirmed":
+    case "campaign.problem":
       return e.testerId === viewer.accountId || oversees(e.campaignId);
     case "tranche.received":
     case "tranche.settled":

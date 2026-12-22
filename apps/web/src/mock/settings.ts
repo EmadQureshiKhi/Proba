@@ -11,6 +11,7 @@
  *   mock-hold-queue=1                                queued payouts stay queued
  *   mock-payee-offline=1                             new payouts queue as waiting_payee
  *   mock-app=silent                                  the tester's app never confirms anything
+ *   mock-push=off|on|denied|apple|none               browser notifications: possible, turned on, blocked, or not taken here
  *   mock-clear=1                                     forget the switches above
  */
 export interface MockSettings {
@@ -23,10 +24,11 @@ export interface MockSettings {
   holdQueue: boolean;
   payeeOffline: boolean;
   appSilent: boolean;
+  push: "off" | "on" | "denied" | "apple" | "none" | null;
 }
 
 const KEY = "proba-mock-settings";
-const DEFAULTS: MockSettings = { wallet: null, speed: "normal", prf: true, sseDown: false, latency: null, wrongNetwork: false, holdQueue: false, payeeOffline: false, appSilent: false };
+const DEFAULTS: MockSettings = { wallet: null, speed: "normal", prf: true, sseDown: false, latency: null, wrongNetwork: false, holdQueue: false, payeeOffline: false, appSilent: false, push: null };
 
 export const settings: MockSettings = { ...DEFAULTS };
 export const oneShot: { as: string | null; reset: boolean } = { as: null, reset: false };
@@ -51,6 +53,7 @@ export function readSettings(): void {
   if (q.has("mock-hold-queue")) settings.holdQueue = q.get("mock-hold-queue") === "1";
   if (q.has("mock-payee-offline")) settings.payeeOffline = q.get("mock-payee-offline") === "1";
   if (q.has("mock-app")) settings.appSilent = q.get("mock-app") === "silent";
+  if (q.has("mock-push")) settings.push = (q.get("mock-push") || null) as MockSettings["push"];
   oneShot.as = q.get("mock-as");
   oneShot.reset = q.get("mock-reset") === "1";
   try {

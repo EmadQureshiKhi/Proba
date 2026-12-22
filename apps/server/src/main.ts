@@ -38,6 +38,10 @@ import { evidenceRetentionJob } from "./workers/evidence-retention.js";
 import { mediaCopiesJob } from "./workers/media-copies.js";
 import { Ffmpeg } from "./services/media.js";
 import { storageJob } from "./services/storage.js";
+import { WebPushSender, loadVapidKeys } from "./services/push.js";
+import { remindersJob } from "./services/reminders.js";
+import { campaignEndsJob } from "./services/running.js";
+import { pushRoutes } from "./http/routes/push.js";
 import { scriptToAddress } from "@fiber-pay/sdk";
 import { PORTS } from "./config/ports.js";
 import type { Ctx } from "./context.js";
@@ -101,10 +105,12 @@ const ctx: Ctx = {
   box,
   funding: tranches,
   media: await Ffmpeg.detect(),
+  // Push services want to know who is calling: an https address of this site.
+  push: new WebPushSender(loadVapidKeys(), env.PUBLIC_ORIGIN.startsWith("https://") ? env.PUBLIC_ORIGIN : "https://proba.fyi"),
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
-const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
+const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
 if (!ctx.media) app.log.warn("ffmpeg is not installed: recording lengths come from the browser and iPhone recordings are not converted");
 await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
@@ -120,7 +126,9 @@ if (env.PROBA_WORKERS === "1") {
     reviewTimeoutsJob(ctx),
     claimExpiryJob(ctx),
     { name: "confirmed-steps", everyMs: 15_000, run: () => finishAllConfirmed(ctx, new Date()) },
+    campaignEndsJob(ctx),
     campaignCloserJob(ctx),
+    remindersJob(ctx),
     evidenceRetentionJob(ctx),
     mediaCopiesJob(ctx),
     storageJob(ctx),

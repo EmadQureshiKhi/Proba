@@ -48,3 +48,24 @@ describe("reconciliation", () => {
     expect(alert?.message).toContain("mismatch");
   });
 });
+
+describe("reconciliation alerts", () => {
+  it("are written once per finding, replaced by a new one, and closed when all is well", async () => {
+    await h.db.deleteFrom("ops_alert").execute();
+    await h.db.deleteFrom("payout_attempt").execute();
+    await h.db.deleteFrom("payout").execute();
+    const open = async () => (await h.db.selectFrom("ops_alert").select("data").where("kind", "=", "reconciliation").where("resolved_at", "is", null).execute()).map((a) => (a.data as { mismatches: Array<{ ref: string }> }).mismatches.map((m) => m.ref).sort());
+    const one = await payout("paid");
+    await reconcile(h.db, h.hub, h.payouts);
+    await reconcile(h.db, h.hub, h.payouts);
+    expect(await open()).toEqual([[one.id]]);
+    expect(await h.db.selectFrom("ops_alert").select("id").execute()).toHaveLength(1);
+    const two = await payout("paid");
+    await reconcile(h.db, h.hub, h.payouts);
+    expect(await open()).toEqual([[one.id, two.id].sort()]);
+    await h.db.deleteFrom("payout_attempt").execute();
+    await h.db.deleteFrom("payout").execute();
+    await reconcile(h.db, h.hub, h.payouts);
+    expect(await open()).toEqual([]);
+  });
+});

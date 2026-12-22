@@ -1,0 +1,283 @@
+/** Browser notifications: who can subscribe with what, and which reminder goes out when, once. */
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { BuilderCampaignDto, PushMessage } from "@proba/shared";
+import { ALL_ROUTES, call, claim, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type TestEnv, type Tester, type User } from "./fixtures.js";
+import { pushRoutes } from "../src/http/routes/push.js";
+import { isPushEndpoint, loadVapidKeys, type PushOutcome, type PushSender } from "../src/services/push.js";
+import { runReminders } from "../src/services/reminders.js";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+class FakePush implements PushSender {
+  readonly publicKey = "BFakeKey";
+  outcome: PushOutcome = "delivered";
+  readonly sent: Array<{ endpoint: string; message: PushMessage; ttlS: number }> = [];
+  async send(to: { endpoint: string }, message: PushMessage, ttlS: number): Promise<PushOutcome> {
+    if (this.outcome === "delivered") this.sent.push({ endpoint: to.endpoint, message, ttlS });
+    return this.outcome;
+  }
+}
+
+const push = new FakePush();
+let env: TestEnv;
+let builder: User;
+const db = () => env.h.db;
+
+beforeAll(async () => {
+  env = await setup({ routes: [...ALL_ROUTES, pushRoutes], push });
+});
+beforeEach(async () => {
+  push.sent.length = 0;
+  push.outcome = "delivered";
+  await db().deleteFrom("push_subscription").execute();
+  builder = await env.h.login("builder");
+});
+afterAll(async () => env.close());
+
+const endpoint = () => `https://fcm.googleapis.com/fcm/send/${randomBytes(12).toString("hex")}`;
+const subscription = (at = endpoint()) => ({ endpoint: at, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } });
+async function on(user: User): Promise<string> {
+  const s = subscription();
+  const r = await call(env.h, "POST", "/api/me/push", { user, body: s });
+  if (r.status !== 204) throw new Error(r.raw);
+  return s.endpoint;
+}
+/** What one person was sent, by running the job as if it were `at`. */
+async function run(at: Date, to?: string): Promise<PushMessage[]> {
+  const before = push.sent.length;
+  await runReminders(env.h.ctx, at);
+  return push.sent.slice(before).filter((s) => !to || s.endpoint === to).map((s) => s.message);
+}
+const soon = (ms = 0) => new Date(Date.now() + ms);
+
+async function joined(c: BuilderCampaignDto): Promise<Tester> {
+  const t = await makeTester(env.h);
+  await enroll(env.h, t, c.id);
+  return t;
+}
+
+describe("turning reminders on", () => {
+  it("gives the key and takes only real notification services", async () => {
+    expect((await call(env.h, "GET", "/api/push/key")).body).toEqual({ key: "BFakeKey" });
+    expect((await call(env.h, "POST", "/api/me/push", { body: subscription() })).status).toBe(401);
+    for (const bad of ["https://evil.example/x", "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.example/x", "https://127.0.0.1/x", "https://fcm.googleapis.com:8443/x", "https://user@fcm.googleapis.com/x", "https://notify.windows.com/x"]) {
+      expect(errorCode(await call(env.h, "POST", "/api/me/push", { user: builder, body: subscription(bad) })), bad).toBe("unknown_push_service");
+    }
+    for (const good of ["https://fcm.googleapis.com/fcm/send/x", "https://updates.push.services.mozilla.com/wpush/v2/x", "https://wns2-par02p.notify.windows.com/w/?token=x", "https://web.push.apple.com/x"]) expect(isPushEndpoint(good), good).toBe(true);
+    expect((await call(env.h, "POST", "/api/me/push", { user: builder, body: { endpoint: endpoint(), keys: { p256dh: "short", auth: "x" } } })).status).toBe(400);
+  });
+
+  it("belongs to whoever turned it on last in that browser", async () => {
+    const s = subscription();
+    const other = await env.h.login("tester");
+    await call(env.h, "POST", "/api/me/push", { user: builder, body: s });
+    await call(env.h, "POST", "/api/me/push", { user: builder, body: s });
+    await call(env.h, "POST", "/api/me/push", { user: other, body: s });
+    const rows = await db().selectFrom("push_subscription").select("account_id").where("endpoint", "=", s.endpoint).execute();
+    expect(rows.map((r) => r.account_id)).toEqual([other.accountId]);
+    // Turning it off from the first account does nothing to the second.
+    await call(env.h, "DELETE", "/api/me/push", { user: builder, body: { endpoint: s.endpoint } });
+    expect(await db().selectFrom("push_subscription").select("id").where("endpoint", "=", s.endpoint).execute()).toHaveLength(1);
+    expect((await call(env.h, "DELETE", "/api/me/push", { user: other, body: { endpoint: s.endpoint } })).status).toBe(204);
+    expect(await db().selectFrom("push_subscription").select("id").where("endpoint", "=", s.endpoint).execute()).toHaveLength(0);
+  });
+
+  it("allows ten browsers", async () => {
+    for (let i = 0; i < 10; i++) await on(builder);
+    expect(errorCode(await call(env.h, "POST", "/api/me/push", { user: builder, body: subscription() }))).toBe("too_many_browsers");
+  });
+
+  it("sends a test, and forgets a browser that took its permission back", async () => {
+    const at = await on(builder);
+    expect((await call(env.h, "POST", "/api/me/push/test", { user: builder })).status).toBe(204);
+    expect(push.sent[0]).toMatchObject({ endpoint: at, message: { title: "Reminders are on" } });
+    push.outcome = "gone";
+    expect(errorCode(await call(env.h, "POST", "/api/me/push/test", { user: builder }))).toBe("not_delivered");
+    expect(await db().selectFrom("push_subscription").select("id").execute()).toHaveLength(0);
+  });
+
+  it("keeps a browser through a bad hour, not for ever", async () => {
+    const at = await on(builder);
+    push.outcome = "later";
+    await call(env.h, "POST", "/api/me/push/test", { user: builder });
+    expect((await db().selectFrom("push_subscription").select("failures").where("endpoint", "=", at).executeTakeFirstOrThrow()).failures).toBe(1);
+    await db().updateTable("push_subscription").set({ failures: 19 }).where("endpoint", "=", at).execute();
+    await call(env.h, "POST", "/api/me/push/test", { user: builder });
+    expect(await db().selectFrom("push_subscription").select("id").execute()).toHaveLength(0);
+  });
+
+  it("makes its key pair once and keeps it to itself", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "proba-vapid-"));
+    try {
+      const first = loadVapidKeys(dir);
+      expect(loadVapidKeys(dir)).toEqual(first);
+      expect(first.publicKey).toMatch(/^B[A-Za-z0-9_-]{86}$/);
+      expect(statSync(path.join(dir, "vapid.json")).mode & 0o077).toBe(0);
+      expect(readFileSync(path.join(dir, "vapid.json"), "utf8")).toContain(first.privateKey);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("reminders for builders", () => {
+  it("say once that work waits, again for new work, and before the time to decide is over", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const fr = stepOf(c, "first_run");
+    await recordAndSubmit(env.h, await joined(c), c, fr, { durationS: 90 });
+    // Nobody asked for reminders yet.
+    expect(await run(soon(MIN))).toEqual([]);
+    const at = await on(builder);
+    const first = await run(soon(MIN), at);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ title: "1 step to review", url: `/build/${c.id}/review` });
+    expect(await run(soon(2 * MIN), at)).toEqual([]);
+
+    // More work in the same half hour waits, and is then one message.
+    await recordAndSubmit(env.h, await joined(c), c, fr, { durationS: 90 });
+    await recordAndSubmit(env.h, await joined(c), c, fr, { durationS: 90 });
+    await db().updateTable("submission").set({ created_at: soon(5 * MIN) }).where("campaign_id", "=", c.id).execute();
+    expect(await run(soon(10 * MIN), at)).toEqual([]);
+    expect((await run(soon(35 * MIN), at)).map((m) => m.title)).toEqual(["3 steps to review"]);
+    expect(await run(soon(80 * MIN), at)).toEqual([]);
+
+    const due = (await db().selectFrom("submission").select("review_due_at").where("campaign_id", "=", c.id).executeTakeFirstOrThrow()).review_due_at!;
+    const warn = await run(new Date(due.getTime() - 5 * HOUR), at);
+    expect(warn.map((m) => m.title)).toEqual(["Decide within 5 hours"]);
+    expect(warn[0]!.body).toMatch(/3 steps are approved and paid by themselves/);
+    expect(await run(new Date(due.getTime() - 4 * HOUR), at)).toEqual([]);
+    expect(await run(new Date(due.getTime() - 1.9 * HOUR), at)).toEqual([]);
+  });
+
+  it("say that testers cannot use the app, and count people, not messages", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const at = await on(builder);
+    const [a, b] = [await joined(c), await joined(c)];
+    for (const t of [a, b]) {
+      const cl = await claim(env.h, t, stepOf(c, "first_run").id);
+      await call(env.h, "POST", `/api/claims/${cl.id}/problem`, { user: t, body: { kind: "error", note: "It crashes at the start." } });
+    }
+    const got = await run(soon(MIN), at);
+    expect(got.map((m) => m.title)).toEqual(["2 testers say your app isn't working"]);
+    await call(env.h, "POST", `/api/campaigns/${c.id}/problems/resolve`, { user: builder, body: {} });
+    expect(await run(soon(3 * HOUR), at)).toEqual([]);
+  });
+
+  it("ask for the wallet while a settlement waits: once a day, four times at most", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const at = await on(builder);
+    await db().updateTable("tranche").set({ status: "settling", settle_requested_at: new Date() }).where("campaign_id", "=", c.id).execute();
+    expect(await run(soon(2 * MIN), at)).toEqual([]);
+    expect((await run(soon(6 * MIN), at)).map((m) => m.title)).toEqual(["Open Proba for a minute"]);
+    let n = 0;
+    for (let h = 1; h < 24 * 8; h += 3) n += (await run(soon(h * HOUR), at)).filter((m) => m.title === "Open Proba for a minute").length;
+    expect(n).toBe(3);
+  });
+
+  it("say the day before that a campaign ends, and when it has", async () => {
+    const c = (await liveCampaign(env.h, builder)) as BuilderCampaignDto & { closesAt: string };
+    const at = await on(builder);
+    const end = new Date(c.closesAt).getTime();
+    expect(await run(new Date(end - 25 * HOUR), at)).toEqual([]);
+    expect((await run(new Date(end - 23 * HOUR), at)).map((m) => m.title)).toEqual(["Your campaign ends in 23 hours"]);
+    expect(await run(new Date(end - 2 * HOUR), at)).toEqual([]);
+    await db().updateTable("campaign").set({ status: "closing" }).where("id", "=", c.id).execute();
+    expect((await run(new Date(end + MIN), at)).map((m) => m.title)).toEqual(["Your campaign has ended"]);
+    expect(await run(new Date(end + 5 * MIN), at)).toEqual([]);
+  });
+
+  it("say that a long pause is about to end the campaign", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const at = await on(builder);
+    await call(env.h, "POST", `/api/campaigns/${c.id}/pause`, { user: builder, body: {} });
+    expect(await run(soon(DAY), at)).toEqual([]);
+    expect((await run(soon(2 * DAY + MIN), at)).map((m) => m.title)).toEqual(["Your paused campaign ends tomorrow"]);
+  });
+});
+
+describe("reminders for testers", () => {
+  it("say how much money waits for the wallet", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const t = await joined(c);
+    const at = await on(t);
+    env.h.hub.onlinePeers.delete(t.pubkey);
+    await db().updateTable("fiber_node").set({ last_seen_online: soon(-10 * MIN) }).where("pubkey", "=", t.pubkey).execute();
+    const r = await recordAndSubmit(env.h, t, c, stepOf(c, "first_run"), { durationS: 90 });
+    await call(env.h, "POST", `/api/submissions/${r.res.body.id}/approve`, { user: builder });
+    await env.h.payouts.settle();
+    expect(await run(soon(MIN), at)).toEqual([]);
+    const got = await run(soon(4 * MIN), at);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ title: "$1.00 is waiting for you", url: "/earnings" });
+    expect(await run(soon(3 * HOUR), at)).toEqual([]);
+    expect(await run(soon(25 * HOUR), at)).toHaveLength(1);
+  });
+
+  it("warn before the time of a step runs out, once, and not during a pause", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const t = await joined(c);
+    const at = await on(t);
+    const cl = await claim(env.h, t, stepOf(c, "first_run").id);
+    const end = new Date(cl.expiresAt).getTime();
+    expect(await run(new Date(end - 40 * MIN), at)).toEqual([]);
+    const got = await run(new Date(end - 15 * MIN), at);
+    expect(got.map((m) => m.title)).toEqual(["15 minutes left"]);
+    expect(await run(new Date(end - 5 * MIN), at)).toEqual([]);
+
+    const p = await joined(c);
+    const pAt = await on(p);
+    await claim(env.h, p, stepOf(c, "first_run").id);
+    await call(env.h, "POST", `/api/campaigns/${c.id}/pause`, { user: builder, body: {} });
+    expect(await run(soon(3 * DAY + 50 * MIN), pAt)).toEqual([]);
+  });
+
+  it("say why work was not approved, and that the campaign goes on", async () => {
+    const c = await liveCampaign(env.h, builder);
+    const t = await joined(c);
+    const at = await on(t);
+    const r = await recordAndSubmit(env.h, t, c, stepOf(c, "think_aloud"), { durationS: 400 });
+    await call(env.h, "POST", `/api/submissions/${r.res.body.id}/reject`, { user: builder, body: { reason: "low_effort", note: "No talking." } });
+    const got = await run(soon(MIN), at);
+    expect(got).toHaveLength(1);
+    expect(got[0]!.body).toBe("Reason: Low effort. You can appeal once.");
+    expect(await run(soon(2 * MIN), at)).toEqual([]);
+
+    await call(env.h, "POST", `/api/campaigns/${c.id}/pause`, { user: builder, body: {} });
+    await call(env.h, "POST", `/api/campaigns/${c.id}/resume`, { user: builder, body: {} });
+    // A pause of a moment is nothing to write about; an hour is.
+    expect(await run(soon(3 * MIN), at)).toEqual([]);
+    await db().updateTable("campaign_pause").set({ started_at: soon(-HOUR) }).where("campaign_id", "=", c.id).execute();
+    expect((await run(soon(4 * MIN), at)).map((m) => m.title)).toEqual(["The campaign goes on"]);
+  });
+
+  it("say that a new day is open, once per day, and only to those who began", async () => {
+    const c = await liveCampaign(env.h, builder, { template: "play_pass", testers: 5 });
+    const daily = stepOf(c, "daily_open");
+    const [t, idle] = [await joined(c), await joined(c)];
+    const [at, idleAt] = [await on(t), await on(idle)];
+    const cl = await claim(env.h, t, daily.id);
+    await db().updateTable("claim").set({ status: "submitted" }).where("id", "=", cl.id).execute();
+    expect(await run(soon(MIN), at)).toEqual([]);
+    const next = soon(DAY + HOUR);
+    expect((await run(next, at)).map((m) => m.title)).toEqual(["Day 2 is open"]);
+    expect(await run(new Date(next.getTime() + 5 * HOUR), at)).toEqual([]);
+    expect(push.sent.filter((s) => s.endpoint === idleAt)).toEqual([]);
+  });
+});
+
+describe("reminders for the operator", () => {
+  it("say that something needs a look", async () => {
+    const op = await env.h.login("operator");
+    const at = await on(op);
+    await db().insertInto("ops_alert").values({ kind: "hub_funds", message: "The hub has money for 1 more channel.", data: "{}" }).execute();
+    const got = await run(soon(MIN), at);
+    expect(got).toEqual([expect.objectContaining({ title: "Proba needs a look", body: "The hub has money for 1 more channel.", url: "/ops" })]);
+    expect(await run(soon(2 * MIN), at)).toEqual([]);
+  });
+});

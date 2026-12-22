@@ -77,7 +77,7 @@ export function evidenceRoutesWith(opts: { maxBytes?: number } = {}): RouteModul
     const openClaim = async (req: FastifyRequest) => {
       const account = await uploader(req);
       const { claim, step } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
-      assertOpenClaim(claim, new Date());
+      assertOpenClaim(claim, step, new Date());
       return { account, claim, step };
     };
     const uploadIdOf = (req: FastifyRequest) => idParam(req, "This upload is no longer open. Start it again.", "uploadId");

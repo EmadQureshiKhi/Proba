@@ -9,6 +9,7 @@ import {
   AppealBody,
   CreateClaimBody,
   PaymentCheckBody,
+  ReportProblemBody,
   SubmitClaimBody,
   attestationEvidenceSha256,
   type AttestationDto,
@@ -22,6 +23,8 @@ import { sessionAccount } from "../../services/auth.js";
 import { findCampaign, isPublic, publicCampaignDto } from "../../services/campaigns.js";
 import { countryFromHeader, createClaim, enroll, ownedClaim, taskFeed } from "../../services/claims.js";
 import { finishConfirmed } from "../../services/app-confirm.js";
+import { claimOpen } from "../../services/late.js";
+import { reportProblem } from "../../services/running.js";
 import { claimConfirmation } from "../../services/confirmations.js";
 import { claimDto } from "../../services/dto.js";
 import { issueAttestation } from "../../services/attest.js";
@@ -91,6 +94,7 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     const now = new Date();
     const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, idParam(req, "Claim not found"));
     if (step.kind !== "daily_open") throw badRequest("not_daily", "Only daily open steps take an attestation.");
+    if (ctx.env.PROBA_POLICY === "mainnet") throw conflict("demo_step", "This step runs in demo mode, with testnet money only.");
     if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
     const day = Number(claim.occurrence_key.replace(/^d/, ""));
     const token = issueAttestation({ tester: account.id, campaign: campaign.id, claim: claim.id, day }, now);
@@ -120,7 +124,7 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     const proof = paymentProofOf(step);
     if (proof === undefined) throw badRequest("not_payment", "Only payment steps take a payment.");
     if (!ctx.paymentSteps) throw badRequest("payment_steps_unavailable", "Payment steps are not available on this server.");
-    if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
+    if (!claimOpen(claim, step, now)) throw conflict("claim_not_active", "This claim is no longer open. Start the step again.");
     const inv = await ctx.paymentSteps.checkInvoice(campaign, claim, body.invoice, paymentRules(campaign, claim, proof));
     if (!inv.ok) throw badRequest("payment_not_verified", inv.reason, { why: inv.code });
     const { parsed } = inv;
@@ -144,6 +148,13 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
       paid: Boolean(body.preimage),
     };
     return dto;
+  });
+
+  /** "The app isn't working": told to the builder, on the step the tester is doing. */
+  app.post("/api/claims/:id/problem", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    await reportProblem(ctx, account, idParam(req, "Claim not found"), ReportProblemBody.parse(req.body), new Date());
+    return reply.status(204).send();
   });
 
   app.post("/api/claims/:id/submit", async (req, reply) => {

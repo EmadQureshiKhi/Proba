@@ -2,6 +2,7 @@
  * Local-stack shortcuts for the real journeys: a campaign created over the API and funded from Proba's own builder
  * node, so a journey about testers does not spend three minutes on a builder's wallet. Local testnet nodes only.
  */
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
 const API = process.env.PROBA_API_URL ?? "http://127.0.0.1:42001";
@@ -21,6 +22,11 @@ export async function rpc<T = Record<string, never>>(node: NodeName, method: str
   const body = (await res.json()) as { result?: T; error?: { message: string } };
   if (body.error) throw new Error(`${node} ${method}: ${body.error.message}`);
   return body.result as T;
+}
+
+/** The local database, for what a journey cannot wait for: hours passing. */
+export function moveTime(statement: string): string {
+  return execFileSync("psql", ["postgres://proba@127.0.0.1:42010/proba", "-v", "ON_ERROR_STOP=1", "-Atc", statement], { encoding: "utf8" }).trim();
 }
 
 export class LabUser {

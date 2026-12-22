@@ -5,6 +5,7 @@
 import type {
   AppKeyDto,
   AppLinkDto,
+  AppProblemDto,
   AttestationDto,
   BuilderCampaignDto,
   DeleteRecordingDto,
@@ -22,7 +23,10 @@ import type {
   OpsOverviewDto,
   PayoutDto,
   PublicCampaignDto,
+  PushKeyDto,
+  PushSubscribeBody,
   RegisterOptionsBody,
+  ReportProblemBody,
   ReportDto,
   StatsDto,
   StepInput,
@@ -74,6 +78,14 @@ export const me = {
   tasks: () => api<TaskFeedDetailDto>("/api/me/tasks"),
 };
 
+/** Browser notifications. */
+export const push = {
+  key: () => api<PushKeyDto>("/api/push/key"),
+  subscribe: (body: PushSubscribeBody) => api<void>("/api/me/push", { body }),
+  unsubscribe: (endpoint: string) => api<void>("/api/me/push", { method: "DELETE", body: { endpoint } }),
+  test: () => api<void>("/api/me/push/test", { method: "POST", body: {} }),
+};
+
 export const hub = {
   info: () => api<HubInfo>("/api/hub"),
 };
@@ -103,6 +115,13 @@ export const campaigns = {
   publish: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/publish`, { body: { policyAttested: true } }),
   reviewQueue: (id: string) => api<{ submissions: SubmissionDto[] }>(`/api/campaigns/${enc(id)}/review-queue`),
   close: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/close`, { body: {} }),
+  /** Stop new testers and steps; running steps keep their time. Again: only the words testers read change. */
+  pause: (id: string, note: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/pause`, { body: { note } }),
+  resume: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/resume`, { body: {} }),
+  /** What testers said about the app, newest first. */
+  problems: (id: string) => api<{ problems: AppProblemDto[] }>(`/api/campaigns/${enc(id)}/problems`),
+  /** Tell everybody who reported one that it works again. */
+  resolveProblems: (id: string, note: string) => api<{ resolved: number }>(`/api/campaigns/${enc(id)}/problems/resolve`, { body: { note } }),
   report: (id: string) => api<ReportDto>(`/api/campaigns/${enc(id)}/report`),
   reportUrl: (id: string, format: "csv" | "json") => `/api/campaigns/${enc(id)}/report?format=${format}`,
 };
@@ -137,6 +156,8 @@ export const tester = {
   paymentInvoice: (claimId: string) => api<PaymentInvoiceDto>(`/api/claims/${enc(claimId)}/payment-invoice`, { method: "POST", body: {} }),
   /** Is this pasted invoice (and preimage) proof for this step? Refusals say what is wrong. */
   paymentCheck: (claimId: string, invoice: string, preimage?: string) => api<PaymentCheckDto>(`/api/claims/${enc(claimId)}/payment-check`, { body: { invoice, preimage } }),
+  /** Tell the builder that the app does not work; saying it again replaces what was said. */
+  reportProblem: (claimId: string, body: ReportProblemBody) => api<void>(`/api/claims/${enc(claimId)}/problem`, { body }),
   attest: (claimId: string) => api<AttestationDto>(`/api/claims/${enc(claimId)}/attest`, { body: {} }),
 };
 

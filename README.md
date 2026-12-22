@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 449 server, 101 web" src="https://img.shields.io/badge/tests-449%20server%20%C2%B7%20101%20web-b33a08">
+  <img alt="Tests: 491 server, 123 web" src="https://img.shields.io/badge/tests-491%20server%20%C2%B7%20123%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -256,7 +256,7 @@ README figures: `tools/.venv/bin/python -m tools.make_readme_art` redraws them f
 ## Roadmap
 
 - Dollar prices settled in a stablecoin once one is live on Fiber mainnet (prices are shown in dollars and paid in CKB at a frozen rate).
-- Play Integrity tokens from the builder's app for the daily-open step (this release runs it in a labelled demo mode).
+- Play Integrity tokens from the builder's app for the daily-open step (on testnet it runs in a labelled demo mode, on mainnet testers hand in a screenshot a day).
 - Channel keys derived from the passkey itself once Fiber accepts externally derived channel keys, so recovery needs no backup.
 - Recovery for a channel with payments or campaign holds in flight, which today waits for them to settle.
 - A hosted LSP once Fiber v0.11 is stable, so payouts reach testers while their browser is closed.

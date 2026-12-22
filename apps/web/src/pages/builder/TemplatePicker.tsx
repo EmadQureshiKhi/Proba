@@ -1,4 +1,4 @@
-import { REFERENCE_CKB_USD_RATE, STEP_RULES, TEMPLATES, TEMPLATE_IDS, templateBudgetUsd, type TemplateId } from "@proba/shared";
+import { REFERENCE_CKB_USD_RATE, STEP_RULES, TEMPLATES, TEMPLATE_IDS, templateBudgetUsd, templateStepsFor, type TemplateId } from "@proba/shared";
 import { Link } from "react-router";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
@@ -6,7 +6,7 @@ import { fmtUsd } from "../../lib/format";
 import { Icon } from "../../ui/Icon";
 import { PageHead } from "../../ui/PageHead";
 import { UsdPrice } from "../../ui/Money";
-import { UNIT } from "../../lib/network";
+import { RULES, UNIT } from "../../lib/network";
 
 const AUDIENCE: Record<TemplateId, string> = { validation_pack: "Grant milestones, hackathon validation", bug_bash: "Before a release", play_pass: "New Play developer accounts", custom: "Anything else you need tested" };
 
@@ -68,6 +68,7 @@ function FromScratch() {
 
 function TemplateCard({ id }: { id: TemplateId }) {
   const t = TEMPLATES[id];
+  const steps = templateStepsFor(id, RULES);
   const b = templateBudgetUsd(t);
   return (
     <article className="card template-card">
@@ -78,7 +79,7 @@ function TemplateCard({ id }: { id: TemplateId }) {
           <p className="ink-2 small-body">{t.pitch}</p>
         </div>
         <ul className="template-steps" aria-label="Steps and pay per approved step">
-          {t.steps.map((s) => (
+          {steps.map((s) => (
             <li key={s.kind}>
               <span className="step-icon" aria-hidden="true">
                 <Icon name={STEP_ICON[s.kind]} size={16} />
@@ -108,8 +109,8 @@ function TemplateCard({ id }: { id: TemplateId }) {
           <span>
             <Icon name="calendar" size={15} /> {t.durationDays} days
           </span>
-          <span title={t.steps.map((s) => STEP_RULES[s.kind].label).join(", ")}>
-            <Icon name="shield" size={15} /> {t.steps.some((s) => STEP_RULES[s.kind].reviewer === "automatic") ? "Some steps verify themselves" : "You review each step"}
+          <span title={steps.map((s) => STEP_RULES[s.kind].label).join(", ")}>
+            <Icon name="shield" size={15} /> {steps.some((s) => STEP_RULES[s.kind].reviewer === "automatic") ? "Some steps verify themselves" : "You review each step"}
           </span>
         </div>
         <dl className="template-budget small">

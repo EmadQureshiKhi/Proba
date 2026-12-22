@@ -171,14 +171,15 @@ describe("publish and close", () => {
     expect((await call(env.h, "POST", url, { user: other, body: { policyAttested: true } })).status).toBe(403);
     await fund(env.h, c.id);
     const before = Date.now();
-    const res = await call<BuilderCampaignDto & { closesAt: string }>(env.h, "POST", url, { user: builder, body: { policyAttested: true } });
+    const res = await call<BuilderCampaignDto & { closesAt: string | null }>(env.h, "POST", url, { user: builder, body: { policyAttested: true } });
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("live");
     expect(res.body.publishedAt).not.toBeNull();
     // validation_pack runs 5 days; at 3600x that is 120 real seconds.
-    const ms = new Date(res.body.closesAt).getTime() - new Date(res.body.publishedAt!).getTime();
-    expect(ms).toBe(120_000);
     const row = await env.h.db.selectFrom("campaign").selectAll().where("id", "=", c.id).executeTakeFirstOrThrow();
+    expect(row.closes_at!.getTime() - row.published_at!.getTime()).toBe(120_000);
+    // On the demo clock only its builder ends it, so no end is promised.
+    expect(res.body.closesAt).toBeNull();
     expect(row.policy_attested_at!.getTime()).toBeGreaterThanOrEqual(before - 1000);
     // Publishing again is a no-op.
     expect((await call(env.h, "POST", url, { user: builder, body: { policyAttested: true } })).status).toBe(200);

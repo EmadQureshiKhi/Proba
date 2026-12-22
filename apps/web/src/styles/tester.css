@@ -1965,3 +1965,36 @@
   font-size: var(--text-md);
   color: var(--ink-2);
 }
+
+/* ---------- The app isn't working ---------- */
+.problem-line {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+.problem-line p {
+  display: flex;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.problem-line p > .icon {
+  flex: none;
+  margin-top: 3px;
+}
+.problem-line > .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.choice.choice-tight {
+  align-items: center;
+  padding: 10px var(--s3);
+}
+.choice.choice-tight input {
+  margin: 0;
+}
+.late-card {
+  border-color: var(--brand-line);
+}
+.campaign-paused {
+  margin-bottom: var(--s5);
+}

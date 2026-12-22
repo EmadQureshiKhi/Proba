@@ -8,6 +8,7 @@
 import { ZodError } from "zod";
 import {
   BugForm,
+  LATE_REVIEW_S,
   MAX_WRONG_ANSWERS,
   RecordingForm,
   ReproductionForm,
@@ -22,11 +23,14 @@ import {
   type SubmittedProof,
 } from "@proba/shared";
 import type { Ctx } from "../context.js";
+import type { Tx } from "../db/index.js";
 import type { Account, Campaign, Claim, StepDef, StoredProof, Submission } from "../db/types.js";
 import { ApiError, badRequest, conflict } from "../http/errors.js";
 import { ATTESTATION_KIND, verifyAttestation } from "./attest.js";
-import { ownedClaim } from "./claims.js";
+import { campaignBudget } from "./budget.js";
+import { ownedClaim, reproductionTargets } from "./claims.js";
 import { afterCampaignSeconds } from "./clock.js";
+import { claimOpen } from "./late.js";
 import { appendLedger } from "./ledger.js";
 import { activeNode } from "./nodes.js";
 import { InvoiceRejected } from "./payouts.js";
@@ -173,14 +177,18 @@ const CODE_USED = "That code was already used.";
 export async function submitClaim(ctx: Ctx, account: Account, claimId: string, body: SubmitClaimBody, now: Date): Promise<Submission> {
   const { claim, step, campaign } = await ownedClaim(ctx.db, account.id, claimId);
   if (claim.status !== "submitted" && claim.wrong_answers >= MAX_WRONG_ANSWERS) throw noTriesLeft();
-  if (claim.status !== "active") throw conflict("claim_not_active", "This step was already submitted or released.");
-  if (claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_expired", "Your time for this step ran out. Start it again.");
+  if (claim.status === "submitted" || claim.status === "released") throw conflict("claim_not_active", "This step was already submitted or released.");
+  const open = claimOpen(claim, step, now);
+  if (!open) throw conflict("claim_expired", "Your time for this step ran out. Start it again.");
+  const lateByS = open === "late" ? Math.max(1, Math.floor((now.getTime() - claim.expires_at.getTime()) / 1000)) : null;
   if (campaign.status !== "live" && campaign.status !== "closing") throw conflict("not_live", "This campaign is closed.");
 
   // The tester's payout invoice, bound to this claim and evidence hash.
   const node = await activeNode(ctx.db, account.id);
   if (!node) throw badRequest("no_node", "Set up your wallet first.");
   const evidence = await readEvidence(ctx, account, step, campaign, claim, body);
+  // Late work is never approved by itself: the builder looks at it.
+  if (lateByS !== null) evidence.autoApprove = false;
   let payoutInvoice: PayoutInvoice;
   try {
     payoutInvoice = await ctx.payouts.validateInvoice(body.payoutInvoice, {
@@ -196,7 +204,7 @@ export async function submitClaim(ctx: Ctx, account: Account, claimId: string, b
   const reused = await ctx.db.selectFrom("submission").select("id").where("payout_payment_hash", "=", payoutInvoice.paymentHash).executeTakeFirst();
   if (reused) throw badRequest("hash_reused", "This invoice's payment hash was already used.");
   try {
-    return await recordSubmission(ctx, { account, claim, step, campaign, evidence, payoutInvoice, payeePubkey: node.pubkey }, now);
+    return await recordSubmission(ctx, { account, claim, step, campaign, evidence, payoutInvoice, payeePubkey: node.pubkey, lateByS }, now);
   } catch (err) {
     if (err instanceof CodeSpent) await refuseAnswer(ctx.db, claim.id, stepProof(step, err.proofId)!, CODE_USED);
     throw err;
@@ -215,7 +223,7 @@ export async function submitConfirmed(ctx: Ctx, claim: Claim, step: StepDef, now
   if (!node) return false;
   const evidence = await readCustom(ctx, step, campaign, claim, step.proofs!.map((p) => ({ id: p.id })));
   try {
-    await recordSubmission(ctx, { account: { id: tester_id }, claim, step, campaign, evidence, payoutInvoice: null, payeePubkey: node.pubkey }, now);
+    await recordSubmission(ctx, { account: { id: tester_id }, claim, step, campaign, evidence, payoutInvoice: null, payeePubkey: node.pubkey, lateByS: null }, now);
     return true;
   } catch (err) {
     // Handed in or run out while this was being prepared.
@@ -232,17 +240,36 @@ interface Handover {
   evidence: Evidence;
   payoutInvoice: PayoutInvoice | null;
   payeePubkey: string;
+  /** Seconds after the time ran out; null for work in time. */
+  lateByS: number | null;
+}
+
+/**
+ * A claim that ran out gave its money back to the campaign. Late work takes it again, if it is still there. Locks the
+ * campaign row like a claim does, so two of them cannot take the same money and the closer cannot finish in between.
+ */
+async function reserveAgain(tx: Tx, h: Handover, now: Date): Promise<void> {
+  const c = await tx.selectFrom("campaign").select(["status", "finalizing_at"]).where("id", "=", h.campaign.id).forUpdate().executeTakeFirstOrThrow();
+  if ((c.status !== "live" && c.status !== "closing") || c.finalizing_at) throw conflict("not_live", "This campaign is closed.");
+  if (h.step.kind === "reproduction" && !(await reproductionTargets(tx, h.campaign.id, h.step.id, h.account.id, now)).some((t) => t.id === h.claim.occurrence_key)) {
+    throw conflict("no_target", "This bug is no longer open for reproduction.");
+  }
+  const { available } = await campaignBudget(tx, h.campaign.id);
+  if (available < h.step.tester_payout_shannons) throw conflict("budget_exhausted", "The money for this step went to another tester after your time ran out.");
 }
 
 /** Record a checked submission, spend what may count only once, and decide it when the step verifies itself. */
 async function recordSubmission(ctx: Ctx, h: Handover, now: Date): Promise<Submission> {
-  const { account, claim, step, campaign, evidence, payoutInvoice } = h;
+  const { account, claim, step, campaign, evidence, payoutInvoice, lateByS } = h;
+  const reviewS = step.timeout_s ?? (lateByS !== null ? LATE_REVIEW_S : null);
   let result: { submission: Submission; post: PostCommit[] };
   try {
     result = await ctx.db.transaction().execute(async (tx) => {
+      if (lateByS !== null) await reserveAgain(tx, h, now);
       const locked = await tx.selectFrom("claim").selectAll().where("id", "=", claim.id).forUpdate().executeTakeFirstOrThrow();
-      if (locked.status !== "active") throw conflict("claim_not_active", "This step was already submitted or released.");
-      if (locked.expires_at.getTime() <= now.getTime()) throw conflict("claim_expired", "Your time for this step ran out. Start it again.");
+      if (locked.status === "submitted" || locked.status === "released") throw conflict("claim_not_active", "This step was already submitted or released.");
+      // Started again in the meantime: the files and the code of the first try no longer count.
+      if (claimOpen(locked, step, now) !== (lateByS === null ? "in_time" : "late")) throw conflict("claim_expired", lateByS === null ? "Your time for this step ran out. Start it again." : "You started this step again, so hand in that try.");
       if (locked.wrong_answers >= MAX_WRONG_ANSWERS) throw noTriesLeft();
       // Lock the reproduced bug before any ledger append: decisions on that bug lock its row and then the
       // campaign ledger, so taking them in the other order here could deadlock.
@@ -261,7 +288,8 @@ async function recordSubmission(ctx: Ctx, h: Handover, now: Date): Promise<Submi
           payment_proof: evidence.payment ? JSON.stringify(evidence.payment) : null,
           proofs: evidence.proofs ? JSON.stringify(evidence.proofs) : null,
           status: "pending_review",
-          review_due_at: step.timeout_s !== null && !evidence.autoApprove ? afterCampaignSeconds(now, campaign.clock_speed, step.timeout_s) : null,
+          review_due_at: reviewS !== null && !evidence.autoApprove ? afterCampaignSeconds(now, campaign.clock_speed, reviewS) : null,
+          late_by_s: lateByS,
           payout_invoice: payoutInvoice?.invoice ?? null,
           payout_payment_hash: payoutInvoice?.paymentHash ?? null,
           payout_invoice_expires_at: payoutInvoice?.expiresAt ?? null,
@@ -289,6 +317,7 @@ async function recordSubmission(ctx: Ctx, h: Handover, now: Date): Promise<Submi
           ...(step.kind === "daily_open" ? { attestation: ATTESTATION_KIND, simulated: true } : {}),
           // The kinds of proof only: what a tester wrote stays between them and the builder.
           ...(evidence.proofs ? { proofs: evidence.proofs.map((p) => p.type) } : {}),
+          ...(lateByS !== null ? { lateByS } : {}),
         },
       });
       const spent = await spendCodes(tx, step, inserted.id, evidence.codes);

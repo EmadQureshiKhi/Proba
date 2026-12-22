@@ -6,6 +6,7 @@
 import { z } from "zod";
 import type { ClaimDto, PublicCampaignDto, StepDto, SubmissionDto, TaskFeedDto } from "./api.js";
 import { payoutDescription, sha256Hex } from "./invoice.js";
+import type { OwnProblemDto } from "./running.js";
 
 // ---------- Evidence hashes ----------
 
@@ -67,11 +68,6 @@ export type DecideAppealBody = z.infer<typeof DecideAppealBody>;
 
 // ---------- Responses ----------
 
-/** Campaign timing not in CampaignDto. */
-export interface CampaignTimesDto {
-  closesAt: string | null;
-}
-
 /** A submission as its builder, its tester or an operator sees it. */
 export interface SubmissionDetailDto extends SubmissionDto {
   /** Private note from the reviewer to the tester. */
@@ -107,11 +103,15 @@ export interface TaskFeedStepDto {
   nextOccurrenceKey: string | null;
   /** reproduction steps only: bugs open for reproduction. */
   targets: ReproductionTargetDto[] | null;
+  /** The last try, whose time ran out: finished work can still be handed in for the builder to look at. */
+  late: { claim: ClaimDto; until: string } | null;
+  /** What this tester told the builder about the app, on this step. */
+  problem: OwnProblemDto | null;
 }
 
 /** GET /api/me/tasks */
 export interface TaskFeedDetailDto {
-  campaigns: Array<{ campaign: PublicCampaignDto & CampaignTimesDto; steps: TaskFeedStepDto[] }>;
+  campaigns: Array<{ campaign: PublicCampaignDto; steps: TaskFeedStepDto[] }>;
 }
 
 /** POST /api/campaigns/:id/enroll */

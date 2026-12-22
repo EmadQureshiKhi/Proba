@@ -10,8 +10,10 @@ import {
   stepTerms,
   usdToShannons,
   type AppCallDto,
+  type AppProblemDto,
   type BudgetDto,
   type BuilderCampaignDto,
+  type CampaignDto,
   type ClaimDto,
   type MeDto,
   type PayoutDto,
@@ -55,6 +57,13 @@ export interface MCampaign {
   enrolled: string[];
   /** The app's connection, for steps the app confirms. */
   app?: { key: string; madeAt: string; tests: Record<string, string>; calls: AppCallDto[] };
+  closesAt?: string | null;
+  pause?: CampaignDto["pause"];
+  problems?: MProblem[];
+}
+export interface MProblem extends Omit<AppProblemDto, "tester" | "stepTitle"> {
+  testerId: string;
+  answer: string | null;
 }
 export interface MClaim extends ClaimDto {
   campaignId: string;
@@ -81,7 +90,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 8;
+export const DB_VERSION = 9;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -407,6 +416,7 @@ async function seed(): Promise<MDB> {
     steps: [vp[0]!].map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, RATE, r)),
     createdAt: isoAgo(3 * 86400, now),
     publishedAt: isoAgo(3 * 86400, now),
+    closesAt: isoIn(2 * 86400, now),
     closedAt: null,
     builderId: IDS.builder2,
     builderName: "Quill Studio",
@@ -503,6 +513,19 @@ async function seed(): Promise<MDB> {
     steps: own.map((s, i) => makeStepFrom(s, i, RATE, false, r)),
     createdAt: isoAgo(9 * 3600, now),
     publishedAt: isoAgo(8 * 3600, now),
+    closesAt: isoIn(4 * 86400 - 8 * 3600, now),
+    problems: [
+      {
+        id: uuid(mulberry32(41)),
+        stepId: "",
+        testerId: tid("Otieno J."),
+        kind: "error",
+        note: "Level two stays black after the intro on my Pixel 6. The sound plays on.",
+        createdAt: isoAgo(26 * 60, now),
+        resolvedAt: null,
+        answer: null,
+      },
+    ],
     closedAt: null,
     builderId: IDS.builder,
     builderName: "Harbor Labs",
@@ -573,6 +596,7 @@ async function seed(): Promise<MDB> {
     tranches: [0, 1].map((i) => makeTranche(i, usd(6.5), "received", now, r)),
     enrolled: [],
   };
+  c7.problems![0]!.stepId = c7.steps[4]!.id;
   d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8);
 
   // ---------- Submissions and payouts ----------
@@ -722,7 +746,7 @@ async function seed(): Promise<MDB> {
       countryByIp: acct(testerId).country,
     };
     d.submissions.push(sub);
-    d.claims.push({ id: claimId, stepId: step.id, occurrenceKey: sub.occurrenceKey, sessionCode: code, status: "submitted", reservedShannons: step.payoutShannons, expiresAt: isoIn(7200, now), campaignId: s.c.id, testerId });
+    d.claims.push({ id: claimId, stepId: step.id, occurrenceKey: sub.occurrenceKey, sessionCode: code, status: "submitted", startedAt: isoAgo(3600, now), reservedShannons: step.payoutShannons, expiresAt: isoIn(7200, now), campaignId: s.c.id, testerId });
     if (s.payout && decidedAt) {
       const preimage = `0x${hex(32, r)}`;
       const paymentHash = `0x${await sha256HexOf(hexToBytes(preimage))}`;

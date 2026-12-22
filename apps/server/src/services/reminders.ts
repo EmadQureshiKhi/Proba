@@ -1,0 +1,378 @@
+/**
+ * Reminders for people who closed Proba: work waiting for a builder's decision, money waiting for a wallet, a step whose
+ * time is nearly over. Each rule finds what is waiting; `reminder` remembers what was sent, so nothing is sent twice for
+ * the same news and a busy hour is one message, not twenty.
+ *
+ * Only accounts with a browser that asked for reminders are looked at.
+ */
+import { REJECT_REASONS, shannonsToUsd, type PushMessage, type RejectReason } from "@proba/shared";
+import type { Ctx } from "../context.js";
+import { sql } from "../db/index.js";
+import type { Job } from "../workers/runner.js";
+import { campaignSteps } from "./campaigns.js";
+import { planOccurrence } from "./claims.js";
+import { systemNow, type Now } from "./clock.js";
+import { pausesOf } from "./pause.js";
+import { isDaily } from "./proofs.js";
+import { appealRoute } from "./review.js";
+import { notify } from "./push.js";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+interface Candidate {
+  accountId: string;
+  kind: string;
+  /** What it is about; one thing is remembered once per kind. */
+  ref: string;
+  /** When this became news. A reminder already sent after it is enough. */
+  since: Date;
+  /** Never two about the same thing closer together than this. */
+  gapMs: number;
+  /** Worth nothing to the reader after this long. */
+  ttlS: number;
+  message: Omit<PushMessage, "tag">;
+}
+
+/** Something still waiting is news again after a day, three times at most. */
+function again(first: Date, now: Date): Date {
+  const times = Math.min(3, Math.floor((now.getTime() - first.getTime()) / DAY));
+  return new Date(first.getTime() + times * DAY);
+}
+
+const count = (n: number, one: string, many = `${one}s`) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+function inWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / MIN));
+  if (minutes < 90) return count(minutes, "minute");
+  return `${count(Math.round(minutes / 60), "hour")}`;
+}
+
+const ago = (now: Date, ms: number) => new Date(now.getTime() - ms);
+const subscribed = sql<boolean>`EXISTS (SELECT 1 FROM push_subscription ps WHERE ps.account_id = a.id)`;
+
+// ---------- For builders ----------
+
+async function reviews(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("submission as s")
+    .innerJoin("campaign as c", "c.id", "s.campaign_id")
+    .innerJoin("account as a", "a.id", "c.builder_id")
+    .select(["c.id", "c.builder_id", "c.title", "c.clock_speed"])
+    .select((eb) => [
+      eb.fn.countAll<string>().as("n"),
+      eb.fn.max("s.created_at").as("newest"),
+      eb.fn.min("s.review_due_at").as("due"),
+      sql<string>`count(*) FILTER (WHERE s.review_due_at <= ${new Date(now.getTime() + 6 * HOUR)})`.as("soon"),
+    ])
+    .where("s.status", "=", "pending_review")
+    .where("s.review_due_at", "is not", null)
+    .where(subscribed)
+    .groupBy(["c.id", "c.builder_id", "c.title", "c.clock_speed"])
+    .execute();
+  return rows.flatMap((r): Candidate[] => {
+    const url = `/build/${r.id}/review`;
+    const news: Candidate = {
+      accountId: r.builder_id,
+      kind: "review",
+      ref: r.id,
+      since: r.newest,
+      gapMs: 30 * MIN,
+      ttlS: 12 * 3600,
+      message: { title: `${count(Number(r.n), "step")} to review`, body: `${r.title}. Testers are paid when you approve.`, url },
+    };
+    // On the demo clock a review is over in a minute, so there is nothing to warn about.
+    if (r.clock_speed > 1 || !r.due || Number(r.soon) === 0 || r.due <= now) return [news];
+    const left = inWords(r.due.getTime() - now.getTime());
+    return [
+      news,
+      {
+        accountId: r.builder_id,
+        kind: "review_due",
+        ref: r.id,
+        since: ago(r.due, 6 * HOUR),
+        gapMs: 3 * HOUR,
+        ttlS: Math.max(300, Math.floor((r.due.getTime() - now.getTime()) / 1000)),
+        message: { title: `Decide within ${left}`, body: `${r.title}: ${count(Number(r.soon), "step is", "steps are")} approved and paid by itself if you do not look.`.replace("steps are approved and paid by itself", "steps are approved and paid by themselves"), url },
+      },
+    ];
+  });
+}
+
+async function problems(ctx: Ctx): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("app_problem as p")
+    .innerJoin("campaign as c", "c.id", "p.campaign_id")
+    .innerJoin("account as a", "a.id", "c.builder_id")
+    .select(["c.id", "c.builder_id", "c.title"])
+    .select((eb) => [eb.fn.count<string>("p.tester_id").distinct().as("n"), eb.fn.max("p.created_at").as("newest")])
+    .where("p.resolved_at", "is", null)
+    .where("c.status", "in", ["live", "closing"])
+    .where(subscribed)
+    .groupBy(["c.id", "c.builder_id", "c.title"])
+    .execute();
+  return rows.map((r) => ({
+    accountId: r.builder_id,
+    kind: "problem",
+    ref: r.id,
+    since: r.newest,
+    gapMs: 30 * MIN,
+    ttlS: 86_400,
+    message: { title: Number(r.n) === 1 ? "A tester says your app isn't working" : `${r.n} testers say your app isn't working`, body: `${r.title}. See what they wrote, and pause the campaign if you need time.`, url: `/build/${r.id}` },
+  }));
+}
+
+/** Money that moves only while the builder's own wallet is open. */
+async function builderWallet(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const waiting = await ctx.db
+    .selectFrom("tranche as t")
+    .innerJoin("campaign as c", "c.id", "t.campaign_id")
+    .innerJoin("account as a", "a.id", "c.builder_id")
+    .select(["c.id", "c.builder_id", "c.title", "t.status"])
+    .select((eb) => eb.fn.min(sql<Date>`coalesce(t.settle_requested_at, t.created_at)`).as("first"))
+    .where((eb) => eb.or([eb.and([eb("t.status", "=", "settling"), eb("t.settle_requested_at", "<=", ago(now, 5 * MIN))]), eb.and([eb("t.status", "=", "requested"), eb("t.invoice", "is not", null), eb("c.status", "=", "live"), eb("t.created_at", "<=", ago(now, 5 * MIN))])]))
+    .where(subscribed)
+    .groupBy(["c.id", "c.builder_id", "c.title", "t.status"])
+    .execute();
+  return waiting.map((r) => ({
+    accountId: r.builder_id,
+    kind: r.status === "settling" ? "wallet" : "fund",
+    ref: r.id,
+    since: again(r.first, now),
+    gapMs: 20 * HOUR,
+    ttlS: 86_400,
+    message:
+      r.status === "settling"
+        ? { title: "Open Proba for a minute", body: `${r.title}: your wallet has to be open to pass on a payment your testers already got.`, url: `/build/${r.id}` }
+        : { title: "Your campaign needs its next tranche", body: `${r.title}: new steps stop when the locked budget is used up.`, url: `/build/${r.id}/fund` },
+  }));
+}
+
+async function endings(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("campaign as c")
+    .innerJoin("account as a", "a.id", "c.builder_id")
+    .select(["c.id", "c.builder_id", "c.title", "c.status", "c.closes_at", "c.paused_at"])
+    .where("c.auto_end", "=", true)
+    .where((eb) => eb.or([eb.and([eb("c.status", "=", "live"), eb("c.paused_at", "is", null), eb("c.closes_at", "<=", new Date(now.getTime() + DAY))]), eb("c.paused_at", "<=", ago(now, 2 * DAY)), eb.and([eb("c.status", "in", ["closing", "closed"]), eb("c.closes_at", "<=", now), eb("c.closes_at", ">", ago(now, DAY))])]))
+    .where(subscribed)
+    .execute();
+  return rows.map((r) => {
+    const over = r.status !== "live";
+    const at = r.closes_at!;
+    const base = { accountId: r.builder_id, ref: r.id, gapMs: DAY, ttlS: 43_200 };
+    if (over) return { ...base, kind: "ended", since: at, message: { title: "Your campaign has ended", body: `${r.title}. What nobody used goes back to your wallet. Open Proba to receive it.`, url: `/build/${r.id}` } };
+    if (r.paused_at) return { ...base, kind: "pause_ending", since: new Date(r.paused_at.getTime() + 2 * DAY), message: { title: "Your paused campaign ends tomorrow", body: `${r.title}. Let it go on if the app works again.`, url: `/build/${r.id}` } };
+    return { ...base, kind: "ending", since: ago(at, DAY), message: { title: at <= now ? "Your campaign is ending" : `Your campaign ends in ${inWords(at.getTime() - now.getTime())}`, body: `${r.title}. Steps in progress get two more hours, and what nobody used comes back to you.`, url: `/build/${r.id}` } };
+  });
+}
+
+// ---------- For testers ----------
+
+/** Pay that waits for the payee's wallet: a tester's steps, or a builder's refund. */
+async function money(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("payout as p")
+    .innerJoin("account as a", "a.id", "p.payee_account_id")
+    .leftJoin("campaign as c", "c.id", "p.campaign_id")
+    .select(["a.id", "a.role"])
+    .select([sql<bigint>`sum(p.amount_shannons - p.deposit_shannons)::int8`.as("shannons"), sql<Date>`max(p.approved_at)`.as("newest"), sql<Date>`min(p.approved_at)`.as("first"), sql<string>`sum((p.amount_shannons - p.deposit_shannons) * coalesce(c.ckb_usd_rate, 0))`.as("worth")])
+    .where("p.status", "in", ["needs_invoice", "waiting_payee"])
+    .where("p.approved_at", "<=", ago(now, 3 * MIN))
+    .where(subscribed)
+    .groupBy(["a.id", "a.role"])
+    .execute();
+  return rows.map((r) => {
+    const usd = shannonsToUsd(BigInt(Math.round(Number(r.worth))), 1);
+    const amount = usd >= 0.01 ? `$${usd.toFixed(2)}` : `${Number(r.shannons / 1_000_000n) / 100} CKB`;
+    const since = again(r.first, now);
+    return {
+      accountId: r.id,
+      kind: "payout",
+      ref: "wallet",
+      since: r.newest > since ? r.newest : since,
+      gapMs: 2 * HOUR,
+      ttlS: 86_400,
+      message: { title: `${amount} is waiting for you`, body: "Open Proba and unlock your wallet: it arrives in seconds.", url: r.role === "builder" ? "/wallet" : "/earnings" },
+    };
+  });
+}
+
+async function runningOut(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("claim as k")
+    .innerJoin("enrollment as e", "e.id", "k.enrollment_id")
+    .innerJoin("account as a", "a.id", "e.tester_id")
+    .innerJoin("step_def as s", "s.id", "k.step_def_id")
+    .innerJoin("campaign as c", "c.id", "e.campaign_id")
+    .select(["k.id", "k.expires_at", "a.id as account_id", "s.id as step_id", "s.title", "s.claim_window_s", "c.id as campaign_id"])
+    .where("k.status", "=", "active")
+    .where("k.frozen_left_ms", "is", null)
+    .where("k.expires_at", ">", now)
+    .where("k.expires_at", "<=", new Date(now.getTime() + 2 * HOUR))
+    .where("e.status", "=", "active")
+    .where(subscribed)
+    .execute();
+  return rows.flatMap((r): Candidate[] => {
+    // A long step gets an earlier word than a short one.
+    const warnMs = (r.claim_window_s ?? 7200) >= 6 * 3600 ? 2 * HOUR : 20 * MIN;
+    const left = r.expires_at.getTime() - now.getTime();
+    if ((r.claim_window_s ?? 7200) <= 1800 || left > warnMs) return [];
+    // Named after the end, so a step that was started again is warned about again.
+    return [
+      {
+        accountId: r.account_id,
+        kind: "claim",
+        ref: `${r.id}:${r.expires_at.getTime()}`,
+        since: new Date(r.expires_at.getTime() - warnMs),
+        gapMs: DAY,
+        ttlS: Math.max(60, Math.floor(left / 1000)),
+        message: { title: `${inWords(left)} left`, body: `Hand in "${r.title}" before the time runs out.`, url: `/tasks/${r.campaign_id}/${r.step_id}` },
+      },
+    ];
+  });
+}
+
+async function rejections(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("submission as s")
+    .innerJoin("account as a", "a.id", "s.tester_id")
+    .innerJoin("step_def as d", "d.id", "s.step_def_id")
+    .leftJoin("appeal as p", "p.submission_id", "s.id")
+    .select(["s.id", "a.id as account_id", "s.decided_at", "s.reason_code", "s.late_by_s", "d.title", "d.dispute_rule", "p.id as appeal_id"])
+    .where("s.status", "=", "rejected")
+    .where("s.decided_by", "in", ["builder", "operator", "reproduction"])
+    .where("s.decided_at", ">", ago(now, DAY))
+    .where(subscribed)
+    .execute();
+  return rows.map((r) => {
+    const reason = REJECT_REASONS[r.reason_code as RejectReason] ?? "see the reason";
+    const canAppeal = !r.appeal_id && (appealRoute(r.dispute_rule) !== null || r.late_by_s !== null);
+    return {
+      accountId: r.account_id,
+      kind: r.appeal_id ? "appeal_lost" : "rejected",
+      ref: r.id,
+      since: r.decided_at!,
+      gapMs: DAY,
+      ttlS: 86_400,
+      message: { title: `"${r.title}" was not approved`, body: `Reason: ${reason}.${canAppeal ? " You can appeal once." : ""}`, url: "/submissions" },
+    };
+  });
+}
+
+/** The campaign goes on, or the builder says the app works again. */
+async function backAgain(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const [resumed, fixed] = await Promise.all([
+    ctx.db
+      .selectFrom("campaign_pause as p")
+      .innerJoin("campaign as c", "c.id", "p.campaign_id")
+      .innerJoin("enrollment as e", "e.campaign_id", "c.id")
+      .innerJoin("account as a", "a.id", "e.tester_id")
+      .select(["p.id", "p.ended_at", "a.id as account_id", "c.title"])
+      .where("p.ended_at", ">", ago(now, DAY))
+      // A pause of a few minutes is not worth a word.
+      .where(sql<boolean>`p.ended_at - p.started_at > interval '10 minutes'`)
+      .where("c.status", "=", "live")
+      .where("c.paused_at", "is", null)
+      .where("e.status", "=", "active")
+      .where(subscribed)
+      .execute(),
+    ctx.db
+      .selectFrom("app_problem as p")
+      .innerJoin("campaign as c", "c.id", "p.campaign_id")
+      .innerJoin("step_def as s", "s.id", "p.step_def_id")
+      .innerJoin("account as a", "a.id", "p.tester_id")
+      .select(["p.id", "p.resolved_at", "p.answer", "a.id as account_id", "s.id as step_id", "s.title", "c.id as campaign_id"])
+      .where("p.resolved_at", ">", ago(now, DAY))
+      .where("c.status", "in", ["live", "closing"])
+      .where(subscribed)
+      .execute(),
+  ]);
+  return [
+    ...resumed.map((r) => ({ accountId: r.account_id, kind: "resumed", ref: r.id, since: r.ended_at!, gapMs: DAY, ttlS: 43_200, message: { title: "The campaign goes on", body: `${r.title}. The steps you had started kept their time.`, url: "/tasks" } })),
+    ...fixed.map((r) => ({ accountId: r.account_id, kind: "fixed", ref: r.id, since: r.resolved_at!, gapMs: DAY, ttlS: 43_200, message: { title: "The builder answered you", body: r.answer ? `"${r.title}": ${r.answer}` : `"${r.title}" should work again. Try it once more.`, url: `/tasks/${r.campaign_id}/${r.step_id}` } })),
+  ];
+}
+
+/** Steps done once a day: a new day is open. */
+async function newDays(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("enrollment as e")
+    .innerJoin("campaign as c", "c.id", "e.campaign_id")
+    .innerJoin("account as a", "a.id", "e.tester_id")
+    .select(["e.id", "e.campaign_id", "a.id as account_id"])
+    .where("e.status", "=", "active")
+    .where("c.status", "=", "live")
+    .where("c.clock_speed", "=", 1)
+    .where("c.paused_at", "is", null)
+    .where(subscribed)
+    .where(sql<boolean>`EXISTS (SELECT 1 FROM step_def d WHERE d.campaign_id = c.id AND (d.daily OR d.kind = 'daily_open'))`)
+    .execute();
+  const out: Candidate[] = [];
+  for (const e of rows) {
+    const [campaign, steps, claims, pauses] = await Promise.all([
+      ctx.db.selectFrom("campaign").selectAll().where("id", "=", e.campaign_id).executeTakeFirstOrThrow(),
+      campaignSteps(ctx.db, e.campaign_id),
+      ctx.db.selectFrom("claim").selectAll().where("enrollment_id", "=", e.id).execute(),
+      pausesOf(ctx.db, e.campaign_id),
+    ]);
+    for (const step of steps.filter(isDaily)) {
+      const mine = claims.filter((k) => k.step_def_id === step.id);
+      const plan = planOccurrence(step, campaign, mine, now, undefined, pauses);
+      const started = mine.some((k) => k.occurrence_key === plan.key);
+      if (!mine.length || !plan.key || plan.blocked || started) continue;
+      out.push({ accountId: e.account_id, kind: "day", ref: `${e.id}:${step.id}:${plan.key}`, since: now, gapMs: DAY, ttlS: 12 * 3600, message: { title: `Day ${plan.key.slice(1)} is open`, body: `"${step.title}" in ${campaign.title}.`, url: `/tasks/${campaign.id}/${step.id}` } });
+    }
+  }
+  return out;
+}
+
+// ---------- For operators ----------
+
+async function operators(ctx: Ctx): Promise<Candidate[]> {
+  const who = await ctx.db.selectFrom("account as a").select("a.id").where("a.role", "=", "operator").where(subscribed).execute();
+  if (!who.length) return [];
+  const [appeals, alerts] = await Promise.all([
+    ctx.db.selectFrom("appeal").select((eb) => [eb.fn.countAll<string>().as("n"), eb.fn.max("created_at").as("newest"), eb.fn.min("due_at").as("due")]).where("status", "=", "open").where("route", "=", "operator").executeTakeFirstOrThrow(),
+    ctx.db.selectFrom("ops_alert").select(["message", "created_at"]).where("resolved_at", "is", null).orderBy("created_at", "desc").limit(1).executeTakeFirst(),
+  ]);
+  return who.flatMap(({ id }): Candidate[] => [
+    ...(Number(appeals.n) ? [{ accountId: id, kind: "appeals", ref: "open", since: appeals.newest, gapMs: HOUR, ttlS: 86_400, message: { title: `${count(Number(appeals.n), "appeal")} to decide`, body: "An appeal nobody decides in 48 hours goes to the tester.", url: "/ops/appeals" } }] : []),
+    ...(alerts ? [{ accountId: id, kind: "alert", ref: "open", since: alerts.created_at, gapMs: 6 * HOUR, ttlS: 86_400, message: { title: "Proba needs a look", body: alerts.message, url: "/ops" } }] : []),
+  ]);
+}
+
+// ---------- Sending ----------
+
+/** Claim the right to send: false when it was sent already. Two servers, or a restart, cannot send it twice. */
+async function first(ctx: Ctx, c: Candidate, now: Date): Promise<boolean> {
+  const row = await ctx.db
+    .insertInto("reminder")
+    .values({ account_id: c.accountId, kind: c.kind, ref: c.ref, sent_at: now })
+    .onConflict((oc) =>
+      oc
+        .columns(["account_id", "kind", "ref"])
+        .doUpdateSet({ sent_at: now })
+        .where("reminder.sent_at", "<", c.since)
+        .where("reminder.sent_at", "<=", ago(now, c.gapMs)),
+    )
+    .returning("ref")
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
+  if (!ctx.push) return 0;
+  if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), backAgain(ctx, now), newDays(ctx, now), operators(ctx)])).flat();
+  let sent = 0;
+  for (const c of found) {
+    if (!(await first(ctx, c, now))) continue;
+    if (await notify(ctx, c.accountId, { ...c.message, tag: `${c.kind}:${c.ref}` }, c.ttlS)) sent++;
+  }
+  await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
+  return sent;
+}
+
+export const remindersJob = (ctx: Ctx, opts: { now?: Now } = {}): Job => ({ name: "reminders", everyMs: 60_000, run: () => runReminders(ctx, (opts.now ?? systemNow)()) });

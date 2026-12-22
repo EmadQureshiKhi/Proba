@@ -448,9 +448,6 @@ a.campaign-ref:hover {
 }
 
 /* ---------- Campaign list ---------- */
-.campaign-table {
-  overflow: hidden;
-}
 .campaign-cols,
 .campaign-row {
   display: grid;
@@ -486,6 +483,8 @@ a.campaign-ref:hover {
 }
 .campaign-row:last-child {
   border-bottom: 0;
+  /* The panel does not clip its rows, or the last rows' menus would be cut off at its edge. */
+  border-radius: 0 0 calc(var(--r3) - 1px) calc(var(--r3) - 1px);
 }
 .campaign-row:hover {
   background: var(--surface-foot);
@@ -1570,4 +1569,60 @@ a.campaign-ref:hover {
 }
 .publish-first code {
   overflow-wrap: anywhere;
+}
+
+/* ---------- Running a campaign: pause, app problems, its end ---------- */
+.ends-by {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-2);
+}
+.problems-card {
+  border-color: var(--locked-line);
+}
+.problem-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-base);
+  font-weight: 650;
+}
+.problem-title .icon {
+  color: var(--locked);
+}
+.problem-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.problem-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px var(--panel-x);
+  overflow-wrap: anywhere;
+}
+.problem-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.problem-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+.problem-foot .grow {
+  min-width: min(100%, 220px);
+}
+.late-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 3px;
+  color: var(--ink-2);
+}
+.late-note .icon {
+  flex: none;
+  margin-top: 2px;
 }

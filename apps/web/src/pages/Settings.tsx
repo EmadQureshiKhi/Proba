@@ -7,6 +7,7 @@ import { NET, OTHER_NETWORK_URL, UNIT_CAP } from "../lib/network";
 import { Icon } from "../ui/Icon";
 import { NetworkPill, NetworkSwitch } from "../ui/Network";
 import { PageHead } from "../ui/PageHead";
+import { RemindersCard } from "../ui/Reminders";
 
 const ROLE: Record<"builder" | "tester" | "operator", [string, string]> = {
   tester: ["Tester", "You do steps in campaigns and are paid for each one that is approved."],
@@ -35,7 +36,7 @@ export function Settings() {
   const operator = a.role === "operator";
   return (
     <div className="page page-narrow tp-page">
-      <PageHead title="Settings">Who you are on Proba and the network it runs on.</PageHead>
+      <PageHead title="Settings">Who you are on Proba, when it reminds you, and the network it runs on.</PageHead>
       <div className="stack stack-6">
         <section className="stack stack-3" aria-labelledby="acct-h">
           <h2 id="acct-h" className="section-title">
@@ -66,6 +67,8 @@ export function Settings() {
             </dl>
           </div>
         </section>
+
+        <RemindersCard />
 
         <section className="stack stack-3" aria-labelledby="net-h">
           <h2 id="net-h" className="section-title">

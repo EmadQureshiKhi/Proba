@@ -12,6 +12,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Evidence is uploaded, hashed (SHA-256) and stored; duplicates are rejected; the hash is bound into the payout invoice.
 - Recordings are measured with `ffprobe`, and those that not every browser plays get a copy that does; the original stays as the evidence.
 - An app can confirm a step itself with a signed message from its server; the step is then handed in and approved without the tester being there ([how to connect an app](builders.md#your-app-confirms-it)).
+- Campaigns end by themselves on their last day, and builders can pause them; reminders are real browser notifications ([running a campaign](builders.md#while-your-campaign-runs)).
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)
@@ -21,6 +22,7 @@ Everything else below is real and runs on Fiber testnet; it is labelled so nobod
 
 - **Dollar prices.** Prices are shown in dollars and paid in testnet CKB at a rate frozen per campaign.
 - **Play daily-open check.** It runs in demo mode, labelled "Play check in demo mode" in the UI: the server signs the daily attestation that a Play Integrity token from the builder's Android app provides in production.
+  It runs on testnet only: on mainnet a Play pass asks for a screenshot of the app every day, and the builder looks at it.
 - **Demo clock.** Demo campaigns run on a labelled fast clock (1 s = 1 h) so 48-hour review timeouts and 14-day Play tests fit in a demo.
   Recording and upload windows keep real-time minimums.
 - **Sample merchant.** The app under test in the demo campaign is Proba's own fnn node and a static sample shop page, labelled "Sample merchant" and "Sample shop".

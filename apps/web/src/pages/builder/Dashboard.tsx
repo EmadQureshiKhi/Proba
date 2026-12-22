@@ -14,7 +14,9 @@ import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
+import { ReminderOffer } from "../../ui/Reminders";
 import { useToast } from "../../ui/Toast";
+import { PauseDialog, PausedBanner, ProblemsCard } from "./Running";
 import { BudgetBuckets, BudgetMeter, CampaignMeta, Kpi, SettlingBanner, ShareCard, TrancheList } from "./parts";
 
 export function Dashboard() {
@@ -22,7 +24,7 @@ export function Dashboard() {
   const res = useResource(`campaign:${id}`, () => api.get(id));
   const feed = useResource(`feed:${id}`, () => api.report(id));
   const [flash, setFlash] = useState<string | null>(null);
-  useStreamEvents(["submission.created", "submission.decided", "payout.paid", "payout.updated", "tranche.received", "tranche.settled", "tranche.cancelled", "campaign.updated", "campaign.closed"], (e) => {
+  useStreamEvents(["submission.created", "submission.decided", "payout.paid", "payout.updated", "tranche.received", "tranche.settled", "tranche.cancelled", "campaign.updated", "campaign.closed", "campaign.problem"], (e) => {
     if (e.campaignId !== id) return;
     void res.reload();
     void feed.reload();
@@ -44,16 +46,18 @@ export function Dashboard() {
       </div>
     );
   }
-  return <DashboardView c={state.data} rows={feed.state.data?.rows ?? null} feedError={feed.state.status === "error"} flash={flash} onChange={(c) => res.set(c)} />;
+  return <DashboardView c={state.data} rows={feed.state.data?.rows ?? null} feedError={feed.state.status === "error"} flash={flash} onChange={(c) => res.set(c)} reload={res.reload} />;
 }
 
-function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCampaignDto; rows: ReportRowDto[] | null; feedError: boolean; flash: string | null; onChange: (c: BuilderCampaignDto) => void }) {
+function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: BuilderCampaignDto; rows: ReportRowDto[] | null; feedError: boolean; flash: string | null; onChange: (c: BuilderCampaignDto) => void; reload: () => Promise<void> }) {
   const [params, setParams] = useSearchParams();
   const { state: wallet } = useWallet();
   const [closing, setClosing] = useState(false);
   // The campaign list's "Close campaign" opens this page with ?close=1.
   const [confirmClose, setConfirmClose] = useState(() => params.get("close") === "1" && c.status === "live");
   const [closeError, setCloseError] = useState<string | null>(null);
+  // And its "Pause campaign" with ?pause=1.
+  const [pausing, setPausing] = useState(() => params.get("pause") === "1" && c.status === "live");
   const toast = useToast();
   const published = params.get("published") === "1";
   const saved = params.get("saved") === "1";
@@ -116,9 +120,17 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
               </Link>
             ) : null}
             {isLive ? (
-              <button type="button" className="btn btn-danger" onClick={() => setConfirmClose(true)}>
-                Close campaign
-              </button>
+              <>
+                {c.pause ? null : (
+                  <button type="button" className="btn" onClick={() => setPausing(true)}>
+                    <Icon name="pause" size={16} />
+                    Pause
+                  </button>
+                )}
+                <button type="button" className="btn btn-danger" onClick={() => setConfirmClose(true)}>
+                  Close campaign
+                </button>
+              </>
             ) : null}
           </>
         }
@@ -127,6 +139,8 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
       </PageHead>
 
       <div className="stack stack-5">
+        {isLive ? <PausedBanner c={c} onChange={onChange} onEditNote={() => setPausing(true)} /> : null}
+        <ProblemsCard c={c} onPause={() => setPausing(true)} onResolved={() => void reload()} />
         {settling && !(isClosed && c.counts.pendingReview === 0) ? (
           <SettlingBanner walletReady={!walletAway} />
         ) : isLive && hasHolds && walletAway ? (
@@ -163,6 +177,7 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
         ) : null}
 
         {isLive ? <ShareCard c={c} highlight={published} /> : null}
+        {isLive ? <ReminderOffer title="Know when a step waits for you">Proba tells you when a tester hands something in, when your app isn't working for them, and when your wallet is needed.</ReminderOffer> : null}
 
         <section className="kpis" aria-label="Counts">
           <Kpi label="Testers" value={c.counts.testers} sub={`of ${c.testerCap} places`} />
@@ -276,6 +291,7 @@ function DashboardView({ c, rows, feedError, flash, onChange }: { c: BuilderCamp
         </div>
       </div>
 
+      <PauseDialog c={c} open={pausing} onClose={() => setPausing(false)} onChange={onChange} />
       <Dialog
         open={confirmClose}
         onClose={() => setConfirmClose(false)}

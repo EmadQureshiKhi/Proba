@@ -93,7 +93,7 @@ export function customFrom(kind: StepKind): DraftCustom {
   }
 }
 
-export function customFromStep(s: StepDto): DraftCustom {
+export function customFromStep(s: Pick<StepDto, "doneRule" | "proofs" | "reviewer" | "claimWindowS" | "timeoutS" | "device" | "daily">): DraftCustom {
   return {
     doneRule: s.doneRule ?? "",
     proofs: (s.proofs ?? []).map((p) =>

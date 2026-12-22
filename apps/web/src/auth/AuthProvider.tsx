@@ -11,6 +11,7 @@ import { isUnauthorized } from "../api/errors";
 import { canRunBrowserNode, rememberMode, storedMode, type WalletMode } from "../wallet/create";
 import type { NodeKeys } from "../wallet/node";
 import type { PasskeyResult } from "./passkey";
+import { turnOff } from "../lib/reminders";
 import { useWallet } from "../wallet/WalletProvider";
 import type { PasskeyApi, PasskeyVia } from "./ceremony";
 
@@ -180,6 +181,8 @@ export function AuthProvider({ passkeys, children }: { passkeys: PasskeyApi; chi
   );
 
   const signOut = useCallback(async () => {
+    // Reminders are for whoever is signed in here. A push service that does not answer must not hold up signing out.
+    await Promise.race([turnOff().catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
     try {
       await auth.logout();
     } catch {

@@ -1,6 +1,6 @@
 /** Kysely table types for migrations/*.sql. int8 is parsed to bigint, numeric stays string. */
 import type { ColumnType, Generated, Selectable } from "kysely";
-import type { ProofCheck, ProofConfig, StepDevice, StepKind, TemplateId } from "@proba/shared";
+import type { ProblemKind, ProofCheck, ProofConfig, StepDevice, StepKind, TemplateId } from "@proba/shared";
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
@@ -138,6 +138,50 @@ export interface CampaignTable {
   app_tests: Json<Record<string, string>>;
   /** The app's last calls, newest first. */
   app_calls: Json<AppCall[]>;
+  /** 023: ends by itself at closes_at. */
+  auto_end: Generated<boolean>;
+  paused_at: NullableTimestamp;
+  pause_note: string | null;
+}
+
+/** 023: one pause of a campaign; open while ended_at is null. */
+export interface CampaignPauseTable {
+  id: Generated<string>;
+  campaign_id: string;
+  started_at: Timestamp;
+  ended_at: NullableTimestamp;
+}
+
+/** 023: a tester saying the app does not work. */
+export interface AppProblemTable {
+  id: Generated<string>;
+  campaign_id: string;
+  step_def_id: string;
+  tester_id: string;
+  kind: ProblemKind;
+  note: string;
+  created_at: Generated<Date>;
+  resolved_at: NullableTimestamp;
+  answer: string | null;
+}
+
+/** 023: a browser that asked for reminders. */
+export interface PushSubscriptionTable {
+  id: Generated<string>;
+  account_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  created_at: Generated<Date>;
+  last_ok_at: NullableTimestamp;
+  failures: Generated<number>;
+}
+
+export interface ReminderTable {
+  account_id: string;
+  kind: string;
+  ref: string;
+  sent_at: Timestamp;
 }
 
 export interface AppCall {
@@ -232,6 +276,10 @@ export interface ClaimTable {
   created_at: Generated<Date>;
   /** 020: wrong answers sent to a checked question. */
   wrong_answers: Generated<number>;
+  /** 023: while the campaign is paused, the time this claim had left. */
+  frozen_left_ms: number | null;
+  /** 023: when this try began; starting an expired claim again is a new try. */
+  started_at: Generated<Date>;
 }
 
 export interface EvidenceUploadTable {
@@ -301,6 +349,8 @@ export interface SubmissionTable {
   decision_note: string | null;
   /** 020: what was handed in for each proof, and what Proba checked. */
   proofs: Json<StoredProof[] | null> | null;
+  /** 023: seconds after the claim's time ran out that it was handed in. */
+  late_by_s: number | null;
 }
 
 export interface StoredProof {
@@ -469,6 +519,10 @@ export interface DB {
   system_flag: SystemFlagTable;
   custody_entry: CustodyEntryTable;
   payment_proof_seen: PaymentProofSeenTable;
+  campaign_pause: CampaignPauseTable;
+  app_problem: AppProblemTable;
+  push_subscription: PushSubscriptionTable;
+  reminder: ReminderTable;
 }
 
 export type Payout = Selectable<PayoutTable>;
@@ -484,3 +538,4 @@ export type Account = Selectable<AccountTable>;
 export type FiberNode = Selectable<FiberNodeTable>;
 export type Enrollment = Selectable<EnrollmentTable>;
 export type Appeal = Selectable<AppealTable>;
+export type PushSubscriptionRow = Selectable<PushSubscriptionTable>;

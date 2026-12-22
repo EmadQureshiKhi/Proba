@@ -1,8 +1,9 @@
 /** SubmissionDetailDto assembly for builders, testers and operators (never for public output). */
-import type { PayoutDto, ProofFileDto, RejectReason, SubmissionDetailDto, SubmittedProofDto } from "@proba/shared";
+import { LATE_REVIEW_S, type PayoutDto, type ProofFileDto, type RejectReason, type SubmissionDetailDto, type SubmittedProofDto } from "@proba/shared";
 import type { Db } from "../db/index.js";
 import type { EvidenceUpload, StoredProof } from "../db/types.js";
 import { payoutDto } from "../http/routes/me.js";
+import { disputeRuleOf } from "./review.js";
 
 export function evidenceUrl(uploadId: string): string {
   return `/api/evidence/${uploadId}`;
@@ -84,6 +85,7 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       durationS: s.duration_s === null ? null : Number(s.duration_s),
       form: s.form,
       sessionCode: claim.session_code,
+      lateByS: s.late_by_s,
       reviewDueAt: s.review_due_at?.toISOString() ?? null,
       createdAt: s.created_at.toISOString(),
       decidedAt: s.decided_at?.toISOString() ?? null,
@@ -92,7 +94,7 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       decisionNote: s.decision_note,
       proofs: s.proofs ? s.proofs.map((p) => proofDto(p, uploadMap)) : null,
       doneRule: step.done_rule,
-      rules: { reviewer: step.reviewer, disputeRule: step.dispute_rule, timeoutS: step.timeout_s },
+      rules: { reviewer: s.late_by_s !== null ? "builder" : step.reviewer, disputeRule: disputeRuleOf(step.dispute_rule, s.late_by_s), timeoutS: step.timeout_s ?? (s.late_by_s !== null ? LATE_REVIEW_S : null) },
       reproducesSubmissionId: step.kind === "reproduction" ? claim.occurrence_key : null,
     };
   });

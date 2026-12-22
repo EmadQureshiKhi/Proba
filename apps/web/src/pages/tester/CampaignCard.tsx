@@ -8,7 +8,7 @@ import { useResource } from "../../api/useResource";
 import { useAuth } from "../../auth/AuthProvider";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
-import { toBig } from "../../lib/format";
+import { fmtWhen, toBig } from "../../lib/format";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { Badge } from "../../ui/Status";
@@ -56,7 +56,9 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
   const autoJoin = useRef(false);
   const total = c.steps.reduce((a, s) => a + toBig(s.payoutShannons) * BigInt(s.maxPerTester), 0n);
   const isTester = me?.account.role === "tester";
-  const live = c.status === "live";
+  // Between its last minute and the job that closes it, a campaign takes nobody new either.
+  const over = c.status === "live" && Boolean(c.closesAt) && Date.parse(c.closesAt!) <= Date.now();
+  const live = c.status === "live" && !over;
   const slotsPct = Math.round(((c.testerCap - Math.max(0, c.slotsLeft)) / Math.max(1, c.testerCap)) * 100);
 
   async function join() {
@@ -68,6 +70,8 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       navigate(`/c/${c.slug}/welcome`);
     } catch (err) {
       if (errorCode(err) === "campaign_full") setFull(true);
+      // Paused or ended since this page was opened.
+      if (errorCode(err) === "paused" || errorCode(err) === "not_live") onEnrolled();
       setError(errorMessage(err));
       setBusy(false);
     }
@@ -81,7 +85,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     next.delete("join");
     setParams(next, { replace: true });
     if (c.enrolled) navigate(`/c/${c.slug}/welcome`, { replace: true });
-    else if (live && !full) void join();
+    else if (live && !full && !c.pause) void join();
   }, [params, status, isTester]);
 
   let cta: React.ReactNode;
@@ -95,7 +99,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
   } else if (!live) {
     cta = (
       <button type="button" className="btn btn-lg btn-block" disabled>
-        {c.status === "closed" || c.status === "closing" ? "This campaign has closed" : "Not open yet"}
+        {over || c.status === "closed" || c.status === "closing" ? "This campaign has closed" : "Not open yet"}
       </button>
     );
   } else if (full) {
@@ -106,6 +110,12 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         </button>
         <p className="small ink-2 center-text">Every place is taken. Places open again if the builder adds budget or a tester drops out.</p>
       </div>
+    );
+  } else if (c.pause) {
+    cta = (
+      <button type="button" className="btn btn-lg btn-block" disabled>
+        Paused, nobody can join right now
+      </button>
     );
   } else if (status === "signed_in" && !isTester) {
     cta = (
@@ -139,14 +149,27 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
             <Badge tone="locked" dot>
               Full
             </Badge>
+          ) : c.pause ? (
+            <Badge tone="review" dot>
+              Paused
+            </Badge>
           ) : live ? (
             <span className="badge badge-paid badge-dot">Open</span>
           ) : (
-            <Badge tone="neutral">{c.status === "closed" ? "Closed" : "Not open"}</Badge>
+            <Badge tone="neutral">{over || c.status === "closed" || c.status === "closing" ? "Closed" : "Not open"}</Badge>
           )}
           <CampaignTags c={c} />
         </span>
       </PageHead>
+
+      {c.pause ? (
+        <div className="campaign-paused">
+          <Banner tone="info" icon="pause" title={`${c.builderName} paused this campaign`}>
+            {c.pause.note ? `"${c.pause.note}" ` : ""}
+            {c.enrolled ? "Steps you started keep their time, and you can hand them in." : "Come back a little later: nobody can join until it goes on."}
+          </Banner>
+        </div>
+      ) : null}
 
       <div className="campaign-layout">
         <section className="card earn-card campaign-summary" aria-label="What you can earn">
@@ -166,6 +189,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
             <div className="progress" aria-hidden="true">
               <span style={{ width: `${slotsPct}%` }} />
             </div>
+            {live && c.closesAt && !c.pause ? <span className="small ink-2">Open until {fmtWhen(c.closesAt)}</span> : null}
           </div>
         </section>
 
@@ -246,7 +270,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         </section>
 
         {/* Pin the call to action on phones only when there is something to do. */}
-        <div className={`campaign-cta${live && !full && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
+        <div className={`campaign-cta${live && !full && !c.pause && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
           {error ? <div className="form-error">{error}</div> : null}
           {cta}
         </div>

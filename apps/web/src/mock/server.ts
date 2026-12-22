@@ -5,7 +5,11 @@
 import { NETWORK, RULES } from "../lib/network";
 import {
   CreateCampaignBody,
+  LATE_REVIEW_S,
+  LATE_WINDOW_S,
   MAX_WRONG_ANSWERS,
+  PAUSE_MAX_S,
+  RESUME_MIN_S,
   STEP_RULES,
   TEMPLATES,
   answerProblem,
@@ -28,6 +32,7 @@ import {
   publicProofs,
   shannonsToUsd,
   type AppLinkDto,
+  type AppProblemDto,
   type BuilderCampaignDto,
   type CampaignDto,
   type EvidencePart,
@@ -45,11 +50,14 @@ import {
   type SubmissionDto,
   type SubmittedProof,
   type SubmittedProofDto,
-  type TaskFeedDto,
+  type OwnProblemDto,
+  type ReportProblemBody,
+  type TaskBlockedReason,
+  type TaskFeedDetailDto,
 } from "@proba/shared";
 import { publish } from "./bus";
 import { sampleClipUrl, samplePicture } from "./clip";
-import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MPayout, type MSubmission } from "./db";
+import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MClaim, type MPayout, type MSubmission } from "./db";
 import { fakeInvoice, isoIn, liveRandomHex, liveUuid, sessionCode, sha256HexOf, sleep, slugify } from "./util";
 
 export interface MockConfig {
@@ -59,8 +67,9 @@ export interface MockConfig {
   holdQueue: boolean;
   payeeOffline: boolean;
   appSilent: boolean;
+  push: boolean;
 }
-export const config: MockConfig = { latency: [140, 380], offline: false, wrongNetwork: false, holdQueue: false, payeeOffline: false, appSilent: false };
+export const config: MockConfig = { latency: [140, 380], offline: false, wrongNetwork: false, holdQueue: false, payeeOffline: false, appSilent: false, push: false };
 
 export class MockHttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
@@ -98,6 +107,8 @@ export async function handle(req: MockRequest): Promise<MockResponse> {
   const [lo, hi] = config.latency;
   await sleep(lo + Math.random() * (hi - lo));
   if (config.offline) return { status: 503, json: { error: { code: "network", message: "Proba is unreachable." } } };
+  // As on the server, an answer never calls a step running whose time is over.
+  tickTimeouts();
   for (const r of routes) {
     if (r.method !== req.method) continue;
     const m = r.re.exec(req.path);
@@ -162,10 +173,12 @@ function baseDto(c: MCampaign): CampaignDto {
     createdAt: c.createdAt,
     publishedAt: c.publishedAt,
     closedAt: c.closedAt,
+    closesAt: c.closesAt ?? null,
+    pause: c.status === "live" ? (c.pause ?? null) : null,
   };
 }
 function builderDto(c: MCampaign): BuilderCampaignDto {
-  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c) };
+  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c), openProblems: (c.problems ?? []).filter((x) => !x.resolvedAt).length };
 }
 const untested = (c: MCampaign): string[] => campaignEvents(c.steps).flatMap((e) => (c.app?.tests[e.event] ? [] : [e.event]));
 function publicDto(c: MCampaign): PublicCampaignDto {
@@ -292,6 +305,13 @@ function decide(s: MSubmission, c: MCampaign, status: "approved" | "rejected", b
 /** Review timeouts: auto-approve anything past its due time (the demo clock makes 48 h pass in 48 s). */
 export function tickTimeouts(): void {
   const now = Date.now();
+  let changed = false;
+  for (const cl of db().claims) {
+    if (cl.status !== "active" || cl.frozenLeftS != null || Date.parse(cl.expiresAt) > now) continue;
+    cl.status = "expired";
+    changed = true;
+  }
+  if (changed) save();
   for (const s of db().submissions) {
     if (s.status !== "pending_review" || !s.reviewDueAt) continue;
     if (Date.parse(s.reviewDueAt) <= now) decide(s, campaignById(s.campaignId), "approved", "timeout");
@@ -428,7 +448,19 @@ route("GET", "/api/me/submissions", async () => {
   return { submissions: await resolveAll(list) };
 });
 
-route("GET", "/api/me/tasks", (): TaskFeedDto => {
+/** The last try, whose time ran out, while the builder still takes it: as on the server, not for daily steps. */
+function lateClaim(c: MCampaign, step: StepDto, testerId: string): MClaim | null {
+  if (step.kind === "daily_open" || step.daily || (c.status !== "live" && c.status !== "closing") || BigInt(budgetOf(c).availableShannons) < BigInt(step.payoutShannons)) return null;
+  const mine = db().claims.filter((cl) => cl.stepId === step.id && cl.testerId === testerId);
+  if (mine.some((cl) => cl.status === "active")) return null;
+  return mine.find((cl) => cl.status === "expired" && Date.now() < Date.parse(cl.expiresAt) + LATE_WINDOW_S * 1000) ?? null;
+}
+function claimDto(claim: MClaim) {
+  const { campaignId: _c, testerId: _t, ...dto } = claim;
+  return dto;
+}
+
+route("GET", "/api/me/tasks", (): TaskFeedDetailDto => {
   const a = account();
   const d = db();
   const campaigns = d.campaigns
@@ -443,15 +475,28 @@ route("GET", "/api/me/tasks", (): TaskFeedDto => {
           const daily = step.kind === "daily_open" || step.daily;
           const remaining = Math.max(0, step.maxPerTester - completed);
           const activeClaim = d.claims.find((cl) => cl.stepId === step.id && cl.testerId === a.id && cl.status === "active") ?? null;
-          let blocked: TaskFeedDto["campaigns"][number]["steps"][number]["blocked"] = null;
-          if (c.status !== "live") blocked = "not_live";
+          let blocked: TaskBlockedReason | null = null;
+          if (!activeClaim && c.status !== "live") blocked = "not_live";
           else if (remaining === 0) blocked = "done";
           else if (outOfTries(step.id, a.id)) blocked = "no_tries";
           else if (daily && mine.some((s) => s.occurrenceKey === `d${completed}` && Date.now() - Date.parse(s.createdAt) < 20_000)) blocked = "wait_next_day";
+          else if (!activeClaim && c.pause) blocked = "paused";
           else if (!activeClaim && avail < BigInt(step.payoutShannons)) blocked = "budget";
           const nextOccurrenceKey = remaining === 0 ? null : daily ? `d${completed + 1}` : step.maxPerTester > 1 ? `n${completed + 1}` : "once";
-          const { campaignId: _c, testerId: _t, ...claim } = activeClaim ?? ({} as never);
-          return { step, completed, remaining, activeClaim: activeClaim ? claim : null, blocked, nextOccurrenceKey, targets: step.kind === "reproduction" ? [] : null };
+          const late = lateClaim(c, step, a.id);
+          const said = (c.problems ?? []).find((x) => x.stepId === step.id && x.testerId === a.id);
+          const problem: OwnProblemDto | null = said ? { kind: said.kind, note: said.note, createdAt: said.createdAt, resolvedAt: said.resolvedAt, answer: said.answer } : null;
+          return {
+            step,
+            completed,
+            remaining,
+            activeClaim: activeClaim ? claimDto(activeClaim) : null,
+            blocked,
+            nextOccurrenceKey,
+            targets: step.kind === "reproduction" ? [] : null,
+            late: late ? { claim: claimDto(late), until: new Date(Date.parse(late.expiresAt) + LATE_WINDOW_S * 1000).toISOString() } : null,
+            problem,
+          };
         }),
       };
     });
@@ -623,6 +668,8 @@ route("POST", "/api/campaigns/:id/publish", (req, p) => {
   if (untested(c).length) throw conflict("app_not_tested", `Your app has not reached Proba yet for ${untested(c).join(", ")}. Send a test from it first.`);
   c.status = "live";
   c.publishedAt = new Date().toISOString();
+  // On the real clock a campaign ends by itself; on the demo clock its builder ends it.
+  c.closesAt = c.clockSpeed === 1 ? isoIn((c.durationDays ?? TEMPLATES[c.template].durationDays) * 86_400) : null;
   emitCampaign(c);
   return builderDto(c);
 });
@@ -652,6 +699,75 @@ route("POST", "/api/submissions/:id/reject", (req, p) => {
   decide(s, c, "rejected", "builder", reason);
   return withPayout(s);
 });
+const notePolicy = (note: string | undefined): string | null => {
+  const violations = checkStepPolicy({ note: note ?? "" });
+  if (violations.length) throw bad("policy_breach", violations[0]!.message, { violations });
+  return note?.trim() || null;
+};
+route("POST", "/api/campaigns/:id/pause", (req, p) => {
+  const c = ownCampaign(p.id!);
+  if (c.status !== "live") throw conflict("not_live", "Only a live campaign can be paused.");
+  const note = notePolicy((req.body as { note?: string }).note);
+  if (c.pause) c.pause.note = note;
+  else {
+    const now = Date.now();
+    c.pause = { since: new Date(now).toISOString(), note, endsAt: isoIn(PAUSE_MAX_S) };
+    for (const cl of db().claims) {
+      if (cl.campaignId !== c.id || cl.status !== "active") continue;
+      cl.frozenLeftS = Math.round((Date.parse(cl.expiresAt) - now) / 1000);
+      cl.expiresAt = isoIn(PAUSE_MAX_S + 3600);
+    }
+  }
+  emitCampaign(c);
+  return builderDto(c);
+});
+route("POST", "/api/campaigns/:id/resume", (_r, p) => {
+  const c = ownCampaign(p.id!);
+  if (c.status !== "live") throw conflict("not_live", "This campaign has ended.");
+  if (c.pause && c.closesAt) c.closesAt = new Date(Date.parse(c.closesAt) + Date.now() - Date.parse(c.pause.since)).toISOString();
+  c.pause = null;
+  for (const cl of db().claims) {
+    if (cl.campaignId !== c.id || cl.frozenLeftS == null) continue;
+    cl.expiresAt = isoIn(Math.max(cl.frozenLeftS, RESUME_MIN_S));
+    cl.frozenLeftS = null;
+  }
+  emitCampaign(c);
+  return builderDto(c);
+});
+route("GET", "/api/campaigns/:id/problems", (_r, p): { problems: AppProblemDto[] } => {
+  const c = ownCampaign(p.id!);
+  return {
+    problems: [...(c.problems ?? [])]
+      .sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt))
+      .map(({ testerId, answer: _a, ...x }) => ({ ...x, stepTitle: c.steps.find((s) => s.id === x.stepId)?.title ?? "", tester: pseudonym(testerId) })),
+  };
+});
+route("POST", "/api/campaigns/:id/problems/resolve", (req, p) => {
+  const c = ownCampaign(p.id!);
+  const answer = notePolicy((req.body as { note?: string }).note);
+  const open = (c.problems ?? []).filter((x) => !x.resolvedAt);
+  for (const x of open) Object.assign(x, { resolvedAt: new Date().toISOString(), answer });
+  publish({ type: "campaign.problem", campaignId: c.id });
+  return { resolved: open.length };
+});
+route("POST", "/api/claims/:id/problem", (req, p) => {
+  const a = account();
+  const claim = db().claims.find((x) => x.id === p.id && x.testerId === a.id);
+  if (!claim) throw notFound("Claim not found");
+  const body = req.body as ReportProblemBody;
+  const c = campaignById(claim.campaignId);
+  c.problems = (c.problems ?? []).filter((x) => x.stepId !== claim.stepId || x.testerId !== a.id);
+  c.problems.push({ id: liveUuid(), stepId: claim.stepId, testerId: a.id, kind: body.kind, note: body.note, createdAt: new Date().toISOString(), resolvedAt: null, answer: null });
+  publish({ type: "campaign.problem", campaignId: c.id });
+  return {};
+});
+
+// ---------- Browser notifications: install.ts plays the browser's side ----------
+route("GET", "/api/push/key", () => ({ key: config.push ? "BMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMockKeyMoc" : null }));
+route("POST", "/api/me/push", () => ({}));
+route("DELETE", "/api/me/push", () => ({}));
+route("POST", "/api/me/push/test", () => ({}));
+
 route("POST", "/api/campaigns/:id/close", (_r, p) => {
   const c = ownCampaign(p.id!);
   const pending = db().submissions.filter((s) => s.campaignId === c.id && (s.status === "pending_review" || s.status === "appealed")).length;
@@ -791,6 +907,7 @@ route("POST", "/api/campaigns/:id/enroll", (_r, p) => {
   const c = campaignById(p.id!);
   if (c.enrolled.includes(a.id)) return { enrolled: true };
   if (c.status !== "live") throw bad("not_live", "This campaign is not live.");
+  if (c.pause) throw conflict("paused", "This campaign is paused. Come back a little later.");
   if (c.enrolled.length >= c.testerCap) throw new MockHttpError(409, "campaign_full", "Campaign full.");
   c.enrolled.push(a.id);
   emitCampaign(c);
@@ -804,23 +921,23 @@ route("POST", "/api/claims", (req) => {
   if (c.status !== "live") throw bad("not_live", "This campaign is not live.");
   const existing = db().claims.find((cl) => cl.stepId === stepId && cl.testerId === a.id && cl.status === "active");
   if (existing) {
-    const { campaignId: _c, testerId: _t, ...dto } = existing;
-    return dto;
+    return claimDto(existing);
   }
+  if (c.pause) throw conflict("paused", "This campaign is paused. You can start this step when it goes on.");
   if (outOfTries(stepId, a.id)) throw conflict("no_tries", "You have used every try for this answer, so this step is closed for you.");
   if (step.device && step.device !== "any" && device !== step.device) throw conflict("wrong_device", `This step is for ${step.device === "phone" ? "phones" : "computers"} only.`);
   if (BigInt(budgetOf(c).availableShannons) < BigInt(step.payoutShannons)) throw new MockHttpError(409, "budget", "No unreserved budget left.");
-  const claim = { id: liveUuid(), stepId, occurrenceKey: occurrenceKey ?? "once", sessionCode: sessionCode(), status: "active" as const, reservedShannons: step.payoutShannons, expiresAt: isoIn(step.claimWindowS ?? 7200), wrongAnswers: 0, campaignId: c.id, testerId: a.id };
+  // Starting again takes the place of a try whose time ran out.
+  for (const cl of db().claims) if (cl.stepId === stepId && cl.testerId === a.id && cl.status === "expired") cl.status = "released";
+  const claim = { id: liveUuid(), stepId, occurrenceKey: occurrenceKey ?? "once", sessionCode: sessionCode(), status: "active" as const, startedAt: new Date().toISOString(), reservedShannons: step.payoutShannons, expiresAt: isoIn(step.claimWindowS ?? 7200), wrongAnswers: 0, campaignId: c.id, testerId: a.id };
   db().claims.push(claim);
   if (confirmProof(step.proofs)) setTimeout(() => void appConfirms(claim.id), APP_TAKES_MS);
-  const { campaignId: _c, testerId: _t, ...dto } = claim;
-  return dto;
+  return claimDto(claim);
 });
 route("GET", "/api/claims/:id", (_r, p) => {
   const claim = db().claims.find((cl) => cl.id === p.id && cl.testerId === account().id);
   if (!claim) throw notFound("Claim not found");
-  const { campaignId: _c, testerId: _t, ...dto } = claim;
-  return dto;
+  return claimDto(claim);
 });
 
 // ---------- The app's own server, played by the mock ----------
@@ -990,7 +1107,8 @@ route("POST", "/api/claims/:id/submit", async (req, p) => {
   const a = account();
   const claim = db().claims.find((c) => c.id === p.id && c.testerId === a.id);
   if (!claim) throw notFound("Claim not found");
-  if (claim.status !== "active") throw bad("claim_expired", "This step's reservation is no longer active.");
+  const late = claim.status !== "active";
+  if (late && lateClaim(stepOf(claim.stepId).c, stepOf(claim.stepId).step, a.id)?.id !== claim.id) throw bad("claim_expired", "This step's reservation is no longer active.");
   const body = req.body as { uploadId?: string; evidenceSha256: string; durationS?: number; form?: Record<string, unknown>; payoutInvoice: string; paymentProof?: { invoice: string; preimage: string }; attestation?: string; proofs?: SubmittedProof[] };
   if (!body.payoutInvoice?.startsWith("fibt")) throw bad("wrong_network", "This invoice is for another network.");
   const { c, step } = stepOf(claim.stepId);
@@ -1007,13 +1125,16 @@ route("POST", "/api/claims/:id/submit", async (req, p) => {
     const inv = proof ? db().appInvoices[proof.invoice] : undefined;
     if (!proof || !inv || inv.preimage !== proof.preimage) throw bad("invalid_proof", "The payment proof does not match the app's invoice.");
   }
-  return withPayout(handedIn(claim, c, step, { evidenceSha256: body.evidenceSha256, proofs: handed?.stored ?? null, url, durationS: handed?.durationS ?? body.durationS ?? null, form: body.form ?? {} }));
+  return withPayout(handedIn(claim, c, step, { evidenceSha256: body.evidenceSha256, proofs: handed?.stored ?? null, url, durationS: handed?.durationS ?? body.durationS ?? null, form: body.form ?? {}, lateByS: late ? Math.max(1, Math.floor((Date.now() - Date.parse(claim.expiresAt)) / 1000)) : null }));
 });
-function handedIn(claim: MClaimRow, c: MCampaign, step: StepDto, e: { evidenceSha256: string; proofs: SubmittedProofDto[] | null; url: string | null; durationS: number | null; form: Record<string, unknown> }): MSubmission {
+function handedIn(claim: MClaimRow, c: MCampaign, step: StepDto, e: { evidenceSha256: string; proofs: SubmittedProofDto[] | null; url: string | null; durationS: number | null; form: Record<string, unknown>; lateByS?: number | null }): MSubmission {
   const a = db().accounts.find((x) => x.id === claim.testerId)!;
   const duplicate = db().submissions.some((s) => s.evidenceSha256 === e.evidenceSha256);
-  const automatic = step.reviewer === "automatic";
-  const timeout = step.timeoutS;
+  // The builder looks at late work, whatever the step's own rule.
+  const late = e.lateByS != null;
+  const automatic = !late && step.reviewer === "automatic";
+  const timeout = step.timeoutS ?? (late ? LATE_REVIEW_S : null);
+  const rules = rulesOfStep(step);
   const s: MSubmission = {
     id: liveUuid(),
     claimId: claim.id,
@@ -1040,7 +1161,8 @@ function handedIn(claim: MClaimRow, c: MCampaign, step: StepDto, e: { evidenceSh
     appeal: null,
     proofs: e.proofs,
     doneRule: step.doneRule ?? null,
-    rules: rulesOfStep(step),
+    rules: late ? { ...rules, reviewer: "builder", timeoutS: timeout, disputeRule: rules.disputeRule === "none" ? "one_appeal_operator" : rules.disputeRule } : rules,
+    lateByS: e.lateByS ?? null,
     countryDeclared: a.country,
     countryByIp: a.country,
   };

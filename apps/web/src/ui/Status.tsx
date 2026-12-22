@@ -18,8 +18,8 @@ const CAMPAIGN: Record<BuilderCampaignDto["status"], [string, Tone]> = {
   closing: ["Closing", "neutral"],
   closed: ["Closed", "returned"],
 };
-export function CampaignStatus({ status }: { status: BuilderCampaignDto["status"] }) {
-  const [label, tone] = CAMPAIGN[status];
+export function CampaignStatus({ c }: { c: Pick<BuilderCampaignDto, "status" | "pause"> }) {
+  const [label, tone]: [string, Tone] = c.status === "live" && c.pause ? ["Paused", "review"] : CAMPAIGN[c.status];
   return (
     <Badge tone={tone} dot>
       {label}

@@ -186,6 +186,10 @@ export interface CampaignDto {
   sampleMerchant?: boolean;
   /** Campaign days from publishing to its planned end. */
   durationDays?: number;
+  /** When it ends by itself. Null when only its builder ends it: demo clock, or published before this rule. */
+  closesAt?: string | null;
+  /** Set while the builder has it paused: nobody joins or starts a step, and running steps keep their time. */
+  pause?: { since: string; note: string | null; endsAt: string } | null;
   steps: StepDto[];
   createdAt: string;
   publishedAt: string | null;
@@ -198,6 +202,8 @@ export interface BuilderCampaignDto extends CampaignDto {
   counts: { testers: number; pendingReview: number; approved: number; rejected: number; paid: number };
   /** Events the app has sent no test for yet; a campaign with one cannot be published. */
   untestedEvents?: string[];
+  /** Testers saying the app does not work, not answered yet. */
+  openProblems?: number;
 }
 
 export interface SubmissionDto {
@@ -222,6 +228,8 @@ export interface SubmissionDto {
   durationS: number | null;
   form: Record<string, unknown>;
   sessionCode: string;
+  /** Handed in this many seconds after the time ran out: the builder decides, whatever the step's own rule. */
+  lateByS?: number | null;
   reviewDueAt: string | null;
   createdAt: string;
   decidedAt: string | null;
@@ -293,10 +301,14 @@ export interface ClaimDto {
   occurrenceKey: string;
   sessionCode: string;
   status: "active" | "submitted" | "released" | "expired";
+  /** When this try began: starting an expired step again is a new try of the same claim, without its files. */
+  startedAt: string;
   reservedShannons: string;
   expiresAt: string;
   /** Wrong answers sent to a checked question, out of MAX_WRONG_ANSWERS. */
   wrongAnswers?: number;
+  /** While the campaign is paused: the seconds this step will have left when it goes on. */
+  frozenLeftS?: number | null;
   /** The app's word that this step is done, for steps that ask for it. */
   confirmation?: ConfirmationDto | null;
 }
@@ -367,7 +379,7 @@ export interface TaskFeedDto {
       remaining: number;
       activeClaim: ClaimDto | null;
       /** Why the step cannot be started now, if it cannot. */
-      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries";
+      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries" | "paused";
       nextOccurrenceKey: string | null;
     }>;
   }>;

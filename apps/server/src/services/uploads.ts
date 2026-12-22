@@ -23,6 +23,7 @@ import {
 import type { Ctx } from "../context.js";
 import type { Account, Claim, EvidenceUpload, StepDef, UploadSession } from "../db/types.js";
 import { ApiError, badRequest, conflict, notFound } from "../http/errors.js";
+import { claimOpen } from "./late.js";
 import { deleteUpload, partPath, removeFile, uploadDir, uploadPath } from "./evidence.js";
 import { CONTAINER_MIME, sniffFile } from "./media.js";
 import { stepProof } from "./proofs.js";
@@ -62,8 +63,8 @@ export function uploadTarget(step: StepDef, proof: unknown, maxRecordingBytes = 
 }
 const picturesAllowed = (p: ProofOf<"screenshot">) => p.max + MAX_UPLOADS_PER_PROOF;
 
-export function assertOpenClaim(claim: Claim, now: Date): void {
-  if (claim.status !== "active" || claim.expires_at.getTime() <= now.getTime()) throw conflict("claim_not_active", "Your time for this step ran out or it was already submitted. Start the step again.");
+export function assertOpenClaim(claim: Claim, step: StepDef, now: Date): void {
+  if (!claimOpen(claim, step, now)) throw conflict("claim_not_active", "Your time for this step ran out or it was already submitted. Start the step again.");
 }
 
 /** Before any bytes are read: this file may come in. */

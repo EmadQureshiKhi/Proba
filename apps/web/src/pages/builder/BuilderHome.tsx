@@ -23,7 +23,7 @@ export function campaignHref(c: BuilderCampaignDto): string {
 export function BuilderHome() {
   useTitle("Campaigns");
   const res = useResource("mine", () => api.mine().then((r) => r.campaigns));
-  useStreamEvents(["campaign.updated", "campaign.closed", "submission.created", "submission.decided", "payout.paid", "tranche.received"], () => void res.reload());
+  useStreamEvents(["campaign.updated", "campaign.closed", "campaign.problem", "submission.created", "submission.decided", "payout.paid", "tranche.received"], () => void res.reload());
   const { state } = res;
   return (
     <div className="page builder">
@@ -112,6 +112,7 @@ function rowActions(c: BuilderCampaignDto, onDelete: () => void): MenuItem[] {
         { label: "Review queue", icon: "inbox", to: `/build/${id}/review` },
         { label: "Edit wording", icon: "edit", to: `/build/${id}/edit` },
         { label: "Budget and tranches", icon: "coins", to: `/build/${id}/fund` },
+        c.pause ? { label: "Continue campaign", icon: "play", to: `/build/${id}` } : { label: "Pause campaign", icon: "pause", to: `/build/${id}?pause=1` },
         { label: "Close campaign", icon: "x", to: `/build/${id}?close=1`, danger: true },
         { note: "Testers joined this campaign, so it is closed rather than deleted. Closing returns the unused budget." },
       ];
@@ -128,7 +129,7 @@ function CampaignRow({ c, onDeleted }: { c: BuilderCampaignDto; onDeleted: () =>
   const [deleting, setDeleting] = useState(false);
   const t = TEMPLATES[c.template];
   const funded = BigInt(c.budget.lockedShannons) + BigInt(c.budget.settledShannons);
-  const action = c.status === "draft" ? "Finish setup" : c.status === "funding" ? "Fund" : c.counts.pendingReview > 0 ? `Review ${c.counts.pendingReview}` : "Open";
+  const action = c.status === "draft" ? "Finish setup" : c.status === "funding" ? "Fund" : c.openProblems ? "App problem" : c.counts.pendingReview > 0 ? `Review ${c.counts.pendingReview}` : "Open";
   const when = c.status === "draft" ? `Created ${fmtRelative(c.createdAt)}` : c.closedAt ? `Closed ${fmtRelative(c.closedAt)}` : c.publishedAt ? `Live since ${fmtRelative(c.publishedAt)}` : `Created ${fmtRelative(c.createdAt)}`;
   return (
     <li className="campaign-row">
@@ -137,7 +138,7 @@ function CampaignRow({ c, onDeleted }: { c: BuilderCampaignDto; onDeleted: () =>
           {c.title}
         </Link>
         <div className="campaign-row-sub">
-          <CampaignStatus status={c.status} />
+          <CampaignStatus c={c} />
           <span>{t.name}</span>
           <span aria-hidden="true">·</span>
           <span>{when}</span>

@@ -23,26 +23,26 @@ export interface ProofValue {
 export type ProofValues = Record<string, ProofValue>;
 
 const PREFIX = "proba.claim.";
-/** Long enough for any step; anything older is a step nobody came back to. */
-const KEEP_MS = 3 * 86_400_000;
+/** Long enough for any step, a pause and a day of late work; anything older is a step nobody came back to. */
+const KEEP_MS = 6 * 86_400_000;
 
 interface Stored {
   at: number;
   /** Starting an expired step again keeps its id but not its uploads. */
-  expiresAt: string;
+  startedAt: string;
   values: ProofValues;
 }
 
-export function loadClaimDraft(claim: Pick<ClaimDto, "id" | "expiresAt">): ProofValues {
+export function loadClaimDraft(claim: Pick<ClaimDto, "id" | "startedAt">): ProofValues {
   const s = read(PREFIX + claim.id);
   if (!s) return {};
-  if (s.expiresAt === claim.expiresAt) return s.values;
+  if (s.startedAt === claim.startedAt) return s.values;
   return Object.fromEntries(Object.entries(s.values).map(([id, { upload: _gone, pictures: _too, ...rest }]) => [id, rest]));
 }
 
-export function saveClaimDraft(claim: Pick<ClaimDto, "id" | "expiresAt">, values: ProofValues): void {
+export function saveClaimDraft(claim: Pick<ClaimDto, "id" | "startedAt">, values: ProofValues): void {
   try {
-    localStorage.setItem(PREFIX + claim.id, JSON.stringify({ at: Date.now(), expiresAt: claim.expiresAt, values } satisfies Stored));
+    localStorage.setItem(PREFIX + claim.id, JSON.stringify({ at: Date.now(), startedAt: claim.startedAt, values } satisfies Stored));
   } catch {
     // Storage full or blocked: the page still holds everything while it stays open.
   }

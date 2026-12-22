@@ -27,6 +27,7 @@ import { opsRoutes } from "../src/http/routes/ops.js";
 import type { RouteModule } from "../src/http/app.js";
 import type { PaymentSteps } from "../src/services/funding.js";
 import type { MediaTool } from "../src/services/media.js";
+import type { PushSender } from "../src/services/push.js";
 
 export const CKB = 100_000_000n;
 export const ALL_ROUTES: RouteModule[] = [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, opsRoutes];
@@ -45,13 +46,14 @@ export interface TestEnv {
   close(): Promise<void>;
 }
 
-export async function setup(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null } = {}): Promise<TestEnv> {
+export async function setup(opts: { routes?: RouteModule[]; env?: Record<string, string>; paymentSteps?: PaymentSteps; media?: MediaTool | null; push?: PushSender | null } = {}): Promise<TestEnv> {
   const uploadDir = mkdtempSync(path.join(tmpdir(), "proba-uploads-"));
   const h = await createHarness({
     routes: opts.routes ?? ALL_ROUTES,
     env: { PROBA_UPLOAD_DIR: uploadDir, ...opts.env },
     paymentSteps: opts.paymentSteps,
     media: opts.media,
+    push: opts.push,
   });
   return {
     h,

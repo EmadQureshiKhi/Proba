@@ -159,6 +159,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
           <div className="xsmall muted truncate">
             {c ? `${c.title} · ` : ""}
             {fmtDateTime(s.createdAt)}
+            {s.lateByS ? " · handed in late" : ""}
           </div>
         </div>
         <span className={`badge badge-${STATUS[s.status][1]}`}>{STATUS[s.status][0]}</span>

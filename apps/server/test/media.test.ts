@@ -312,7 +312,7 @@ describe("large files in parts", () => {
     expect((await part(b.t, b.cl.id, u.uploadId, 0, data)).status).toBe(404);
     expect((await finish(b.t, b.cl.id, u.uploadId)).status).toBe(404);
     expect((await call(env.h, "PUT", `/api/claims/${a.cl.id}/uploads/${u.uploadId}?offset=0`, { headers: { "content-type": "application/octet-stream" }, payload: data })).status).toBe(401);
-    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 1) }).where("id", "=", a.cl.id).execute();
+    await env.h.db.updateTable("claim").set({ expires_at: new Date(Date.now() - 86_401_000) }).where("id", "=", a.cl.id).execute();
     expect(errorCode(await part(a.t, a.cl.id, u.uploadId, 0, data))).toBe("claim_not_active");
   });
 

@@ -1,3 +1,5 @@
+import type { CustomStep } from "./custom.js";
+import type { Network } from "./network.js";
 import type { StepKind } from "./steps.js";
 
 export const TEMPLATE_IDS = ["validation_pack", "bug_bash", "play_pass", "custom"] as const;
@@ -10,6 +12,8 @@ export interface TemplateStep {
   priceUsd: number;
   /** How many times one tester may complete it: 1 for once, 14 for a 14-day daily step, N bugs. */
   maxPerTester: number;
+  /** Kind "custom": its proofs and rules. */
+  custom?: CustomStep;
 }
 
 export interface Template {
@@ -70,6 +74,33 @@ export const TEMPLATES: Record<TemplateId, Template> = {
     steps: [],
   },
 };
+
+/**
+ * The daily open runs on a demo attestation, so it exists only with testnet money. Where real money is paid, each day is
+ * proven with a screenshot the builder can look at.
+ */
+const DAILY_SCREENSHOT: Omit<TemplateStep, "priceUsd" | "maxPerTester"> = {
+  kind: "custom",
+  title: "Daily open",
+  instructions: "Install from the closed-test opt-in link once. Then every day: open the app, use it for a minute, and take a screenshot of what you did.",
+  custom: {
+    doneRule: "The screenshot was taken today and shows the app open on a screen you used.",
+    proofs: [{ id: "p1", type: "screenshot", label: "The app, open today", min: 1, max: 2, showCode: false }],
+    review: "builder",
+    claimWindowS: 2 * 3600,
+    reviewWindowS: 24 * 3600,
+    device: "phone",
+    daily: true,
+  },
+};
+
+/** Steps that pay only testnet money, because nothing real proves them. */
+export const DEMO_KINDS: StepKind[] = ["daily_open"];
+
+/** A template's steps under the rules of `policy`. */
+export function templateStepsFor(id: TemplateId, policy: Network): TemplateStep[] {
+  return TEMPLATES[id].steps.map((s) => (policy === "mainnet" && s.kind === "daily_open" ? { ...DAILY_SCREENSHOT, priceUsd: s.priceUsd, maxPerTester: s.maxPerTester } : s));
+}
 
 /** Builder price = tester payouts plus Proba's 20% fee, minimum $5 per campaign. */
 export const FEE_RATE = 0.2;

@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 449 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 101 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, and which passkey route each browser gets), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 491 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 123 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,19 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## A campaign on the real clock (22 Dec)
+
+- `journey-real.ts running` on local testnet, with the builder in Google Chrome and notifications going through Google's own push service; hours were moved in the local database.
+- The builder turned reminders on, and the test message arrived in 2 to 30 s in a browser that had never been used before.
+- A tester started a step and reported that the app did not open: with every Proba page closed, the builder's browser showed the notification.
+- The builder paused with a note (one that asked for five stars was refused first). The tester's page followed at once, kept the answer already typed and said how much time was left; a guest could not join and read why.
+- After a day on pause the builder answered and went on: the campaign's end had moved by 24.0 h, the tester read the answer, and handed the step in with the time they had left.
+- The next step's time ran out with its answer half done: the tester handed it in 40 minutes late, the builder saw that it was late and approved it, and both steps were paid 0.2 s or less after approval.
+- On its last day the campaign ended by itself: one tranche settled, two cancelled, and the builder was notified.
+- Server tests cover pausing twice, pausing somebody else's campaign, a pause of more than three days, a pause near the end of a budget hold, daily steps around a pause, two late hand-ins for the last of the budget, late work on a step that checks itself, and reminders that must not repeat after a restart.
+- Finding: starting an expired step again keeps its code when the step has proofs of its own, so the page must not tell tries apart by code; each try now carries the time it began.
+- Finding: a page on a device whose clock runs ahead kept a step open that was over; it now asks the server again.
 
 ## An app that confirms steps itself (22 Dec)
 

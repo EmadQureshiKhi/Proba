@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { campaigns as campaignsApi } from "../../api/endpoints";
 import { useAuth } from "../../auth/AuthProvider";
-import { fmtDateTime, sentence, toBig } from "../../lib/format";
+import { fmtDateTime, fmtWhen, sentence, toBig } from "../../lib/format";
 import { SETUP_STEPS, setupIndex } from "../../wallet/phases";
 import { useWallet } from "../../wallet/WalletProvider";
 import { WalletAlternatives, WalletSetup } from "../../wallet/WalletSetup";
@@ -42,8 +42,14 @@ export function CampaignMeta({ c, link = true, app = false }: { c: BuilderCampai
           <span className="campaign-ref">{c.title}</span>
         )
       ) : null}
-      <CampaignStatus status={c.status} />
+      <CampaignStatus c={c} />
       <CampaignTags c={c} />
+      {app && c.status === "live" && c.closesAt && !c.pause ? (
+        <span className="ends-by" title="The campaign ends by itself: open steps can still be finished, then the unused budget returns to you.">
+          <Icon name="calendar" size={13} />
+          Ends {fmtWhen(c.closesAt)}
+        </span>
+      ) : null}
       {app ? (
         <a href={c.appUrl} target="_blank" rel="noreferrer" className="app-link">
           {c.appUrl.replace(/^https?:\/\//, "")}

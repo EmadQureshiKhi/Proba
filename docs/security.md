@@ -78,6 +78,13 @@ What each side trusts Proba to do, and how it is checked:
   Replacing it ends the old one at once.
 - A builder's list of accepted answers or single-use codes is never sent to a tester's page, and five wrong answers end the try.
 
+## Reminders
+
+- Notifications are off until somebody turns them on in their browser, and signing out turns them off there.
+- The message is encrypted to a key only that browser has, so the push service (Google, Mozilla, Microsoft or Apple) sees when a message goes out, not what it says.
+- The browser names the address messages go to, so the server accepts only the addresses of those push services: nobody can use it to call another server.
+- A message says what waits and opens a page of Proba. It never holds a code, a key, an answer or a link to another site.
+
 ## Abuse limits
 
 - Free testnet top-ups: one per account, a daily limit per address (5 for testers, 2 for builders) and a network-wide hourly cap.

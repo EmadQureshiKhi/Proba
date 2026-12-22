@@ -6,6 +6,7 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { sql } from "kysely";
+import { LATE_WINDOW_S } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { EVIDENCE_RETENTION_S, systemNow, type Now } from "../services/clock.js";
 import { deleteUpload, removeFile, uploadDir } from "../services/evidence.js";
@@ -33,6 +34,8 @@ export async function runEvidenceRetention(ctx: Ctx, now: Date): Promise<{ reten
     .select("u.id")
     .where("u.deleted_at", "is", null)
     .where("c.status", "<>", "active")
+    // Work can be handed in for a while after the time ran out.
+    .where((eb) => eb.or([eb("c.status", "<>", "expired"), eb("c.expires_at", "<=", new Date(now.getTime() - LATE_WINDOW_S * 1000))]))
     .where("u.created_at", "<=", new Date(now.getTime() - ORPHAN_AFTER_MS))
     .where("u.submission_id", "is", null)
     .where((eb) => eb.not(eb.exists(eb.selectFrom("submission as s").select("s.id").whereRef("s.evidence_upload_id", "=", "u.id"))))
