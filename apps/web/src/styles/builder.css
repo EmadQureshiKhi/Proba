@@ -243,6 +243,11 @@ a.campaign-ref:hover {
   color: var(--ink-3);
 }
 @container builder (max-width: 560px) {
+  .panel-head-sum {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    width: 100%;
+  }
   .panel-head-wrap .seg {
     flex-wrap: nowrap;
     width: 100%;

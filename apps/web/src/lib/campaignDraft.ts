@@ -12,6 +12,7 @@ import {
   maxCampaignDays,
   stepTerms,
   templateStepsFor,
+  type BuilderCampaignDto,
   type CampaignDto,
   type CreateCampaignBody,
   type Network,
@@ -44,6 +45,9 @@ export interface Draft {
   demoClock: boolean;
   /** Only the custom template lets the builder choose. */
   durationDays: string;
+  /** On the public list, or only by its link. */
+  listed: boolean;
+  tags: string[];
   steps: DraftStep[];
 }
 
@@ -56,6 +60,7 @@ export interface DraftContext {
 export type DraftAction =
   | { type: "field"; field: "title" | "appUrl" | "appNodePubkey" | "testers" | "durationDays"; value: string }
   | { type: "demoClock"; value: boolean }
+  | { type: "listing"; patch: Partial<Pick<Draft, "listed" | "tags">> }
   | { type: "step"; key: string; patch: Partial<Omit<DraftStep, "key" | "kind">> }
   | { type: "custom"; key: string; patch: Partial<DraftCustom> }
   | { type: "customize"; key: string }
@@ -77,6 +82,8 @@ export function draftFromTemplate(id: TemplateId, rules: Network = RULES): Draft
     testers: String(t.testers),
     demoClock: false,
     durationDays: String(t.durationDays),
+    listed: true,
+    tags: id === "play_pass" ? ["Google Play", "Android"] : [],
     steps:
       id === "custom"
         ? [newStep("custom")]
@@ -93,7 +100,7 @@ export function draftFromTemplate(id: TemplateId, rules: Network = RULES): Draft
   };
 }
 
-export function draftFromCampaign(c: CampaignDto): Draft {
+export function draftFromCampaign(c: CampaignDto & Pick<BuilderCampaignDto, "listed">): Draft {
   return {
     template: c.template,
     title: c.title,
@@ -102,6 +109,8 @@ export function draftFromCampaign(c: CampaignDto): Draft {
     testers: String(c.testerCap),
     demoClock: c.demo,
     durationDays: String(c.durationDays ?? TEMPLATES[c.template].durationDays),
+    listed: Boolean(c.listed),
+    tags: c.tags?.map((t) => t.label) ?? [],
     steps: c.steps.map(stepFromDto),
   };
 }
@@ -143,6 +152,8 @@ export function draftReducer(state: Draft, a: DraftAction): Draft {
       return { ...state, [a.field]: a.value };
     case "demoClock":
       return { ...state, demoClock: a.value };
+    case "listing":
+      return { ...state, ...a.patch };
     case "step":
       return { ...state, steps: state.steps.map((s) => (s.key === a.key ? { ...s, ...a.patch } : s)) };
     case "removeStep":
@@ -262,6 +273,8 @@ export function draftToBody(d: Draft): CreateCampaignBody {
     appNodePubkey: needsAppNode(d) && d.appNodePubkey.trim() ? d.appNodePubkey.trim().toLowerCase() : undefined,
     testers: Number(d.testers),
     demoClock: d.demoClock,
+    listed: d.listed,
+    tags: d.tags,
     ...(d.template === "custom" ? { durationDays: Number(d.durationDays) } : {}),
     steps: d.steps.map((s) => ({
       kind: s.kind,
@@ -273,6 +286,21 @@ export function draftToBody(d: Draft): CreateCampaignBody {
       ...(s.kind === "make_payment" ? { paymentCode: s.paymentCode } : {}),
     })),
   };
+}
+
+/** What changed about who can find it since the editor opened, or null. */
+export function listingChange(from: Pick<Draft, "listed" | "tags">, to: Pick<Draft, "listed" | "tags">): Partial<Pick<Draft, "listed" | "tags">> | null {
+  const change = {
+    ...(from.listed !== to.listed ? { listed: to.listed } : {}),
+    ...(from.tags.join("\n") !== to.tags.join("\n") ? { tags: to.tags } : {}),
+  };
+  return Object.keys(change).length ? change : null;
+}
+
+/** The same without who can find it, which is no part of what the budget pays for. */
+export function draftTerms(d: Draft): string {
+  const { listed: _listed, tags: _tags, ...terms } = draftToBody(d);
+  return JSON.stringify(terms);
 }
 
 /** Budget for the draft as entered: payouts at full completion, Proba's fee and the total. */

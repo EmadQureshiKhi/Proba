@@ -22,6 +22,16 @@ export function PausedNote({ c }: { c: Pick<PublicCampaignDto, "pause" | "builde
   );
 }
 
+/** Why the campaign ended early, in Proba's words. */
+export function StoppedNote({ c }: { c: Pick<PublicCampaignDto, "stopped"> }) {
+  if (!c.stopped) return null;
+  return (
+    <Banner tone="danger" icon="shield" title="Proba stopped this campaign">
+      "{c.stopped.note}" No new steps start. What you handed in is still decided and paid.
+    </Banner>
+  );
+}
+
 /** The builder's answer, for a day after it came. */
 export function ProblemAnswer({ problem, builderName }: { problem: OwnProblemDto | null; builderName: string }) {
   if (!problem?.resolvedAt || Date.now() - Date.parse(problem.resolvedAt) > DAY_MS) return null;

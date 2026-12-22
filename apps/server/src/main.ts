@@ -29,6 +29,7 @@ import { testerRoutes } from "./http/routes/tester.js";
 import { evidenceRoutes } from "./http/routes/evidence.js";
 import { reportRoutes } from "./http/routes/reports.js";
 import { statsRoutes } from "./http/routes/stats.js";
+import { marketRoutes } from "./http/routes/market.js";
 import { mcpRoutes } from "./http/routes/mcp.js";
 import { opsRoutes } from "./http/routes/ops.js";
 import { reviewTimeoutsJob } from "./workers/review-timeouts.js";
@@ -110,7 +111,7 @@ const ctx: Ctx = {
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
-const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
+const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, marketRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
 if (!ctx.media) app.log.warn("ffmpeg is not installed: recording lengths come from the browser and iPhone recordings are not converted");
 await app.listen({ host: env.PROBA_API_HOST, port: env.PROBA_API_PORT });
@@ -121,6 +122,7 @@ if (env.PROBA_WORKERS === "1") {
     { name: "payout-outbox", everyMs: 250, run: () => payouts.drain() },
     { name: "tranche-watcher", everyMs: 2000, run: () => tranches.watch() },
     { name: "tranche-deadline-guard", everyMs: 60_000, run: () => tranches.guardDeadlines() },
+    { name: "late-settlements", everyMs: 5 * 60_000, run: () => tranches.recoverLate() },
     { name: "reconcile", everyMs: 5 * 60_000, run: () => reconcile(db, hub, payouts) },
     { name: "channel-closes", everyMs: 60_000, run: () => retryChannelCloses(db, hub, (msg, err) => app.log.error({ err }, msg)) },
     reviewTimeoutsJob(ctx),

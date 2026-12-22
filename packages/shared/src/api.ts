@@ -10,6 +10,7 @@ import type { ConfirmationDto } from "./app-confirm.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
 import type { PlaceDto } from "./limits.js";
+import type { TagDto } from "./tags.js";
 
 // ---------- Auth (passkeys) ----------
 export const RegisterOptionsBody = z.object({
@@ -105,6 +106,10 @@ export const CreateCampaignBody = z.object({
   demoClock: z.boolean().default(false),
   /** How many days the campaign runs. Only for the custom template; the others have their own. */
   durationDays: z.number().int().min(1).max(14).optional(),
+  /** On the public list while it is live and has a place free; otherwise only its link leads to it. */
+  listed: z.boolean().optional(),
+  /** What testers search for, as the builder wrote it. At most MAX_TAGS different ones. */
+  tags: z.array(z.string().max(60)).max(20).optional(),
 });
 export type CreateCampaignBody = z.infer<typeof CreateCampaignBody>;
 export const UpdateCampaignBody = CreateCampaignBody.partial().omit({ template: true });
@@ -191,6 +196,9 @@ export interface CampaignDto {
   closesAt?: string | null;
   /** Set while the builder has it paused: nobody joins or starts a step, and running steps keep their time. */
   pause?: { since: string; note: string | null; endsAt: string } | null;
+  tags?: TagDto[];
+  /** Proba closed it, and why. Work handed in is still decided and paid. */
+  stopped?: { at: string; note: string } | null;
   steps: StepDto[];
   createdAt: string;
   publishedAt: string | null;
@@ -206,6 +214,10 @@ export interface BuilderCampaignDto extends CampaignDto {
   untestedEvents?: string[];
   /** Testers saying the app does not work, not answered yet. */
   openProblems?: number;
+  /** On the public list while it can take a tester; false: only its link leads to it. */
+  listed?: boolean;
+  /** An operator took it off the public list, and why. Its link still works. */
+  hidden?: { at: string; note: string } | null;
 }
 
 export interface SubmissionDto {
@@ -445,6 +457,8 @@ export interface OpsOverviewDto {
   storage: { freeBytes: number; totalBytes: number; filesBytes: number; files: number; acceptsUploads: boolean } | null;
   /** Operator-route appeals waiting for a decision. */
   openAppeals: number;
+  /** Campaigns with a report nobody looked at, and hidden ones their builder changed since. */
+  openReports: number;
 }
 
 // ---------- Public stats ----------
@@ -468,9 +482,10 @@ export interface StatsDto {
 export interface StatsPayoutDto {
   paidAt: string;
   stepTitle: string;
-  campaignTitle: string;
-  /** The campaign's public report: /r/<slug>. */
-  reportSlug: string;
+  /** Null while the campaign runs and only its link leads to it. */
+  campaignTitle: string | null;
+  /** The campaign's public report, /r/<slug>; null like the title. */
+  reportSlug: string | null;
   amountShannons: string;
   /** Approval to paid. */
   seconds: number;

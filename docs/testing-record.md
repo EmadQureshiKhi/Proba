@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 526 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 127 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 576 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 138 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -29,6 +29,18 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Server tests replay the node's recorded answers to each forgery.
 - A payment step also refuses an invoice from before the tester started the step, and one that asks for another token.
 - An independent review of the change led to fixes for moments when a Fiber node does not answer: closing a lost wallet's channel is recorded first and retried until done, a restarted funding cancels the half-made holds first, and a top-up that was sent is never sent twice.
+
+## The public list (22 Dec)
+
+- `journey-real.ts market` on local testnet: a builder with a locked budget listed a campaign and tagged it, and all three holds stayed locked. A tag that promised a five-star rating was refused.
+- Somebody without an account found it by its tag, joined, opened a wallet in 144 s, handed in the step and was paid. The builder then set it to Link only, and it left the list.
+- A visitor reported it, and an operator read the report and stopped the campaign with a reason: the tester and the builder saw the reason at once, the used hold settled, the other two were cancelled, and the rest returned to the builder.
+- The operator took the builder's own tag out of use, and it was gone from the campaign.
+- Server tests cover a list read while a place or the last of the budget is taken, two spellings of a tag used and merged at the same moment, reports from one person several times, an operator's decision while a payout is on its way, and what a running link-only campaign must not give away.
+- An independent review of the change led to fixes for a listing change on the demo clock, a tag typed but not added when Save is pressed, and words hidden from the rules with invisible characters.
+- Finding: a hold that was cancelled at the moment the watcher looked at it was written down as lost as well. The first run of this journey showed it; the hosted ledger had it six times, always for holds that were returned correctly.
+- Finding: when a builder's channel closes on chain with a settled hold in it, the hub collects that hold some hours later, but Proba had already given it up, so the builder's unused part was not refunded.
+  Proba now waits for the chain, counts the money when it arrives, and refunds the rest, also for the four holds on the hosted testnet where this had happened.
 
 ## Places, limits and a block list (22 Dec)
 

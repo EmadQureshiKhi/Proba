@@ -27,6 +27,9 @@ export async function appendLedger(
   e: { campaignId: string | null; type: string; refId?: string | null; data?: Record<string, unknown> },
 ): Promise<{ seq: number; hash: string }> {
   const lockKey = e.campaignId ?? "platform";
+  // The row below refers to the campaign, so writing it waits for whoever is changing that campaign. Waiting for them
+  // before taking the ledger's own lock keeps one order everywhere: somebody who holds the campaign may want the ledger.
+  if (e.campaignId) await tx.selectFrom("campaign").select("id").where("id", "=", e.campaignId).forKeyShare().execute();
   await sql`SELECT pg_advisory_xact_lock(hashtext(${`ledger:${lockKey}`}))`.execute(tx);
   const last = await tx
     .selectFrom("ledger_event")

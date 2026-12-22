@@ -143,6 +143,23 @@ The editor asks Fiber's public graph about it and tells you if testers' wallets 
 Your app has to show the tester the full invoice, and the preimage after a payment made inside the app.
 The tester pastes the invoice into Proba and pays it from their Proba wallet, or pastes the preimage of a payment they already made.
 
+## Who can find it
+
+A new campaign is **Listed**: any tester can find it under **Find campaigns**, without an approval from Proba.
+**Link only** keeps it off every list, so only people you send the link to know about it.
+You can change this in the editor and on the campaign's page at any time, also with the budget locked; testers who joined keep their place.
+
+A listed campaign is shown while a new tester could join and be paid: it is live, not paused, has a place free and has money for a step.
+When a place opens or you add a tranche, it is back by itself.
+
+Testers filter by proof, device, pay, category and tag, and search in titles, step names and tags.
+A campaign has up to 5 tags of 2 to 24 characters.
+Pick from the suggestions or write your own: "nervos", "Ckb" and "CKB" are one tag, and Proba's operators merge two spellings of the same thing.
+
+Anybody can report a campaign from its page.
+An operator who finds something wrong can take it off the list, and you read why on its page; its link still works, and once you change the campaign they look again.
+A campaign that harms testers is closed, with the reason shown to everybody: work already handed in is still decided and paid, and the unused budget returns to you.
+
 ## While your campaign runs
 
 ### Pause it

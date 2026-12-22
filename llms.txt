@@ -19,19 +19,20 @@ Every wallet is a Fiber node (fiber-js 0.10.1) running in the owner's browser, w
 ## For agents: live, read-only access
 
 - MCP server (Streamable HTTP, stateless, read-only): https://proba.fyi/api/mcp for mainnet and https://testnet.proba.fyi/api/mcp for testnet.
-  Tools: get_overview, get_live_stats, get_hub, get_step_rules, get_campaign (by slug), get_public_report (by slug), verify_preimage (checks that SHA-256 of a receipt's preimage equals its payment hash).
+  Tools: get_overview, get_live_stats, get_hub, get_step_rules, find_campaigns (open campaigns by words, tag, proof, device or pay), get_campaign (by slug), get_public_report (by slug), verify_preimage (checks that SHA-256 of a receipt's preimage equals its payment hash).
   Resources: proba://docs/readme, architecture, builders, security, how-it-runs, testing-record, judges-guide, llms.
   Add it to a client with, for example, `claude mcp add --transport http proba https://testnet.proba.fyi/api/mcp`.
-- `GET /api/stats`: testers paid, steps approved, median Fiber payout time, countries, budget totals and the latest paid steps with their public report slugs.
+- `GET /api/stats`: testers paid, steps approved, median Fiber payout time, countries, budget totals and the latest paid steps, with the public report slug where the campaign is public.
 - `GET /api/hub`: the hub's node public key, WebSocket address, network and rules.
+- `GET /api/market`: campaigns that take testers now, with `q`, `group`, `tag`, `proof`, `device`, `min` (dollars per tester), `sort` (newest, pay, places, ending) and `offset`.
 - `GET /api/c/{slug}`: a public campaign card. `GET /api/campaigns/{slug}/report`: its public report (add `?format=csv` for CSV).
-- Public pages: `/c/{slug}` (campaign card), `/r/{slug}` (public report), `/how-it-runs`.
+- Public pages: `/campaigns` (open campaigns), `/c/{slug}` (campaign card), `/r/{slug}` (public report), `/how-it-runs`.
 
 ## Docs
 
 - [README](https://github.com/EmadQureshiKhi/Proba/blob/main/README.md): what Proba is, how to try it in about 4 minutes, mainnet transactions, how it is built, how to verify it
 - [Architecture](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/architecture.md): money flow, hold-invoice tranches, the exactly-once payout outbox, measured Fiber behaviour
-- [Building a campaign](https://github.com/EmadQureshiKhi/Proba/blob/post-hackathon-updates/docs/builders.md): own steps, the kinds of proof, the one-time code, signed confirmations from the app, apps with their own Fiber node, pausing, late work, the end and reminders
+- [Building a campaign](https://github.com/EmadQureshiKhi/Proba/blob/post-hackathon-updates/docs/builders.md): own steps, the kinds of proof, the one-time code, signed confirmations from the app, apps with their own Fiber node, who can find a campaign, tags, pausing, late work, the end and reminders
 - [Security](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/security.md): who controls each payment, keys, channel-key backup and recovery
 - [How Proba runs](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/how-it-runs.md): what is live and the two parts that run in demo mode
 - [Testing record](https://github.com/EmadQureshiKhi/Proba/blob/main/docs/testing-record.md): every end-to-end run with numbers and on-chain transaction links

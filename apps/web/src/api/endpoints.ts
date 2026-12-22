@@ -9,6 +9,12 @@ import type {
   AttestationDto,
   BuilderCampaignDto,
   CampaignTesterDto,
+  MarketDto,
+  OperatorCampaignBody,
+  OperatorTagBody,
+  OpsCampaignsDto,
+  OpsTagDto,
+  ReportCampaignBody,
   DeleteRecordingDto,
   EnrollmentDto,
   TaskFeedDetailDto,
@@ -94,6 +100,11 @@ export const hub = {
   info: () => api<HubInfo>("/api/hub"),
 };
 
+/** The public list of open campaigns. `query` is the filters as they stand in the address. */
+export const market = {
+  list: (query: string) => api<MarketDto>(`/api/market${query ? `?${query}` : ""}`),
+};
+
 // ---------- Builder ----------
 export type UpdateCampaignInput = Partial<Omit<CreateCampaignBody, "template">> & { steps?: StepInput[] };
 
@@ -152,6 +163,8 @@ export interface PaymentInvoiceDto {
 
 export const tester = {
   campaign: (slug: string) => api<PublicCampaignDto>(`/api/c/${enc(slug)}`),
+  /** Tell Proba's operators that something is wrong with a campaign. Works signed out too. */
+  reportCampaign: (slug: string, body: ReportCampaignBody) => api<void>(`/api/c/${enc(slug)}/report`, { body }),
   enroll: (campaignId: string) => api<EnrollmentDto>(`/api/campaigns/${enc(campaignId)}/enroll`, { body: {} }),
   claim: (stepId: string, occurrenceKey: string | undefined, device: "phone" | "desktop") => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey, device } }),
   claimById: (claimId: string) => api<ClaimDto>(`/api/claims/${enc(claimId)}`),
@@ -178,6 +191,12 @@ export const ops = {
   /** Operator-route appeals: "open" ones, or "all" of them. */
   appeals: (status: "open" | "all") => api<{ appeals: OpsAppealDto[] }>(`/api/ops/appeals?status=${status}&route=operator`),
   decideAppeal: (id: string, decision: "uphold" | "overturn", note?: string) => api<SubmissionDetailDto>(`/api/ops/appeals/${enc(id)}/decide`, { body: note ? { decision, note } : { decision } }),
+  campaigns: () => api<OpsCampaignsDto>("/api/ops/campaigns"),
+  /** Take a campaign off the public list, put it back, close it, or find nothing wrong. */
+  decideCampaign: (id: string, body: OperatorCampaignBody) => api<OpsCampaignsDto>(`/api/ops/campaigns/${enc(id)}/decide`, { body }),
+  /** Tags builders wrote themselves. */
+  tags: () => api<{ tags: OpsTagDto[] }>("/api/ops/tags"),
+  decideTag: (slug: string, body: OperatorTagBody) => api<{ tags: OpsTagDto[] }>(`/api/ops/tags/${enc(slug)}`, { body }),
   /** Every recording with this evidence hash (404 when none). */
   findEvidence: (sha256: string) => api<{ recordings: OpsEvidenceDto[] }>(`/api/ops/evidence?sha256=${enc(sha256)}`),
   deleteEvidence: (uploadId: string) => api<{ deleted: boolean; recording: OpsEvidenceDto }>(`/api/ops/evidence/${enc(uploadId)}`, { method: "DELETE" }),

@@ -37,6 +37,86 @@ const SHOTS: Shot[] = [
   { name: "signup", persona: "guest", path: "/signup?role=tester" },
   { name: "signin", persona: "guest", path: "/signin" },
   { name: "how-it-runs", persona: "guest", path: "/how-it-runs" },
+  // Phase 8: the public list, tags, who can find a campaign, reports and operators.
+  { name: "market", persona: "guest", path: "/campaigns" },
+  { name: "market-tester", persona: "tester", path: "/campaigns" },
+  { name: "market-filtered", persona: "guest", path: "/campaigns?group=blockchain&tag=ckb&proof=link&device=phone&min=1&sort=pay" },
+  { name: "market-nothing", persona: "guest", path: "/campaigns?q=submarine" },
+  {
+    name: "market-empty",
+    persona: "guest",
+    path: "/campaigns",
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        for (const c of db.campaigns) c.listed = false;
+      });
+    },
+  },
+  {
+    name: "card-report-dialog",
+    persona: "guest",
+    path: "/c/coinflow-cashback-b2m9",
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Report this campaign" }).click();
+      await p.getByRole("radio", { name: "Something else" }).check();
+      await p.getByRole("button", { name: "Send to Proba" }).click();
+    },
+  },
+  {
+    name: "card-stopped",
+    persona: "guest",
+    path: "/c/coinflow-cashback-b2m9",
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        const c = db.campaigns.find((x) => x.slug === "coinflow-cashback-b2m9")!;
+        Object.assign(c, { status: "closed", closedAt: new Date().toISOString(), stopped: { at: new Date().toISOString(), note: "Its second step asks for the recovery phrase of a wallet." } });
+      });
+    },
+  },
+  { name: "ops-campaigns", persona: "operator", path: "/ops/campaigns" },
+  {
+    name: "ops-campaigns-stop",
+    persona: "operator",
+    path: "/ops/campaigns",
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Stop the campaign" }).first().click();
+      await p.getByRole("dialog").getByRole("button", { name: "Stop the campaign" }).click();
+    },
+  },
+  { name: "ops-tags", persona: "operator", path: "/ops/tags" },
+  {
+    name: "ops-tags-merge",
+    persona: "operator",
+    path: "/ops/tags",
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "Merge" }).first().click();
+      await p.getByRole("dialog").getByRole("button", { name: "Merge" }).click();
+    },
+  },
+  {
+    name: "builder-listing-dialog",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("region", { name: "Testers can find it" }).getByRole("button", { name: "Change" }).click();
+      await p.getByRole("textbox", { name: "Tags" }).fill("5-star review");
+      await p.getByRole("textbox", { name: "Tags" }).press("Enter");
+    },
+  },
+  {
+    name: "builder-dashboard-hidden",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        db.campaigns.find((x) => x.slug === "lantern-levels-t5n7")!.hidden = { at: new Date().toISOString(), note: "The link goes to an install page of a public release." };
+      });
+    },
+  },
   { name: "card-open", persona: "guest", path: "/c/harbor-pay-k3m9" },
   { name: "card-full", persona: "guest", path: "/c/quill-reader-f8w3" },
   { name: "report-live", persona: "guest", path: "/r/harbor-pay-k3m9" },
@@ -892,7 +972,7 @@ async function mockSubmission(page: Page, pick: (s: MockSub) => boolean, field: 
 
 interface MockState {
   accounts: Array<{ id: string; displayName: string }>;
-  campaigns: Array<{ slug: string; testerCap: number; gone?: Record<string, string> }>;
+  campaigns: Array<{ slug: string; testerCap: number; gone?: Record<string, string>; listed?: boolean; status?: string; closedAt?: string | null; hidden?: { at: string; note: string }; stopped?: { at: string; note: string } }>;
   blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
 }
 /** Puts the mock's data in a state that takes a day to reach. */

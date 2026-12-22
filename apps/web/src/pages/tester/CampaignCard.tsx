@@ -13,7 +13,10 @@ import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { Badge } from "../../ui/Status";
 import { Banner, ErrorState, Skeleton } from "../../ui/States";
+import { TagChip } from "../../ui/Tags";
 import { CampaignTags } from "../builder/parts";
+import { StoppedNote } from "./AppProblem";
+import { ReportCampaign } from "./ReportCampaign";
 import { UNIT_CAP } from "../../lib/network";
 import { PageHead } from "../../ui/PageHead";
 
@@ -167,8 +170,17 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
             <Badge tone="neutral">{over || c.status === "closed" || c.status === "closing" ? "Closed" : "Not open"}</Badge>
           )}
           <CampaignTags c={c} />
+          {c.tags?.map((t) => (
+            <TagChip key={t.slug} tag={t} />
+          ))}
         </span>
       </PageHead>
+
+      {c.stopped ? (
+        <div className="campaign-paused">
+          <StoppedNote c={c} />
+        </div>
+      ) : null}
 
       {c.pause ? (
         <div className="campaign-paused">
@@ -299,7 +311,10 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
           {error ? <div className="form-error">{error}</div> : null}
           {cta}
         </div>
-        <p className="xsmall ink-2 campaign-note">{UNIT_CAP}, shown in dollars at a frozen rate. Payouts go to a wallet in your browser that only you control.</p>
+        <div className="campaign-note">
+          <p className="xsmall ink-2">{UNIT_CAP}, shown in dollars at a frozen rate. Payouts go to a wallet in your browser that only you control.</p>
+          {(c.status === "live" || c.status === "closing") && !c.stopped ? <ReportCampaign slug={c.slug} /> : null}
+        </div>
       </div>
     </div>
   );

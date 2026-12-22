@@ -40,6 +40,8 @@ const DAY_MS = 24n * HOUR_MS;
 const FAILBACK_MS = 161n * MIN_MS;
 /** Resolve every hold this long before the fail-back point. */
 const SAFETY_MS = 3n * HOUR_MS;
+/** How long after a hold ran out its settlement may still show up on chain before it is given up. */
+const ON_CHAIN_MS = Number(24n * HOUR_MS);
 const MAX_HOLD_MS = 8n * DAY_MS;
 const MIN_HOLD_MS = DAY_MS;
 const MAX_TRANCHES = 10;
@@ -201,7 +203,9 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
    * - requested: notice the builder's hold arriving and record its real TLC deadline (from a channel list read
    *   after the invoice shows Received, so the TLC is never missed);
    * - received: confirm the hold is still there (invoice Received and TLC pending), otherwise it is lost;
-   * - settling: confirm the settlement completed (invoice Paid) before the money counts as received.
+   * - settling: confirm the settlement completed (invoice Paid) before the money counts as received. If the
+   *   builder's channel closed first, the hub collects the held payment on chain with the preimage, which takes hours:
+   *   the invoice reads Paid once that is done, so the hold is only given up a day after it ran out.
    */
   async watch(): Promise<number> {
     const live = await this.db
@@ -269,8 +273,8 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
         if (status === "Paid") {
           await this.confirmSettled(t);
           changed++;
-        } else if (status === "Received" && !(await pending(true)).has(t.payment_hash)) {
-          await this.lost(t, "settlement failed: the held payment failed back before the builder's wallet completed it");
+        } else if (status === "Received" && (t.tlc_expiry_at ?? t.settle_requested_at ?? t.created_at).getTime() + ON_CHAIN_MS < this.now().getTime()) {
+          await this.lost(t, "settlement failed: the held payment ran out before the builder's wallet or the chain completed it");
           changed++;
         } else if (status === "Cancelled" || status === "Expired") {
           await this.lost(t, `settlement failed: hub invoice ${status}`);
@@ -281,26 +285,61 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     return changed;
   }
 
-  private async mark(t: Tranche, status: "cancelled" | "expired" | "failed", ledgerType: string, data: Record<string, unknown>): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
-      await tx.updateTable("tranche").set({ status, cancelled_at: this.now() }).where("id", "=", t.id).execute();
+  /**
+   * End a hold as the watcher found it. What the hub said is only about the row as it was read: if a close, a settle or
+   * a budget change moved the hold in the meantime, that is what happened to it and nothing is recorded here.
+   */
+  private async mark(t: Tranche, status: "cancelled" | "expired" | "failed", ledgerType: string, data: Record<string, unknown>): Promise<boolean> {
+    const marked = await this.db.transaction().execute(async (tx) => {
+      const res = await tx.updateTable("tranche").set({ status, cancelled_at: this.now() }).where("id", "=", t.id).where("status", "=", t.status).executeTakeFirst();
+      if (res.numUpdatedRows !== 1n) return false;
       await appendLedger(tx, { campaignId: t.campaign_id, type: ledgerType, refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, ...data } });
+      return true;
     });
-    this.bus.publish({ type: "tranche.cancelled", campaignId: t.campaign_id, trancheId: t.id });
+    if (marked) this.bus.publish({ type: "tranche.cancelled", campaignId: t.campaign_id, trancheId: t.id });
+    return marked;
   }
 
   /** A hold that backed fronted payouts is gone: stop counting it and alert the operator. */
   private async lost(t: Tranche, reason: string): Promise<void> {
-    await this.mark(t, "failed", "tranche.lost", { reason, wasStatus: t.status });
+    if (!(await this.mark(t, "failed", "tranche.lost", { reason, wasStatus: t.status }))) return;
     await this.db
       .insertInto("ops_alert")
       .values({ kind: "tranche_lost", message: `Tranche ${t.idx} of campaign ${t.campaign_id}: ${reason}`, data: JSON.stringify({ trancheId: t.id, paymentHash: t.payment_hash }) })
       .execute();
   }
 
+  /**
+   * Money of a hold that was given up can still arrive: the hub holds the preimage and may collect on chain later than
+   * expected. It then counts like any settled hold, and the builder gets back what the campaign did not use.
+   */
+  async recoverLate(): Promise<number> {
+    const given = await this.db.selectFrom("tranche").selectAll().where("status", "=", "failed").where("settle_requested_at", "is not", null).orderBy("settle_requested_at").execute();
+    let found = 0;
+    for (const t of given) {
+      if ((await this.hub.getInvoiceStatus(t.payment_hash)) !== "Paid") continue;
+      await this.confirmSettled(t);
+      await this.db
+        .updateTable("ops_alert")
+        .set({ resolved_at: this.now() })
+        .where("kind", "=", "tranche_lost")
+        .where("resolved_at", "is", null)
+        .where(sql<string>`data->>'trancheId'`, "=", t.id)
+        .execute();
+      found++;
+    }
+    return found;
+  }
+
+  /** The hub has the money of a settling (or given up) hold. */
   private async confirmSettled(t: Tranche): Promise<void> {
     const confirmed = await this.db.transaction().execute(async (tx) => {
-      const res = await tx.updateTable("tranche").set({ status: "settled", settled_at: this.now(), last_error: null }).where("id", "=", t.id).where("status", "=", "settling").executeTakeFirst();
+      const res = await tx
+        .updateTable("tranche")
+        .set({ status: "settled", settled_at: this.now(), cancelled_at: null, last_error: null })
+        .where("id", "=", t.id)
+        .where("status", "=", t.status === "failed" ? "failed" : "settling")
+        .executeTakeFirst();
       if (res.numUpdatedRows !== 1n) return false;
       const a = await this.amounts(tx, t.campaign_id);
       await appendLedger(tx, {
@@ -624,6 +663,12 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     if (open) return;
     const a = await this.amounts(this.db, campaignId);
     const refund = a.settled - a.committedAll;
+    if (a.refundsCommitted > 0n && refund > a.refundsCommitted) {
+      // A campaign has one refund. Money that arrived after it needs a person to send the rest.
+      const rest = `${Number((refund - a.refundsCommitted) / 1_000_000n) / 100} CKB`;
+      await this.db.insertInto("ops_alert").values({ kind: "refund_short", message: `Campaign ${campaignId}: ${rest} arrived after the builder's refund and is still theirs`, data: JSON.stringify({ campaignId, shannons: (refund - a.refundsCommitted).toString() }) }).execute();
+      return;
+    }
     if (refund > 0n) await this.queueRefund(campaign, refund);
   }
 

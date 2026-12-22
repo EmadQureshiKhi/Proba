@@ -13,6 +13,7 @@ import { campaignSteps } from "./campaigns.js";
 import { planOccurrence } from "./claims.js";
 import { systemNow, type Now } from "./clock.js";
 import { blockedFor } from "./devices.js";
+import { waitingForOperator } from "./moderation.js";
 import { pausesOf } from "./pause.js";
 import { placesOf } from "./places.js";
 import { isDaily } from "./proofs.js";
@@ -372,17 +373,34 @@ async function newDays(ctx: Ctx, now: Date): Promise<Candidate[]> {
   return out;
 }
 
+/** An operator took the campaign off the list, or closed it. */
+async function takenDown(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const rows = await ctx.db
+    .selectFrom("campaign as c")
+    .innerJoin("account as a", "a.id", "c.builder_id")
+    .select(["c.id", "c.builder_id", "c.title", "c.hidden_at", "c.hidden_note", "c.stopped_at", "c.stopped_note"])
+    .where((eb) => eb.or([eb("c.stopped_at", ">", ago(now, DAY)), eb.and([eb("c.hidden_at", ">", ago(now, DAY)), eb("c.status", "=", "live")])]))
+    .where(subscribed)
+    .execute();
+  return rows.map((r) => {
+    const stopped = r.stopped_at !== null;
+    return { accountId: r.builder_id, kind: stopped ? "stopped" : "hidden", ref: r.id, since: (r.stopped_at ?? r.hidden_at)!, gapMs: HOUR, ttlS: 86_400, message: { title: stopped ? "Proba stopped your campaign" : "Proba took your campaign off the public list", body: `${r.title}: ${r.stopped_note ?? r.hidden_note}`, url: `/build/${r.id}` } };
+  });
+}
+
 // ---------- For operators ----------
 
 async function operators(ctx: Ctx): Promise<Candidate[]> {
   const who = await ctx.db.selectFrom("account as a").select("a.id").where("a.role", "=", "operator").where(subscribed).execute();
   if (!who.length) return [];
-  const [appeals, alerts] = await Promise.all([
+  const [reports, appeals, alerts] = await Promise.all([
+    waitingForOperator(ctx.db),
     ctx.db.selectFrom("appeal").select((eb) => [eb.fn.countAll<string>().as("n"), eb.fn.max("created_at").as("newest"), eb.fn.min("due_at").as("due")]).where("status", "=", "open").where("route", "=", "operator").executeTakeFirstOrThrow(),
     ctx.db.selectFrom("ops_alert").select(["message", "created_at"]).where("resolved_at", "is", null).orderBy("created_at", "desc").limit(1).executeTakeFirst(),
   ]);
   return who.flatMap(({ id }): Candidate[] => [
     ...(Number(appeals.n) ? [{ accountId: id, kind: "appeals", ref: "open", since: appeals.newest, gapMs: HOUR, ttlS: 86_400, message: { title: `${count(Number(appeals.n), "appeal")} to decide`, body: "An appeal nobody decides in 48 hours goes to the tester.", url: "/ops/appeals" } }] : []),
+    ...(reports.newest ? [{ accountId: id, kind: "reports", ref: "open", since: reports.newest, gapMs: HOUR, ttlS: 86_400, message: { title: `${count(reports.campaigns, "campaign")} to look at`, body: "Somebody reported it, or its builder changed what you asked for.", url: "/ops/campaigns" } }] : []),
     ...(alerts ? [{ accountId: id, kind: "alert", ref: "open", since: alerts.created_at, gapMs: 6 * HOUR, ttlS: 86_400, message: { title: "Proba needs a look", body: alerts.message, url: "/ops" } }] : []),
   ]);
 }
@@ -409,7 +427,7 @@ async function first(ctx: Ctx, c: Candidate, now: Date): Promise<boolean> {
 export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
-  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), operators(ctx)])).flat();
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), takenDown(ctx, now), operators(ctx)])).flat();
   let sent = 0;
   for (const c of found) {
     if (!(await first(ctx, c, now))) continue;

@@ -94,11 +94,21 @@ describe("public stats", () => {
     expect(res.body).toMatchObject({ testersPaid: 3, stepsApproved: 4, medianPayoutSeconds: 4, countries: 3, network: "testnet" });
     // The three paid steps, newest first, with their delay; the refund and Carol's waiting payout are not among them.
     expect(res.body.recent.map((r) => r.seconds)).toEqual([9, 4, 2]);
-    expect(res.body.recent[0]).toMatchObject({ stepTitle: "Sign up", campaignTitle: live.title, reportSlug: live.slug, viaDeposit: false });
+    expect(res.body.recent[0]).toMatchObject({ stepTitle: "First run", campaignTitle: null, reportSlug: null, viaDeposit: false });
+    // Shared by link only, a running campaign is not named; once its builder lists it, it is.
+    expect(res.raw).not.toContain(live.slug);
     expect(BigInt(res.body.budget.lockedShannons) + BigInt(res.body.budget.settledShannons)).toBeGreaterThan(0n);
     expect(res.headers["cache-control"]).toBe("public, max-age=60");
     // Totals only: no account, campaign or tester identifier leaves the route.
     for (const t of testers) expect(res.raw).not.toContain(t.accountId);
     expect(res.raw).not.toContain(live.id);
+
+    await env.h.db.updateTable("campaign").set({ listed: true }).where("id", "=", live.id).execute();
+    clock += 60_000;
+    expect((await stats()).body.recent[0]).toMatchObject({ campaignTitle: live.title, reportSlug: live.slug });
+    // Closed, its report is public either way.
+    await env.h.db.updateTable("campaign").set({ listed: false, status: "closed", closed_at: new Date(clock) }).where("id", "=", live.id).execute();
+    clock += 60_000;
+    expect((await stats()).body.recent[0]).toMatchObject({ campaignTitle: live.title, reportSlug: live.slug });
   });
 });

@@ -26,6 +26,7 @@ import {
   type StepTerms,
   type PublicCampaignDto,
   type StepInput,
+  type TagDto,
   type TemplateId,
   UpdateCampaignBody,
 } from "@proba/shared";
@@ -39,6 +40,7 @@ import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
 import { endPauseInTx } from "./pause.js";
 import { freePlaces, isIdle, placesOf } from "./places.js";
+import { campaignTags, setTags } from "./tags.js";
 import { currentCkbUsdRate } from "./rates.js";
 import { isSampleMerchant } from "./sample-merchant.js";
 import { isBlocked } from "./testers.js";
@@ -247,9 +249,11 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
             duration_days: draft.durationDays,
             clock_speed: clockSpeed,
             demo: body.demoClock,
+            listed: body.listed ?? false,
           })
           .returningAll()
           .executeTakeFirstOrThrow();
+        if (body.tags?.length) await setTags(tx, c.id, body.tags, builderId);
         const rows = buildStepRows(c.id, draft, rate);
         await tx.insertInto("step_def").values(rows).execute();
         await appendLedger(tx, {
@@ -316,17 +320,24 @@ function lockedTerms(c: CustomStep | undefined): string {
   return JSON.stringify([rest.review, rest.review === "automatic" ? null : rest.reviewWindowS, rest.claimWindowS, rest.device, rest.daily, settings]);
 }
 
-/** PATCH a draft. Keys absent from the raw body keep their value (zod would default demoClock to false). */
-type UpdateCampaignInput = ReturnType<typeof UpdateCampaignBody.parse>;
+type UpdateCampaignInput = Partial<ReturnType<typeof UpdateCampaignBody.parse>>;
 
+/** PATCH a campaign. Keys absent from the raw body keep their value. */
 export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown): Promise<Campaign> {
-  const body = UpdateCampaignBody.parse(raw ?? {});
+  const body: UpdateCampaignInput = UpdateCampaignBody.parse(raw ?? {});
   const has = (k: string) => typeof raw === "object" && raw !== null && k in raw;
+  // zod fills in defaults: what was not sent must not read as a change.
+  for (const k of Object.keys(body) as Array<keyof UpdateCampaignInput>) if (!has(k)) delete body[k];
   return ctx.db.transaction().execute(async (tx) => {
-    const c = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).where("deleted_at", "is", null).forUpdate().executeTakeFirstOrThrow();
+    const found = await tx.selectFrom("campaign").selectAll().where("id", "=", campaignId).where("deleted_at", "is", null).forNoKeyUpdate().executeTakeFirstOrThrow();
+    if (found.status === "closing" || found.status === "closed") throw conflict("not_draft", "This campaign can no longer be edited.");
+    const c = await updateListing(tx, found, body);
     if (c.status === "live") return updateWording(tx, c, body);
-    if (c.status === "funding") throw conflict("funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
-    if (c.status !== "draft") throw conflict("not_draft", "This campaign can no longer be edited.");
+    if (c.status === "funding") {
+      // Who can find it has nothing to do with the locked budget.
+      if (Object.keys(body).every((k) => k === "listed" || k === "tags")) return c;
+      throw conflict("funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
+    }
     const current = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute();
     const draft: CampaignDraft = {
       template: c.template,
@@ -362,6 +373,18 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
     }
     return updated;
   });
+}
+
+/** Who can find the campaign, and its tags. No terms testers joined on, so it can change until the campaign closes. */
+async function updateListing(tx: Tx, c: Campaign, body: UpdateCampaignInput): Promise<Campaign> {
+  if (body.listed === undefined && body.tags === undefined) return c;
+  const before = (await campaignTags(tx, c.id)).tags;
+  const tags = body.tags ? await setTags(tx, c.id, body.tags, c.builder_id) : before;
+  const listed = body.listed ?? c.listed;
+  const slugs = (list: TagDto[]) => list.map((t) => t.slug);
+  if (listed === c.listed && slugs(tags).join() === slugs(before).join()) return c;
+  if (c.status === "live") await appendLedger(tx, { campaignId: c.id, type: "campaign.listing", refId: c.id, data: { listed, tags: slugs(tags) } });
+  return tx.updateTable("campaign").set({ listed, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
 }
 
 const words = (s: StepInput): string => [s.title, s.instructions, ...(s.custom ? [s.custom.doneRule, ...s.custom.proofs.map((p) => p.label)] : [])].join("\n");
@@ -508,7 +531,7 @@ function untestedEvents(c: Campaign, steps: StepDef[]): string[] {
 }
 
 export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()): Promise<BuilderCampaignDto> {
-  const [steps, tranches, budget, places, byStatus, paid, problems] = await Promise.all([
+  const [steps, tranches, budget, places, byStatus, paid, problems, { tags }] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("tranche").selectAll().where("campaign_id", "=", c.id).orderBy("idx").execute(),
     campaignBudget(db, c.id),
@@ -532,6 +555,7 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
       .where("campaign_id", "=", c.id)
       .where("resolved_at", "is", null)
       .executeTakeFirstOrThrow(),
+    campaignTags(db, c.id),
   ]);
   const count = (s: string) => Number(byStatus.find((r) => r.status === s)?.n ?? 0);
   return {
@@ -540,6 +564,9 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
     budget: budgetDto(budget),
     untestedEvents: untestedEvents(c, steps),
     openProblems: Number(problems.n),
+    tags,
+    listed: c.listed,
+    hidden: c.hidden_at ? { at: c.hidden_at.toISOString(), note: c.hidden_note ?? "" } : null,
     counts: {
       testers: places.length,
       idle: places.filter((p) => isIdle(p, now)).length,
@@ -552,18 +579,20 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
 }
 
 export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null, now = new Date()): Promise<PublicCampaignDto> {
-  const [steps, builder, places, budget, mine, blocked] = await Promise.all([
+  const [steps, builder, places, budget, mine, blocked, { tags }] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),
     placesOf(db, [c.id], now),
     campaignBudget(db, c.id),
     viewerId ? db.selectFrom("enrollment").select("status").where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).executeTakeFirst() : undefined,
     viewerId ? isBlocked(db, c.builder_id, viewerId) : false,
+    campaignTags(db, c.id),
   ]);
   const own = places.find((p) => p.testerId === viewerId);
   const keptUntil = own && !own.busy && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
   return {
     ...campaignDto(c, steps),
+    tags,
     builderName: builder.display_name,
     slotsLeft: freePlaces(c, places, now),
     fundedUsd: Math.round(shannonsToUsd(budget.funded, Number(c.ckb_usd_rate)) * 100) / 100,

@@ -10,7 +10,9 @@
  *            handed in late waits for the builder
  *   limits: three steps at a time, stopping a step, a day's wait after three tries, a lost place taken again, and a
  *           builder who takes no new steps from a tester and changes their mind
- * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits]
+ *   market:  the public list filtered and shared by its address; a builder tags a funded campaign without touching the
+ *            holds and takes one off the list; a report, an operator's decision and what everybody reads of it
+ * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market]
  */
 import { chromium, expect, type Page } from "@playwright/test";
 
@@ -374,12 +376,159 @@ async function limits(page: Page) {
   console.log("limits: an unused place went to the next tester and was taken again");
 }
 
+async function market(page: Page) {
+  const card = (title: string) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: title }) });
+  const LANTERN = "Lantern: first level and extra life";
+  await page.goto(`${BASE}/?mock-reset=1&mock-clear=1&mock-as=guest&mock-latency=60`);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Find campaigns" }).click();
+  await expect(page.getByRole("heading", { name: "Find campaigns" })).toBeVisible();
+  await expect(card(LANTERN)).toBeVisible();
+  // Filters add up, live in the address, and are still there after a look at a campaign.
+  await page.getByRole("button", { name: /^Blockchain/ }).click();
+  await page.getByLabel("Sort").selectOption("pay");
+  await page.getByLabel("Search campaigns").fill("transaction");
+  await expect(page.getByText("1 of 8 open campaigns")).toBeVisible();
+  await expect(page).toHaveURL(/q=transaction/);
+  await page.getByRole("link", { name: "CellScope: find a transaction" }).click();
+  await expect(page.getByRole("heading", { name: "CellScope: find a transaction" })).toBeVisible();
+  await page.getByRole("link", { name: "CKB", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove the tag CKB" })).toBeVisible();
+  await expect(page.getByText("2 of 8 open campaigns")).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByLabel("Search campaigns")).toHaveValue("transaction");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByLabel("Search campaigns")).toHaveValue("");
+  await expect(card(LANTERN)).toBeVisible();
+  // Two words typed with a pause between them stay two words.
+  await page.getByLabel("Search campaigns").pressSequentially("lantern ");
+  await expect(page).toHaveURL(/q=lantern$/);
+  await page.waitForTimeout(400);
+  await page.getByLabel("Search campaigns").pressSequentially("life");
+  await expect(page).toHaveURL(/q=lantern\+life/);
+  await expect(card(LANTERN)).toBeVisible();
+  await page.getByLabel("Search campaigns").fill("no such thing");
+  await expect(page.getByText("Nothing matches these filters")).toBeVisible();
+  console.log("market: found, filtered, opened and back with the filters kept");
+
+  // A funded campaign takes a tag without letting go of its holds; any other change still asks first.
+  await page.goto(`${BASE}/build?mock-as=builder`);
+  await expect(page.getByRole("link", { name: /Harbor Pay/ }).first()).toBeVisible();
+  const ids = await page.evaluate(() => {
+    const m = (window as unknown as { probaMock: { db: () => { campaigns: Array<{ id: string; slug: string }> } } }).probaMock;
+    return Object.fromEntries(m.db().campaigns.map((c) => [c.slug, c.id]));
+  });
+  const funded = ids["comet-races-w4j8"]!;
+  const lantern = ids["lantern-levels-t5n7"]!;
+  await page.goto(`${BASE}/build/${funded}/edit`);
+  const tags = page.getByRole("textbox", { name: "Tags" });
+  await tags.fill("5-star review");
+  await tags.press("Enter");
+  await expect(page.getByText(/is not a tag Proba allows/)).toBeVisible();
+  await tags.fill("games");
+  await tags.press("Enter");
+  await expect(page.getByText("Game is there already.")).toBeVisible();
+  await tags.fill("Racing");
+  await tags.press("Enter");
+  await expect(page.getByRole("button", { name: "Remove the tag Racing" })).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible();
+  await expect(page.getByText("Locked, not sent").nth(1)).toBeVisible();
+  await page.goto(`${BASE}/build/${funded}/edit`);
+  await expect(page.getByRole("button", { name: "Remove the tag Racing" })).toBeVisible();
+  await page.getByLabel("Campaign title").fill("Comet: first flight and two races");
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("button", { name: "Cancel the holds and save" })).toBeVisible();
+  console.log("market: a funded campaign is tagged and keeps its holds");
+
+  // Off the list and back on it, while live.
+  await page.goto(`${BASE}/build/${lantern}`);
+  await page.getByRole("region", { name: "Testers can find it" }).getByRole("button", { name: "Change" }).click();
+  await page.getByRole("radio", { name: /Link only/ }).check();
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("heading", { name: "Only people with the link can find it" })).toBeVisible();
+  await page.goto(`${BASE}/campaigns`);
+  await expect(card("Mole Wallet: send and receive CKB")).toBeVisible();
+  await expect(card(LANTERN)).toHaveCount(0);
+  await page.goto(`${BASE}/build/${lantern}`);
+  await page.getByRole("region", { name: "Only people with the link can find it" }).getByRole("button", { name: "Change" }).click();
+  await page.getByRole("radio", { name: /^Listed/ }).check();
+  // Pressed straight after typing a tag: one that is refused keeps the dialog open, a good one is saved.
+  const inDialog = page.getByRole("dialog");
+  await inDialog.getByRole("textbox", { name: "Tags" }).fill("rate us 5 stars");
+  await inDialog.getByRole("button", { name: "Save" }).click();
+  await expect(inDialog.getByRole("alert")).toContainText("is not a tag Proba allows");
+  await inDialog.getByRole("textbox", { name: "Tags" }).fill("puzzle");
+  await inDialog.getByRole("button", { name: "Save" }).click();
+  await expect(inDialog).toBeHidden();
+  await expect(page.getByRole("region", { name: "Testers can find it" }).getByRole("link", { name: "puzzle" })).toBeVisible();
+  console.log("market: off the list and on it again");
+
+  // A visitor reports it. An operator takes it off the list, the builder changes it, and it goes back on.
+  await page.goto(`${BASE}/c/lantern-levels-t5n7?mock-as=guest`);
+  await page.getByRole("button", { name: "Report this campaign" }).click();
+  await page.getByRole("button", { name: "Send to Proba" }).click();
+  await expect(page.getByText("Pick what comes closest.")).toBeVisible();
+  await page.getByRole("radio", { name: "Something else" }).check();
+  await page.getByRole("button", { name: "Send to Proba" }).click();
+  await expect(page.getByText("Say what is wrong.")).toBeVisible();
+  await page.getByLabel(/In your words/).fill("Level three needs a paid pass.");
+  await page.getByRole("button", { name: "Send to Proba" }).click();
+  await expect(page.getByRole("button", { name: /You reported this campaign/ })).toBeVisible();
+  await page.goto(`${BASE}/ops?mock-as=operator`);
+  await page.getByRole("link", { name: "Look at 3" }).click();
+  await expect(card(LANTERN).getByText('"Level three needs a paid pass."')).toBeVisible();
+  await card(LANTERN).getByRole("button", { name: "Take off the list" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Take it off" }).click();
+  await expect(page.getByText("Say why, in a few words.")).toBeVisible();
+  await page.getByLabel("What is wrong").fill("Say in step five that level three needs a paid pass.");
+  await page.getByRole("dialog").getByRole("button", { name: "Take it off" }).click();
+  await expect(card(LANTERN).getByText("Off the list", { exact: true })).toBeVisible();
+  await page.goto(`${BASE}/build/${lantern}?mock-as=builder`);
+  await expect(page.getByText(/Say in step five that level three needs a paid pass/)).toBeVisible();
+  await page.goto(`${BASE}/build/${lantern}/edit`);
+  await page.getByLabel("Instructions for testers").last().fill("Open Lantern from here and play on until level three opens. It needs the free trial pass.");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("heading", { name: LANTERN })).toBeVisible();
+  await page.goto(`${BASE}/ops/campaigns?mock-as=operator`);
+  await expect(card(LANTERN).getByText(/^Changed/)).toBeVisible();
+  await card(LANTERN).getByRole("button", { name: "Put back on the list" }).click();
+  await expect(card(LANTERN).getByText("Listed", { exact: true })).toBeVisible();
+  // The worst one is closed for good, and says so to everybody.
+  await card("Coinflow cashback check").getByRole("button", { name: "Stop the campaign" }).click();
+  await page.getByLabel("What is wrong").fill("Its second step asks for a recovery phrase.");
+  await page.getByRole("dialog").getByRole("button", { name: "Stop the campaign" }).click();
+  await expect(card("Coinflow cashback check")).toHaveCount(0);
+  await page.goto(`${BASE}/c/coinflow-cashback-b2m9?mock-as=guest`);
+  await expect(page.getByText("Proba stopped this campaign")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Report this campaign" })).toHaveCount(0);
+  console.log("market: reported, taken off the list, changed, back on it; and one stopped");
+
+  // Tags: two spellings become one, and a removed one is gone from every campaign.
+  await page.goto(`${BASE}/ops/tags?mock-as=operator`);
+  const tag = (label: string) => page.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) });
+  await tag("Habits").getByRole("button", { name: "Merge" }).click();
+  await page.getByLabel("Counts as").fill("habits");
+  await page.getByRole("dialog").getByRole("button", { name: "Merge" }).click();
+  await expect(page.getByText("These are the same tag already.")).toBeVisible();
+  await page.getByLabel("Counts as").fill("Productivity");
+  await page.getByRole("dialog").getByRole("button", { name: "Merge" }).click();
+  await expect(tag("Habits").getByText("Counts as Productivity")).toBeVisible();
+  await tag("Explorer").getByRole("button", { name: "Remove" }).click();
+  await expect(tag("Explorer").getByText("Out of use")).toBeVisible();
+  await page.goto(`${BASE}/campaigns?tag=productivity&mock-as=guest`);
+  await expect(card("Tally habit tracker: Play closed test")).toBeVisible();
+  await expect(card("TabStack: save and restore a session")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Explorer" })).toHaveCount(0);
+  console.log("market: tags merged and removed");
+}
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
   const only = process.argv[2];
-  const parts = { review, custom, app, running, limits };
+  const parts = { review, custom, app, running, limits, market };
   if (!only) await tester(page, await builder(page));
   for (const [name, run] of Object.entries(parts)) if (!only || only === name) await run(page);
   console.log("journeys passed");

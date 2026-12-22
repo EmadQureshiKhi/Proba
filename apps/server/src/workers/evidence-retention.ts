@@ -10,6 +10,7 @@ import { LATE_WINDOW_S } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { EVIDENCE_RETENTION_S, systemNow, type Now } from "../services/clock.js";
 import { forgetOldBrowsers } from "../services/devices.js";
+import { forgetVisitors } from "../services/moderation.js";
 import { deleteUpload, removeFile, uploadDir } from "../services/evidence.js";
 import { STALE_UPLOAD_MS, dropUpload } from "../services/uploads.js";
 import type { Job } from "./runner.js";
@@ -52,6 +53,7 @@ export async function runEvidenceRetention(ctx: Ctx, now: Date): Promise<{ reten
   // Addresses are only there to compare testers while a campaign runs.
   await sql`UPDATE enrollment e SET ip = NULL FROM campaign k WHERE k.id = e.campaign_id AND e.ip IS NOT NULL AND k.closed_at + make_interval(secs => ${EVIDENCE_RETENTION_S}::float8) <= ${now}`.execute(ctx.db);
   await forgetOldBrowsers(ctx.db, now);
+  await forgetVisitors(ctx.db, now);
   return { retention, orphans: orphaned };
 }
 

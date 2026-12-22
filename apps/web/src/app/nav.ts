@@ -62,6 +62,7 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
         label: "Testing",
         items: [
           { to: "/overview", label: "Overview", icon: "activity" },
+          { to: "/campaigns", label: "Find campaigns", icon: "search" },
           { to: "/tasks", label: "Tasks", icon: "list" },
           { to: "/submissions", label: "Submissions", icon: "inbox" },
         ],
@@ -82,6 +83,8 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
         items: [
           { to: "/ops", label: "Overview", icon: "server", end: true },
           { to: "/ops/appeals", label: "Appeals", icon: "flag" },
+          { to: "/ops/campaigns", label: "Campaigns", icon: "layers" },
+          { to: "/ops/tags", label: "Tags", icon: "tag" },
           { to: "/ops/recordings", label: "Delete a file", icon: "trash" },
         ],
       },
@@ -90,9 +93,10 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
   return [];
 }
 
-/** The phone tab bar: the tester's four main destinations. */
+/** The phone tab bar: the tester's main destinations. */
 export const TESTER_TABS: NavItem[] = [
   { to: "/overview", label: "Overview", icon: "activity" },
+  { to: "/campaigns", label: "Find", icon: "search" },
   { to: "/tasks", label: "Tasks", icon: "list" },
   { to: "/earnings", label: "My payouts", icon: "coins" },
   { to: "/wallet", label: "Wallet", icon: "wallet" },

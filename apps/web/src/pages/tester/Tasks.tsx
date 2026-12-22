@@ -13,7 +13,7 @@ import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, Skeleton } from "../../ui/States";
 import { CampaignTags } from "../builder/parts";
-import { PausedNote } from "./AppProblem";
+import { PausedNote, StoppedNote } from "./AppProblem";
 import { PlaceNote } from "./PlaceNote";
 import { handsInLate } from "./late";
 
@@ -60,8 +60,17 @@ export function Tasks() {
           </div>
         ) : state.data.campaigns.length === 0 && !state.data.lost?.length ? (
           <div className="card">
-            <EmptyState icon="list" title="No tasks yet">
-              Open a campaign link from a builder to join. Its steps appear here.
+            <EmptyState
+              icon="list"
+              title="No tasks yet"
+              action={
+                <Link to="/campaigns" className="btn btn-primary">
+                  <Icon name="search" size={16} />
+                  Find campaigns
+                </Link>
+              }
+            >
+              Join a campaign from the list, or open the link a builder sent you. Its steps appear here.
             </EmptyState>
           </div>
         ) : (
@@ -99,6 +108,7 @@ function CampaignTasks({ e, nextId }: { e: Entry; nextId: string | null }) {
       <div className="row task-group-tags">
         <CampaignTags c={c} />
       </div>
+      <StoppedNote c={c} />
       <PausedNote c={c} />
       <PlaceNote c={c} />
       <ul className="card tp-list">

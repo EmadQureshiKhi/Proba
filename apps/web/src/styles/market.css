@@ -1,0 +1,357 @@
+/* ---------- Tags ---------- */
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.tag-chip:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+.tag-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.tag-chip .num {
+  color: var(--ink-3);
+  font-weight: 450;
+}
+.tag-chip.is-on,
+.tag-chip[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--ink-inverse);
+}
+.tag-chip.is-on .num,
+.tag-chip[aria-pressed="true"] .num {
+  color: var(--line-strong);
+}
+.tag-chip-sm {
+  position: relative;
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+  background: var(--surface-foot);
+}
+/* Small chips still get a thumb-sized hit area. */
+.tag-chip-sm::after {
+  content: "";
+  position: absolute;
+  inset: -6px -2px;
+}
+.market-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tag-input .input {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 0;
+}
+.tag-ideas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 8px;
+  padding-top: 6px;
+}
+
+/* ---------- Find campaigns ---------- */
+.market-filters {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto;
+  gap: var(--s3);
+  margin-bottom: var(--s5);
+}
+.market-search {
+  position: relative;
+}
+.market-search .icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.market-search .input {
+  padding-left: 38px;
+}
+.market-selects {
+  display: flex;
+  gap: var(--s2);
+}
+.market-selects .select {
+  width: auto;
+  font-size: var(--text-md);
+}
+.market-selects .select.is-set {
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.market-groups {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.market-count {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  min-height: var(--tap);
+}
+.is-stale {
+  opacity: 0.55;
+  transition: opacity var(--dur-2) var(--ease);
+}
+.market-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: var(--s4);
+}
+.market-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s5);
+  min-width: 0;
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.market-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-2);
+}
+.market-card-head {
+  min-width: 0;
+}
+.market-title {
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+  letter-spacing: -0.01em;
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
+}
+.market-title a {
+  color: inherit;
+  text-decoration: none;
+}
+/* The whole card opens the campaign; its tags stay their own buttons above it. */
+.market-title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r3);
+}
+.market-title a:focus-visible {
+  outline: none;
+}
+.market-title a:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.market-card .tag-chip {
+  z-index: 1;
+}
+.market-pay {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.market-steps {
+  overflow-wrap: anywhere;
+}
+.market-facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px var(--s4);
+  color: var(--ink-2);
+}
+.market-facts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.market-facts .icon {
+  color: var(--ink-3);
+}
+.market-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px var(--s3);
+  margin-top: auto;
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+.market-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s3);
+  margin-top: var(--s5);
+}
+.market-note {
+  margin-top: var(--s6);
+  max-width: 80ch;
+}
+@media (max-width: 900px) {
+  .market-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .market-selects {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .market-selects .select {
+    width: 100%;
+  }
+}
+@media (max-width: 640px) {
+  .market-selects {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* One line to swipe through, so the first campaign is on the first screen. */
+  .market-groups {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 0 calc(var(--s4) * -1);
+    padding: 2px var(--s4);
+    scrollbar-width: none;
+  }
+  .market-groups::-webkit-scrollbar {
+    display: none;
+  }
+  .market-card {
+    padding: var(--s4);
+  }
+}
+
+/* ---------- The builder's listing card, and reporting ---------- */
+.listing-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+}
+.listing-card .btn {
+  flex: none;
+}
+.report-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.choice-tight {
+  padding: 10px var(--s3);
+  align-items: center;
+}
+.choice-tight input {
+  margin: 0;
+}
+.choice-tight .choice-title {
+  font-weight: 500;
+  font-size: var(--text-md);
+}
+
+/* ---------- Operators: campaigns and tags ---------- */
+.ops-campaign {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4) var(--s5);
+}
+.ops-campaign-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s2) var(--s4);
+}
+.ops-campaign-head > .grow {
+  flex: 1 1 300px;
+}
+.ops-campaign-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s4);
+}
+.ops-reports {
+  list-style: none;
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  background: var(--warn-tint);
+  border-radius: var(--r2);
+}
+.ops-reports li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ops-tag {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2) var(--s4);
+  padding: var(--s3) var(--s5);
+}
+.ops-tag-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ops-tag-actions .select {
+  width: auto;
+  min-height: 36px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: var(--text-sm);
+}
+@media (max-width: 560px) {
+  .listing-card {
+    flex-direction: column;
+  }
+  .ops-campaign,
+  .ops-tag {
+    padding: var(--s4);
+  }
+  .ops-tag-actions .select {
+    flex: 1 1 100%;
+  }
+}

@@ -96,4 +96,8 @@ What each side trusts Proba to do, and how it is checked:
 - Builders see hints that two testers share a browser or a network, never the address or the cookie. Addresses noted at joining are deleted 30 days after the campaign closes.
 - The builder's own accounts are counted too: the public report says how many testers used a browser the builder signed in from, and steps from such campaigns do not count towards a tester's record.
 - A builder can stop taking new steps from a tester, in all of their campaigns. Work already handed in is still decided and paid.
+- Anybody can report a campaign, signed in or not. One open report counts per account or address, and a visitor's address is kept only as a hash, for 30 days.
+- Operators can take a campaign off the public list or close it, always with a written reason its builder reads, and each decision is in the campaign's ledger. Closing never takes money from a tester or a builder: work handed in is decided and paid, and the rest of the budget returns.
+- A tag cannot name what a step may not ask for, such as a rating or a follow, and a tag taken out of use stays out for later campaigns.
+- A running campaign shared by link only is not named anywhere in public: not on the list, in the live numbers or to agents.
 - Lab mode, which relaxes limits for local tests, refuses to start unless the site's origin is a loopback address.

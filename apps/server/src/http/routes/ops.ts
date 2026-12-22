@@ -7,6 +7,7 @@ import { DecideAppealBody, type OpsAppealDto, type OpsOverviewDto } from "@proba
 import type { Ctx } from "../../context.js";
 import { deleteUpload, lookupEvidence } from "../../services/evidence.js";
 import { decideOperatorAppeal } from "../../services/review.js";
+import { waitingForOperator } from "../../services/moderation.js";
 import { submissionDetails } from "../../services/submission-view.js";
 import { appendLedger } from "../../services/ledger.js";
 import { badRequest, notFound } from "../errors.js";
@@ -50,7 +51,7 @@ async function overview(ctx: Ctx): Promise<OpsOverviewDto> {
   const funds = ctx.hubFunds?.snapshot();
   const hubFunds = funds && funds.shannons !== null && funds.channelsLeft !== null ? { shannons: funds.shannons.toString(), channelsLeft: funds.channelsLeft } : null;
   const storage = await storageOverview(ctx).catch(() => null);
-  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, storage, openAppeals: Number(appeals.n) };
+  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, storage, openAppeals: Number(appeals.n), openReports: (await waitingForOperator(ctx.db)).campaigns };
 }
 
 export function opsRoutes(app: FastifyInstance, ctx: Ctx): void {

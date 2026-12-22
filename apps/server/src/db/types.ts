@@ -1,6 +1,6 @@
 /** Kysely table types for migrations/*.sql. int8 is parsed to bigint, numeric stays string. */
 import type { ColumnType, Generated, Selectable } from "kysely";
-import type { ProblemKind, ProofCheck, ProofConfig, StepDevice, StepKind, TemplateId } from "@proba/shared";
+import type { CampaignReportReason, ProblemKind, ProofCheck, ProofConfig, StepDevice, StepKind, TagGroup, TemplateId } from "@proba/shared";
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
@@ -142,6 +142,12 @@ export interface CampaignTable {
   auto_end: Generated<boolean>;
   paused_at: NullableTimestamp;
   pause_note: string | null;
+  /** 025: on the public list while it is live and can take a tester. */
+  listed: Generated<boolean>;
+  hidden_at: NullableTimestamp;
+  hidden_note: string | null;
+  stopped_at: NullableTimestamp;
+  stopped_note: string | null;
 }
 
 /** 023: one pause of a campaign; open while ended_at is null. */
@@ -513,6 +519,36 @@ export interface PaymentProofSeenTable {
   created_at: Generated<Date>;
 }
 
+/** 025: a tag in use. merged_into: every use of it is that tag. */
+export interface TagTable {
+  slug: string;
+  label: string;
+  category: TagGroup | null;
+  merged_into: string | null;
+  removed_at: NullableTimestamp;
+  created_by: string | null;
+  created_at: Generated<Date>;
+}
+
+export interface CampaignTagTable {
+  campaign_id: string;
+  slug: string;
+  position: number;
+}
+
+/** 025: somebody says a campaign is wrong; one open report per account or visitor. */
+export interface CampaignReportTable {
+  id: Generated<string>;
+  campaign_id: string;
+  reporter_id: string | null;
+  reporter_key: string;
+  reason: CampaignReportReason;
+  note: string | null;
+  created_at: Timestamp;
+  resolved_at: NullableTimestamp;
+  resolution: "hidden" | "stopped" | "dismissed" | null;
+}
+
 export interface DB {
   account: AccountTable;
   passkey: PasskeyTable;
@@ -548,6 +584,9 @@ export interface DB {
   reminder: ReminderTable;
   account_device: AccountDeviceTable;
   tester_block: TesterBlockTable;
+  tag: TagTable;
+  campaign_tag: CampaignTagTable;
+  campaign_report: CampaignReportTable;
 }
 
 export type Payout = Selectable<PayoutTable>;

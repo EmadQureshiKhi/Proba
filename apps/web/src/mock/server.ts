@@ -7,6 +7,10 @@ import {
   CreateCampaignBody,
   LATE_REVIEW_S,
   LATE_WINDOW_S,
+  MarketQuery,
+  OperatorCampaignBody,
+  OperatorTagBody,
+  ReportCampaignBody,
   MAX_OPEN_STEPS,
   MAX_STARTS,
   MAX_WRONG_ANSWERS,
@@ -58,6 +62,7 @@ import {
   type TaskFeedDetailDto,
 } from "@proba/shared";
 import { publish } from "./bus";
+import { decideTag, market, openReports, opsCampaigns, ownTags, pickTags, report, settleReports, tagsOf } from "./market";
 import { campaignTesters, isBlocked, join, lostPlaces, makeRoom, placeOf, slotsLeft, tooManyOpen, trackRecord, triesOf } from "./places";
 import { sampleClipUrl, samplePicture } from "./clip";
 import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MClaim, type MPayout, type MSubmission } from "./db";
@@ -81,6 +86,7 @@ export class MockHttpError extends Error {
 }
 const bad = (code: string, message: string, details?: unknown) => new MockHttpError(400, code, message, details);
 const notFound = (what = "Not found") => new MockHttpError(404, "not_found", what);
+const refuse = (status: 400 | 404 | 409, code: string, message: string) => new MockHttpError(status, code, message);
 const conflict = (code: string, message: string, details?: unknown) => new MockHttpError(409, code, message, details);
 
 export interface MockRequest {
@@ -178,10 +184,12 @@ function baseDto(c: MCampaign): CampaignDto {
     closedAt: c.closedAt,
     closesAt: c.closesAt ?? null,
     pause: c.status === "live" ? (c.pause ?? null) : null,
+    tags: tagsOf(c),
+    stopped: c.stopped ?? null,
   };
 }
 function builderDto(c: MCampaign): BuilderCampaignDto {
-  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c), openProblems: (c.problems ?? []).filter((x) => !x.resolvedAt).length };
+  return { ...baseDto(c), tranches: c.tranches, budget: budgetOf(c), counts: countsOf(c), untestedEvents: untested(c), listed: Boolean(c.listed), hidden: c.hidden ?? null, openProblems: (c.problems ?? []).filter((x) => !x.resolvedAt).length };
 }
 const untested = (c: MCampaign): string[] => campaignEvents(c.steps).flatMap((e) => (c.app?.tests[e.event] ? [] : [e.event]));
 function publicDto(c: MCampaign): PublicCampaignDto {
@@ -572,6 +580,7 @@ route("POST", "/api/campaigns", (req) => {
   const appNodePubkey = body.appNodePubkey?.replace(/^0x/, "") ?? null;
   assertSteps(steps, { testers: body.testers, node: appNodePubkey });
   const rate = 0.00122651;
+  const tags = pickTags(body.tags ?? [], refuse);
   const c: MCampaign = {
     id: liveUuid(),
     slug: slugify(body.title),
@@ -593,6 +602,8 @@ route("POST", "/api/campaigns", (req) => {
     builderName: a.displayName,
     tranches: [],
     enrolled: [],
+    listed: body.listed ?? false,
+    tags,
   };
   db().campaigns.push(c);
   return builderDto(c);
@@ -600,9 +611,18 @@ route("POST", "/api/campaigns", (req) => {
 route("GET", "/api/campaigns/:id", (_r, p) => builderDto(ownCampaign(p.id!)));
 route("PATCH", "/api/campaigns/:id", (req, p) => {
   const c = ownCampaign(p.id!);
-  if (c.status === "funding") throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
-  if (c.status !== "draft" && c.status !== "live") throw new MockHttpError(409, "not_draft", "This campaign can no longer be edited.");
-  const b = req.body as Partial<{ title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; durationDays: number; steps: StepInput[] }>;
+  const b = req.body as Partial<{ listed: boolean; tags: string[]; title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; durationDays: number; steps: StepInput[] }>;
+  if (c.status !== "draft" && c.status !== "live" && c.status !== "funding") throw new MockHttpError(409, "not_draft", "This campaign can no longer be edited.");
+  // Who can find it has nothing to do with the locked budget.
+  if (c.status === "funding" && Object.keys(b).some((k) => k !== "listed" && k !== "tags")) throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
+  const tags = b.tags ? pickTags(b.tags, refuse) : (c.tags ?? []);
+  const listed = b.listed ?? Boolean(c.listed);
+  if (listed !== Boolean(c.listed) || tags.join() !== (c.tags ?? []).join()) {
+    Object.assign(c, { listed, tags });
+    if (c.hidden) c.changedAt = new Date().toISOString();
+    if (c.status === "live") emitCampaign(c);
+  }
+  if (c.status === "funding") return builderDto(c);
   if (c.status === "live") {
     // Same rule as the server: only the wording of a live campaign changes.
     const locked = () => new MockHttpError(409, "live_locked", "Only the wording of a live campaign can change. To change prices, steps or places, close it and start a new one.");
@@ -617,6 +637,7 @@ route("PATCH", "/api/campaigns/:id", (req, p) => {
       if (s.custom) Object.assign(step, { doneRule: s.custom.doneRule, proofs: step.proofs!.map((p, j) => ({ ...p, label: s.custom!.proofs[j]!.label })) });
     });
     if (b.title !== undefined) c.title = b.title;
+    if (c.hidden) c.changedAt = new Date().toISOString();
     return builderDto(c);
   }
   const node = b.appNodePubkey === undefined ? c.appNodePubkey : b.appNodePubkey ? b.appNodePubkey.replace(/^0x/, "") : null;
@@ -780,6 +801,10 @@ route("POST", "/api/me/push/test", () => ({}));
 
 route("POST", "/api/campaigns/:id/close", (_r, p) => {
   const c = ownCampaign(p.id!);
+  closeCampaign(c);
+  return builderDto(c);
+});
+function closeCampaign(c: MCampaign) {
   const pending = db().submissions.filter((s) => s.campaignId === c.id && (s.status === "pending_review" || s.status === "appealed")).length;
   c.status = "closed";
   c.closedAt = new Date().toISOString();
@@ -821,8 +846,7 @@ route("POST", "/api/campaigns/:id/close", (_r, p) => {
     processPayout(refund, { delayMs: 900 });
   }
   publish({ type: "campaign.closed", campaignId: c.id });
-  return builderDto(c);
-});
+}
 route("POST", "/api/tranches/:id/refund-invoice", () => ({ ok: true }));
 
 // ---------- Routes: reports ----------
@@ -905,6 +929,49 @@ route("GET", "/api/campaigns/:id/report", (req, p) => {
   if (fmt === "csv") return { __text: toCsv(rep), contentType: "text/csv" };
   if (fmt === "json") return { __text: JSON.stringify(rep, null, 2), contentType: "application/json" };
   return rep;
+});
+
+// ---------- Routes: the public list, reports and operators ----------
+route("GET", "/api/market", (req) => market(MarketQuery.parse(Object.fromEntries(req.query))));
+route("POST", "/api/c/:slug/report", (req, p) => {
+  const c = db().campaigns.find((x) => x.slug === p.slug && x.status !== "draft" && x.status !== "funding");
+  if (!c) throw notFound("Campaign not found");
+  const body = ReportCampaignBody.safeParse(req.body);
+  if (!body.success) throw bad("invalid_request", body.error.issues[0]!.message);
+  if (c.status !== "live" && c.status !== "closing") throw conflict("not_live", "This campaign has ended.");
+  if (c.builderId === db().sessionId) throw conflict("own_campaign", "This is your own campaign.");
+  report(c, body.data.reason, body.data.note || null);
+  return {};
+});
+const operator = () => {
+  if (account().role !== "operator") throw new MockHttpError(403, "forbidden", "This needs an operator account.");
+};
+route("GET", "/api/ops/campaigns", () => (operator(), opsCampaigns()));
+route("POST", "/api/ops/campaigns/:id/decide", (req, p) => {
+  operator();
+  const c = campaignById(p.id!);
+  const parsed = OperatorCampaignBody.safeParse(req.body);
+  if (!parsed.success) throw bad("invalid_request", parsed.error.issues[0]!.message);
+  const { action, note } = parsed.data;
+  const at = new Date().toISOString();
+  if ((action === "hide" || action === "stop") && c.status !== "live") throw conflict("not_live", "This campaign is not live, so there is nothing to take down.");
+  if (action === "show") Object.assign(c, { hidden: null, changedAt: null });
+  else settleReports(c.id);
+  if (action === "hide") Object.assign(c, { hidden: { at, note: note! }, changedAt: null });
+  if (action === "stop") {
+    closeCampaign(c);
+    c.stopped = { at, note: note! };
+  }
+  emitCampaign(c);
+  return opsCampaigns();
+});
+route("GET", "/api/ops/tags", () => (operator(), { tags: ownTags() }));
+route("POST", "/api/ops/tags/:slug", (req, p) => {
+  operator();
+  const parsed = OperatorTagBody.safeParse(req.body);
+  if (!parsed.success) throw bad("invalid_request", parsed.error.issues[0]!.message);
+  decideTag(p.slug!, parsed.data, refuse);
+  return { tags: ownTags() };
 });
 
 // ---------- Routes: tester ----------
@@ -1393,6 +1460,7 @@ route("GET", "/api/ops/overview", (): OpsOverviewDto => {
     storage: { freeBytes: 23.1e9, totalBytes: 48.3e9, filesBytes: 6.4e9, files: 212, acceptsUploads: true },
     hubFunds: { shannons: (180_800n * 100_000_000n).toString(), channelsLeft: 29 },
     openAppeals: d.submissions.filter((x) => x.appeal?.status === "open" && x.appeal.route === "operator").length,
+    openReports: openReports(),
   };
 });
 

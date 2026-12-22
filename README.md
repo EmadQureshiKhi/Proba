@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 526 server, 127 web" src="https://img.shields.io/badge/tests-526%20server%20%C2%B7%20127%20web-b33a08">
+  <img alt="Tests: 576 server, 138 web" src="https://img.shields.io/badge/tests-576%20server%20%C2%B7%20138%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -61,7 +61,7 @@ Fiber's own scripts on mainnet: the [funding lock](https://explorer.nervos.org/s
 Mainnet rules protect real money:
 - **Testers need no money to start, and Proba gives none away.** Their first 262 CKB of approved earnings are paid on chain to their wallet as its deposit, which opens a 200 CKB channel; every payout after that goes over Fiber in about a second.
   Cash-out returns the channel's balance, and the other 62 CKB stays at the wallet's address for its next channel.
-- **A builder is never locked in.** Until a campaign is published, its budget can be changed (every hold is cancelled and the money is free again at once) or the campaign deleted; after that, its wording can still be corrected, while prices, steps and places stay as testers joined them, and closing returns the unused budget.
+- **A builder is never locked in.** Until a campaign is published, its budget can be changed (every hold is cancelled and the money is free again at once) or the campaign deleted; after that, its wording, its tags and who can find it can still change, while prices, steps and places stay as testers joined them, and closing returns the unused budget.
 - **Builders bring their own CKB.** If a campaign needs more than their channel holds, more CKB sent to their wallet opens a further channel by itself.
 - **The wallet comes from the passkey alone.** Clearing site data, or a synced passkey on another device, brings the same wallet back; it runs on one device at a time.
 - **Channel balances come back too.** A Fiber channel signs with its own keys, which Fiber keeps in the node that opened it.
@@ -174,14 +174,14 @@ More detail: [how the money moves](docs/architecture.md), [building a campaign](
 Proba is built to be read and checked by an agent as well as a person.
 - [`llms.txt`](llms.txt) is the whole project on one page, also served at https://proba.fyi/llms.txt and https://testnet.proba.fyi/llms.txt.
 - A read-only MCP server (Streamable HTTP) gives live data: https://proba.fyi/api/mcp for mainnet and https://testnet.proba.fyi/api/mcp for testnet.
-  Its tools return the overview, live counters, the hub, the step rules, any public campaign and its report, and check that a receipt's preimage hashes to its payment hash.
+  Its tools return the overview, live counters, the hub, the step rules, the open campaigns, any public campaign and its report, and check that a receipt's preimage hashes to its payment hash.
   Its resources are this README and every file in `docs/`.
 
 ```bash
 claude mcp add --transport http proba https://testnet.proba.fyi/api/mcp
 ```
 
-- The same live data is plain JSON: `/api/stats`, `/api/hub`, `/api/c/<slug>` and `/api/campaigns/<slug>/report` (add `?format=csv`).
+- The same live data is plain JSON: `/api/stats`, `/api/hub`, `/api/market`, `/api/c/<slug>` and `/api/campaigns/<slug>/report` (add `?format=csv`).
 - Each site has `robots.txt` (everything allowed) and `sitemap.xml`.
 - To check the code itself, run `pnpm verify` (below), or run every screen on sample data with no backend: `cd apps/web && VITE_PROBA_MOCK=1 PROBA_WEB_PORT=42050 PROBA_API_PORT=42059 npx vite`, then open http://localhost:42050/?mock-as=builder (or `tester`, `operator`).
 

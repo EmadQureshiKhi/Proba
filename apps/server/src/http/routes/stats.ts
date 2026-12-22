@@ -5,8 +5,9 @@
  */
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
-import type { StatsDto } from "@proba/shared";
+import { STEP_RULES, type StatsDto } from "@proba/shared";
 import type { Ctx } from "../../context.js";
+import type { CampaignStatus } from "../../db/types.js";
 import type { RouteModule } from "../app.js";
 import { median } from "../../services/reports.js";
 
@@ -43,7 +44,7 @@ export async function computeStats(ctx: Ctx): Promise<StatsDto> {
       .innerJoin("campaign", "campaign.id", "payout.campaign_id")
       .innerJoin("submission", "submission.id", "payout.submission_id")
       .innerJoin("step_def", "step_def.id", "submission.step_def_id")
-      .select(["payout.paid_at", "payout.approved_at", "payout.amount_shannons", "payout.payment_hash", "payout.deposit_shannons", "step_def.title as step_title", "campaign.title as campaign_title", "campaign.slug"])
+      .select(["payout.paid_at", "payout.approved_at", "payout.amount_shannons", "payout.payment_hash", "payout.deposit_shannons", "step_def.title as step_title", "campaign.title as campaign_title", "campaign.slug", "campaign.listed", "campaign.status", "campaign.hidden_at", "campaign.stopped_at", "step_def.kind"])
       .where("payout.status", "=", "paid")
       .where("payout.paid_at", "is not", null)
       .where("payout.kind", "in", STEP_PAYOUT_KINDS)
@@ -67,9 +68,10 @@ export async function computeStats(ctx: Ctx): Promise<StatsDto> {
     network: ctx.env.PROBA_NETWORK,
     recent: recent.map((r) => ({
       paidAt: r.paid_at!.toISOString(),
-      stepTitle: r.step_title,
-      campaignTitle: r.campaign_title,
-      reportSlug: r.slug,
+      // The builder's own words can name the app, so a campaign that is not named here shows the kind of step instead.
+      stepTitle: known(r) ? r.step_title : STEP_RULES[r.kind].label,
+      campaignTitle: known(r) ? r.campaign_title : null,
+      reportSlug: known(r) ? r.slug : null,
       amountShannons: BigInt(r.amount_shannons).toString(),
       seconds: round2((r.paid_at!.getTime() - r.approved_at.getTime()) / 1000),
       paymentHash: r.payment_hash,
@@ -78,6 +80,9 @@ export async function computeStats(ctx: Ctx): Promise<StatsDto> {
     budget: { lockedShannons: sum("received", "settling"), settledShannons: sum("settled"), returnedShannons: sum("cancelled", "expired") },
   };
 }
+
+/** Whether this public list may name a campaign: not one shared by link only while it runs, nor one an operator took down. */
+const known = (c: { listed: boolean; status: CampaignStatus; hidden_at: Date | null; stopped_at: Date | null }) => !c.hidden_at && !c.stopped_at && (c.listed || c.status === "closed");
 
 /** `now` is injectable so tests can move past the cache without waiting. */
 export function statsRoutesWith(opts: { now?: () => number; ttlMs?: number } = {}): RouteModule {

@@ -41,7 +41,7 @@ if [ -n "${PROBA_SITE_URL:-}" ]; then
   {
     echo '<?xml version="1.0" encoding="UTF-8"?>'
     echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-    for p in / /how-it-runs /signup /signin /llms.txt ${PROBA_SITEMAP_PATHS:-}; do echo "  <url><loc>${PROBA_SITE_URL}${p}</loc></url>"; done
+    for p in / /campaigns /how-it-runs /signup /signin /llms.txt ${PROBA_SITEMAP_PATHS:-}; do echo "  <url><loc>${PROBA_SITE_URL}${p}</loc></url>"; done
     echo '</urlset>'
   } > "$OUT/sitemap.xml"
 fi

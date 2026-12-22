@@ -975,6 +975,8 @@
   box-shadow: var(--shadow-3);
   width: min(520px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
+  /* It may sit inside centred text. */
+  text-align: start;
   color: var(--ink);
   background: var(--surface);
 }

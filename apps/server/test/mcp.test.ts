@@ -29,7 +29,7 @@ describe("MCP endpoint", () => {
     expect((init.result!.serverInfo as { name: string }).name).toBe("proba");
     expect(String(init.result!.instructions)).toContain("no step may reward a rating");
     const tools = (await rpc("tools/list")).result!.tools as Array<{ name: string; annotations?: { readOnlyHint?: boolean } }>;
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_campaign", "get_hub", "get_live_stats", "get_overview", "get_public_report", "get_step_rules", "verify_preimage"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_campaigns", "get_campaign", "get_hub", "get_live_stats", "get_overview", "get_public_report", "get_step_rules", "verify_preimage"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint)).toBe(true);
     const resources = (await rpc("resources/list")).result!.resources as Array<{ uri: string }>;
     expect(resources.map((r) => r.uri)).toContain("proba://docs/readme");

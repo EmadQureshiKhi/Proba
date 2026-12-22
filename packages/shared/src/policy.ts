@@ -12,6 +12,9 @@ export interface PolicyViolation {
   message: string;
 }
 
+/** What a reader sees: marks that show nothing could hide a word from the rules, as in "ra\u200bting". */
+export const plainText = (s: string): string => s.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
+
 const STORE = String.raw`(?:google\s+play|play\s*store|app\s*store|apple\s+store|store\s+listing|public\s+listing|production\s+listing)`;
 
 const RULES: Array<{ re: RegExp; term: string }> = [
@@ -55,8 +58,9 @@ export function checkEventPolicy(field: string, event: string): PolicyViolation[
 
 export function checkStepPolicy(fields: Record<string, string | undefined | null>): PolicyViolation[] {
   const out: PolicyViolation[] = [];
-  for (const [field, value] of Object.entries(fields)) {
-    if (!value) continue;
+  for (const [field, raw] of Object.entries(fields)) {
+    if (!raw) continue;
+    const value = plainText(raw);
     for (const { re, term } of RULES) {
       if (!re.test(value)) continue;
       if (term === "public install" && CLOSED_TEST.test(value) && !/\b(public|production)\s+listing\b/i.test(value)) continue;

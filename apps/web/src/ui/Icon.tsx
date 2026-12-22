@@ -307,6 +307,12 @@ const PATHS = {
   ),
   pause: <path d="M8.5 5.5v13M15.5 5.5v13" />,
   fullscreen: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+  tag: (
+    <>
+      <path d="M12.5 4H19a1 1 0 0 1 1 1v6.5L11.5 20 4 12.5 12.5 4z" />
+      <circle cx="15.8" cy="8.2" r="1.2" />
+    </>
+  ),
   search: (
     <>
       <circle cx="11" cy="11" r="6.5" />

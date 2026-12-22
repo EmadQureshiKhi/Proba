@@ -315,6 +315,7 @@ function PublicBar({ loading }: { loading: boolean }) {
         </Link>
         <nav className="public-links" aria-label="Main">
           <Link to="/">Home</Link>
+          <Link to="/campaigns">Find campaigns</Link>
           <Link to="/how-it-runs">How Proba runs</Link>
           <a href="https://www.fiber.world/docs" target="_blank" rel="noreferrer">
             About Fiber

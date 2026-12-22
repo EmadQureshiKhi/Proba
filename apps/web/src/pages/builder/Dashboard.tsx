@@ -16,6 +16,7 @@ import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { ReminderOffer } from "../../ui/Reminders";
 import { useToast } from "../../ui/Toast";
+import { ListingCard, OperatorNotes } from "./Listing";
 import { PauseDialog, PausedBanner, ProblemsCard } from "./Running";
 import { BudgetBuckets, BudgetMeter, CampaignMeta, Kpi, SettlingBanner, ShareCard, TrancheList } from "./parts";
 
@@ -139,6 +140,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
       </PageHead>
 
       <div className="stack stack-5">
+        <OperatorNotes c={c} />
         {isLive ? <PausedBanner c={c} onChange={onChange} onEditNote={() => setPausing(true)} /> : null}
         <ProblemsCard c={c} onPause={() => setPausing(true)} onResolved={() => void reload()} />
         {settling && !(isClosed && c.counts.pendingReview === 0) ? (
@@ -177,6 +179,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
         ) : null}
 
         {isLive ? <ShareCard c={c} highlight={published} /> : null}
+        {isLive ? <ListingCard c={c} onChange={onChange} /> : null}
         {isLive ? <ReminderOffer title="Know when a step waits for you">Proba tells you when a tester hands something in, when your app isn't working for them, and when your wallet is needed.</ReminderOffer> : null}
 
         <section className="kpis" aria-label="Counts">

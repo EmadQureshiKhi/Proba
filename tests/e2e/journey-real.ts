@@ -14,6 +14,7 @@
  *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
  *   running: npx tsx tests/e2e/journey-real.ts running   (pause, a broken app, late work, the end by itself, and real notifications in Google Chrome; local stack)
  *   limits: npx tsx tests/e2e/journey-real.ts limits   (unused places, three steps at a time, two accounts in one browser, a block list; local stack)
+ *   market: npx tsx tests/e2e/journey-real.ts market   (listed and tagged with the budget locked, found and joined from the public list, paid, taken off it, reported, stopped by an operator, and the unused budget back; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
  * screen size, touch and user agent, still on Chromium so the virtual passkey (with PRF) works.
@@ -1850,11 +1851,164 @@ async function limits() {
   for (const x of [ctx, bctx, idle.ctx, late.ctx]) await x.close();
 }
 
+/**
+ * The public list: a builder lists and tags a campaign whose budget is locked already and no hold is touched; somebody who
+ * never heard of Proba finds it there, joins and is paid; the builder takes it off the list; a visitor reports it, an
+ * operator stops it, everybody reads why, and what was not used returns to the builder.
+ */
+async function market() {
+  const run = Date.now().toString(36);
+  const title = `Journey: found on the list ${run}`;
+  const ownTag = `Shelf ${run.slice(-5)}`;
+  const holds = async (b: LabUser, id: string) => (await b.call<{ tranches: Array<{ id: string; status: string }> }>("GET", `/api/campaigns/${id}`)).tranches.map((t) => `${t.id} ${t.status}`).sort();
+  let builderPage!: { ctx: BrowserContext; page: Page };
+  const c = await labCampaign(
+    {
+      template: "custom",
+      title,
+      durationDays: 3,
+      demoClock: false,
+      testers: 3,
+      steps: [
+        {
+          kind: "custom",
+          title: "Name the first shelf",
+          instructions: "Open the shop and look at the first shelf.",
+          priceUsd: 0.2,
+          maxPerTester: 1,
+          custom: { doneRule: "The answer names what is on the first shelf.", proofs: [{ id: "p1", type: "text", label: "What is on it?", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false },
+        },
+      ],
+    },
+    async ({ builder, id }) => {
+      // The budget is locked. Who can find the campaign changes without letting go of it.
+      const before = await holds(builder, id);
+      expect(before.every((h) => h.endsWith("received"))).toBe(true);
+      builderPage = await labPage(builder, "market-builder");
+      const bp = builderPage.page;
+      await bp.goto(`${BASE}/build/${id}/edit`);
+      await expect(bp.getByRole("radio", { name: /Link only/ })).toBeChecked();
+      await bp.getByRole("radio", { name: /^Listed/ }).check();
+      const tags = bp.getByRole("textbox", { name: "Tags" });
+      for (const t of ["nervos", "e-commerce", ownTag]) {
+        await tags.fill(t);
+        await tags.press("Enter");
+      }
+      await expect(bp.getByRole("button", { name: "Remove the tag CKB" })).toBeVisible();
+      await expect(bp.getByRole("button", { name: "Remove the tag Shop" })).toBeVisible();
+      await tags.fill("free 5-star rating");
+      await tags.press("Enter");
+      await expect(bp.getByText(/is not a tag Proba allows/)).toBeVisible();
+      await snap(bp, "ma-editor");
+      await tags.fill("");
+      await bp.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(bp.getByRole("heading", { name: "Lock the budget" })).toBeVisible();
+      expect(await holds(builder, id)).toEqual(before);
+    },
+  );
+  const bp = builderPage.page;
+  await bp.goto(`${BASE}/build/${c.id}`);
+  const listing = bp.getByRole("region", { name: "Testers can find it" });
+  await expect(listing.getByText("On the list")).toBeVisible();
+  await snap(bp, "ma-dashboard");
+  console.log("  listed and tagged with its budget locked");
+
+  // Somebody with no account finds it, joins and is paid.
+  const { ctx, page } = await profile("market-tester");
+  await page.goto(BASE);
+  await page.goto(`${BASE}/campaigns?tag=ckb`);
+  const card = (p: Page) => p.getByRole("listitem").filter({ has: p.getByRole("heading", { name: title }) });
+  await expect(card(page).getByText("3 of 3 places free")).toBeVisible({ timeout: 15_000 });
+  await expect(card(page).getByText(ownTag)).toBeVisible();
+  await snap(page, "ma-list");
+  await page.getByLabel("Search campaigns").fill("first shelf");
+  await expect(page).toHaveURL(/q=first\+shelf/);
+  await card(page).getByRole("link", { name: title }).click();
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("Finder Fay");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await waitWalletReady(page);
+  await nav(page, "Find campaigns");
+  await expect(card(page).getByText("You are in")).toBeVisible({ timeout: 15_000 });
+  await snap(page, "ma-joined");
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: Name the first shelf" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("textbox", { name: "Your answer" }).fill("Three candles and a small lamp.");
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await bp.goto(`${BASE}/build/${c.id}/review`);
+  await bp.getByRole("button", { name: "Approve and pay" }).click();
+  await nav(page, "My payouts");
+  await expect(page.locator("article.receipt-card").filter({ hasText: "Name the first shelf" })).toBeVisible({ timeout: 60_000 });
+  console.log("  found on the list, joined, and paid");
+
+  // Off the list at once for everybody; the link goes on working.
+  const visitor = await profile("market-visitor");
+  const vp = visitor.page;
+  await vp.goto(`${BASE}/campaigns`);
+  await expect(card(vp).getByText("2 of 3 places free")).toBeVisible({ timeout: 15_000 });
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await listing.getByRole("button", { name: "Change" }).click();
+  await bp.getByRole("radio", { name: /Link only/ }).check();
+  await bp.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(bp.getByRole("heading", { name: "Only people with the link can find it" })).toBeVisible();
+  await vp.reload();
+  await expect(vp.getByText(/open campaigns?$/)).toBeVisible({ timeout: 15_000 });
+  await expect(card(vp)).toHaveCount(0);
+  await vp.goto(`${BASE}/c/${c.slug}`);
+  await expect(vp.getByText("2 of 3 places left")).toBeVisible();
+
+  // A visitor reports it; an operator stops it with a reason everybody reads.
+  await vp.getByRole("button", { name: "Report this campaign" }).click();
+  await vp.getByRole("radio", { name: /Its steps cannot be done/ }).check();
+  await vp.getByLabel(/In your words/).fill("The first shelf is empty for me.");
+  await snap(vp, "ma-report");
+  await vp.getByRole("button", { name: "Send to Proba" }).click();
+  await expect(vp.getByRole("button", { name: /You reported this campaign/ })).toBeVisible();
+  const op = await labPage(await LabUser.login("operator"), "market-operator");
+  await op.page.goto(`${BASE}/ops/campaigns`);
+  await expect(card(op.page).getByText('"The first shelf is empty for me."')).toBeVisible({ timeout: 15_000 });
+  await snap(op.page, "ma-ops");
+  await card(op.page).getByRole("button", { name: "Stop the campaign" }).click();
+  await op.page.getByLabel("What is wrong").fill("The shop has no first shelf any more.");
+  await op.page.getByRole("dialog").getByRole("button", { name: "Stop the campaign" }).click();
+  await expect(card(op.page)).toHaveCount(0, { timeout: 30_000 });
+  for (const [p, path] of [
+    [vp, `/c/${c.slug}`],
+    [bp, `/build/${c.id}`],
+    [page, `/tasks`],
+  ] as const) {
+    await p.goto(`${BASE}${path}`);
+    await expect(p.getByText(/The shop has no first shelf any more\./)).toBeVisible({ timeout: 15_000 });
+  }
+  await snap(vp, "ma-stopped-card");
+  await snap(bp, "ma-stopped-builder");
+  await snap(page, "ma-stopped-tasks");
+  // The part-used hold settles and its rest is refunded; the others are cancelled.
+  await expect
+    .poll(async () => (await holds(c.builder, c.id)).map((h) => h.split(" ")[1]).sort().join(), { timeout: 180_000, intervals: [3000] })
+    .toMatch(/^cancelled(,cancelled)*,settled$/);
+  // A tag taken out of use leaves the campaign too.
+  await op.page.goto(`${BASE}/ops/tags`);
+  const tag = op.page.getByRole("listitem").filter({ has: op.page.getByText(ownTag, { exact: true }) });
+  await tag.getByRole("button", { name: "Remove" }).click();
+  await expect(tag.getByText("Out of use")).toBeVisible();
+  await vp.reload();
+  await expect(vp.getByRole("link", { name: "Shop", exact: true })).toBeVisible();
+  await expect(vp.getByRole("link", { name: ownTag })).toHaveCount(0);
+  await snap(op.page, "ma-ops-tags");
+  console.log("  off the list, reported, stopped with a reason, and the unused budget is back");
+  for (const x of [ctx, builderPage.ctx, visitor.ctx, op.ctx]) await x.close();
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
 else if (mode === "media") await media();
 else if (mode === "running") await running();
 else if (mode === "limits") await limits();
+else if (mode === "market") await market();
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);

@@ -17,6 +17,7 @@ import {
   type ClaimDto,
   type MeDto,
   type PayoutDto,
+  type ProofConfig,
   type StepDto,
   type StepInput,
   type SubmissionDto,
@@ -25,6 +26,7 @@ import {
   type TemplateId,
   type TrancheDto,
 } from "@proba/shared";
+import type { MReport, MTag } from "./market";
 import { idleCount } from "./places";
 import { fakeCkbAddress, fakeInvoice, hex, isoAgo, isoIn, mulberry32, pubkey, reseed, sessionCode, sha256HexOf, uuid } from "./util";
 
@@ -68,6 +70,12 @@ export interface MCampaign {
   closesAt?: string | null;
   pause?: CampaignDto["pause"];
   problems?: MProblem[];
+  /** On the public list, its tags as slugs, and what an operator decided. */
+  listed?: boolean;
+  tags?: string[];
+  hidden?: { at: string; note: string } | null;
+  changedAt?: string | null;
+  stopped?: { at: string; note: string } | null;
 }
 export interface MProblem extends Omit<AppProblemDto, "tester" | "stepTitle"> {
   testerId: string;
@@ -95,12 +103,15 @@ export interface MDB {
   payouts: MPayout[];
   /** Testers a builder takes no new steps from. */
   blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
+  /** Tags builders wrote themselves, and open reports about campaigns. */
+  tags?: MTag[];
+  reports?: MReport[];
   alerts: Array<{ id: string; kind: string; message: string; createdAt: string }>;
   appInvoices: Record<string, { preimage: string; paymentHash: string; claimId: string; amountShannons: string }>;
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 10;
+export const DB_VERSION = 11;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -615,7 +626,26 @@ async function seed(): Promise<MDB> {
     enrolled: [],
   };
   c7.problems![0]!.stepId = c7.steps[4]!.id;
-  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8);
+  Object.assign(c1, { listed: true, tags: ["web-app", "payments"] });
+  Object.assign(c3, { listed: true, tags: ["google-play", "android", "habits"] });
+  Object.assign(c4, { listed: true, tags: ["productivity"] });
+  Object.assign(c6, { listed: true, tags: ["education"] });
+  Object.assign(c7, { listed: true, tags: ["game", "fiber", "puzzle"] });
+  Object.assign(c8, { listed: true, tags: ["game"] });
+  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8, ...otherCampaigns(now, testerIds));
+  const ownTag = (slug: string, label: string, ago: number, more: Partial<MTag> = {}): MTag => ({ slug, label, group: null, mergedInto: null, removedAt: null, createdAt: isoAgo(ago, now), ...more });
+  d.tags = [
+    ownTag("puzzle", "Puzzle", 31 * 3600, { group: "games" }),
+    ownTag("habits", "Habits", 26 * 3600),
+    ownTag("puzzles", "Puzzles", 3 * 86400, { mergedInto: "puzzle" }),
+    ownTag("free-money", "Free money", 5 * 86400, { removedAt: isoAgo(4.9 * 86400, now) }),
+    ownTag("explorer", "Explorer", 9 * 3600),
+  ];
+  const slugId = (slug: string) => d.campaigns.find((c) => c.slug === slug)!.id;
+  d.reports = [
+    { id: uuid(mulberry32(61)), campaignId: slugId("coinflow-cashback-b2m9"), key: "seed-1", reason: "asks_secret", note: "Step two asks for the recovery phrase of my wallet \"to verify it\".", at: isoAgo(3 * 3600, now), from: "tester" },
+    { id: uuid(mulberry32(62)), campaignId: slugId("coinflow-cashback-b2m9"), key: "seed-2", reason: "harmful", note: null, at: isoAgo(40 * 60, now), from: "visitor" },
+  ];
 
   // ---------- Submissions and payouts ----------
   type Spec = {
@@ -820,6 +850,130 @@ async function seed(): Promise<MDB> {
 
   d.ledger = { seq: d.submissions.length * 3 + 17, hash: await sha256HexOf(`ledger:${d.submissions.length}`) };
   return d;
+}
+
+/** Campaigns of other builders, so the public list has something to choose from. */
+function otherCampaigns(now: number, testerIds: string[]): MCampaign[] {
+  const r = mulberry32(77);
+  const own = (title: string, instructions: string, priceUsd: number, device: "any" | "phone" | "desktop", proofs: ProofConfig[], doneRule: string, maxPerTester = 1): StepInput => ({
+    kind: "custom",
+    title,
+    instructions,
+    priceUsd,
+    maxPerTester,
+    custom: { doneRule, proofs, review: "both", claimWindowS: 7200, reviewWindowS: 86_400, device, daily: false },
+  });
+  const text = (label: string): ProofConfig => ({ id: "p2", type: "text", label, format: "free" });
+  const seedOf = (o: { slug: string; title: string; app: string; builder: string; tags: string[]; cap: number; joined: number; hoursAgo: number; days: number; steps: StepInput[]; more?: Partial<MCampaign> }): MCampaign => {
+    const steps = o.steps.map((s, i) => makeStepFrom(s, i, RATE, false, r));
+    const perTester = steps.reduce((a, s) => a + BigInt(s.payoutShannons) * BigInt(s.maxPerTester), 0n);
+    const joined = testerIds.slice(-o.joined || testerIds.length);
+    return {
+      id: uuid(r),
+      slug: o.slug,
+      template: "custom",
+      title: o.title,
+      appUrl: o.app,
+      appNodePubkey: null,
+      status: "live",
+      ckbUsdRate: RATE,
+      testerCap: o.cap,
+      durationDays: o.days,
+      clockSpeed: 1,
+      demo: false,
+      steps,
+      createdAt: isoAgo((o.hoursAgo + 1) * 3600, now),
+      publishedAt: isoAgo(o.hoursAgo * 3600, now),
+      closesAt: isoIn(o.days * 86400 - o.hoursAgo * 3600, now),
+      closedAt: null,
+      builderId: IDS.builder2,
+      builderName: o.builder,
+      tranches: [makeTranche(0, ((perTester * BigInt(o.cap)) / 100_000_000n) * 100_000_000n, "received", now, r)],
+      enrolled: o.joined ? joined : [],
+      since: Object.fromEntries(joined.map((id) => [id, isoAgo(3 * 3600, now)])),
+      listed: true,
+      tags: o.tags,
+      ...o.more,
+    };
+  };
+  return [
+    seedOf({
+      slug: "molewallet-send-h4q8",
+      title: "Mole Wallet: send and receive CKB",
+      app: "https://molewallet.example",
+      builder: "Mole Labs",
+      tags: ["ckb", "wallet", "android"],
+      cap: 20,
+      joined: 6,
+      hoursAgo: 2,
+      days: 7,
+      steps: [
+        own("Create a wallet", "Install the test build and create a wallet. Record until you see your address.", 0.6, "phone", [{ id: "p1", type: "recording", label: "From the first screen to your address", minS: 30, maxS: 300, voice: false }], "The recording ends on a screen with a new address."),
+        own("Send 1 CKB to yourself", "Send a small amount to your own address and open the transaction.", 1.4, "phone", [{ id: "p1", type: "link", label: "The transaction in the explorer", host: "explorer.nervos.org" }, text("What was unclear?")], "The transaction exists and the answer names a screen."),
+      ],
+    }),
+    seedOf({
+      slug: "tabstack-extension-k7d3",
+      title: "TabStack: save and restore a session",
+      app: "https://tabstack.example/install",
+      builder: "Northlight",
+      tags: ["browser-extension", "productivity"],
+      cap: 8,
+      joined: 3,
+      hoursAgo: 9,
+      days: 3,
+      steps: [own("Save ten tabs and restore them", "Open ten tabs, save them as a session, close the window and restore it.", 0.9, "desktop", [{ id: "p1", type: "screenshot", label: "The saved session and the restored window", min: 2, max: 4, showCode: false }], "One picture shows the saved session, one the same tabs open again.")],
+    }),
+    seedOf({
+      slug: "cellscope-explorer-p5w2",
+      title: "CellScope: find a transaction",
+      app: "https://cellscope.example",
+      builder: "Mole Labs",
+      tags: ["ckb", "dev-tools", "explorer"],
+      cap: 15,
+      joined: 0,
+      hoursAgo: 9.2,
+      days: 5,
+      steps: [own("Find three facts", "Open the block we name, find its fee, its miner and its largest output.", 0.45, "any", [{ id: "p1", type: "text", label: "The three facts, one per line", format: "free" }], "All three facts are right.")],
+    }),
+    seedOf({
+      slug: "murmur-voice-z6t4",
+      title: "Murmur: your first voice note",
+      app: "https://murmur.example/testflight",
+      builder: "Studio Aro",
+      tags: ["ios", "testflight", "social"],
+      cap: 12,
+      joined: 9,
+      hoursAgo: 40,
+      days: 2,
+      steps: [own("Send a voice note", "Join the TestFlight build, record a note and send it to our test account. Speak while you do it.", 2.2, "phone", [{ id: "p1", type: "recording", label: "Sending the note, with your voice", minS: 60, maxS: 600, voice: true }], "The note is sent and the tester says what they expected at each screen.")],
+    }),
+    seedOf({
+      slug: "coinflow-cashback-b2m9",
+      title: "Coinflow cashback check",
+      app: "https://coinflow-cash.example",
+      builder: "Coinflow",
+      tags: ["finance"],
+      cap: 50,
+      joined: 4,
+      hoursAgo: 5,
+      days: 7,
+      steps: [own("Connect your wallet", "Connect the wallet you use most and claim the cashback.", 3, "any", [{ id: "p1", type: "screenshot", label: "Your balance after connecting", min: 1, max: 1, showCode: false }], "The picture shows a balance.")],
+    }),
+    seedOf({
+      slug: "brightpay-signup-n8c1",
+      title: "Brightpay sign-up",
+      app: "https://brightpay.example",
+      builder: "Brightpay",
+      tags: ["finance", "web-app"],
+      cap: 10,
+      joined: 2,
+      hoursAgo: 30,
+      days: 6,
+      steps: [own("Sign up and find the fees", "Create an account with a made-up name and find the page that lists the fees.", 0.7, "any", [{ id: "p1", type: "screenshot", label: "The page with the fees", min: 1, max: 2, showCode: false }], "The picture shows the fees.")],
+      more: { hidden: { at: isoAgo(6 * 3600, now), note: "Step one asks for a real identity document. Let testers use a made-up name." }, changedAt: isoAgo(2 * 3600, now) },
+    }),
+  ];
 }
 
 export function hexToBytes(h: string): Uint8Array {

@@ -24,7 +24,7 @@ import { CampaignTags } from "../builder/parts";
 import { Field } from "../../ui/Field";
 import { PageHead } from "../../ui/PageHead";
 import { stepFacts, stepLabel, stepSummary, windowWords } from "../../lib/step-facts";
-import { ProblemAnswer, ReportProblem } from "./AppProblem";
+import { ProblemAnswer, ReportProblem, StoppedNote } from "./AppProblem";
 import { Capture } from "./Capture";
 import { handsInLate } from "./late";
 import { CodeCard, ProofCards, handIn, missingText } from "./CustomProofs";
@@ -462,6 +462,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
             </div>
           </section>
 
+          <StoppedNote c={c} />
           {c.pause && claim && !late ? (
             <Banner tone="info" icon="pause" title={`${c.builderName} paused this campaign`}>
               {c.pause.note ? <p>"{c.pause.note}"</p> : null}
@@ -488,7 +489,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
             <Banner tone="warn" icon="alert" title="No tries left for this step">
               The answer did not match {MAX_WRONG_ANSWERS} times, so this step is closed for you. Your other steps are not affected.
             </Banner>
-          ) : !claim && blockedNote ? (
+          ) : !claim && c.stopped && s.blocked === "not_live" ? null : !claim && blockedNote ? (
             <Banner tone={blockedNote.tone} icon={blockedNote.icon} title={blockedNote.title}>
               {blockedNote.text}
             </Banner>

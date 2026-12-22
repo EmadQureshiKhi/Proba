@@ -78,6 +78,40 @@ function OpsView({ o }: { o: OpsOverviewDto }) {
             <Icon name="arrowRight" size={15} />
           </Link>
         </section>
+        <section className={`card card-pad ops-link${o.openReports ? " is-waiting" : ""}`} aria-labelledby="reports-h">
+          <div className="ops-link-text">
+            <span className="task-icon" aria-hidden="true">
+              <Icon name="layers" size={18} />
+            </span>
+            <div className="stack stack-1">
+              <h2 id="reports-h" className="h-card">
+                Campaigns
+              </h2>
+              <p className="small ink-2">{o.openReports ? `${o.openReports} to look at.` : "Nothing reported. The public list and what was taken off it."}</p>
+            </div>
+          </div>
+          <Link to="/ops/campaigns" className={`btn btn-sm${o.openReports ? " btn-primary" : ""}`}>
+            {o.openReports ? `Look at ${o.openReports}` : "Open campaigns"}
+            <Icon name="arrowRight" size={15} />
+          </Link>
+        </section>
+        <section className="card card-pad ops-link" aria-labelledby="tags-h">
+          <div className="ops-link-text">
+            <span className="task-icon" aria-hidden="true">
+              <Icon name="tag" size={18} />
+            </span>
+            <div className="stack stack-1">
+              <h2 id="tags-h" className="h-card">
+                Tags
+              </h2>
+              <p className="small ink-2">The ones builders wrote themselves: merge two spellings, or take one out of use.</p>
+            </div>
+          </div>
+          <Link to="/ops/tags" className="btn btn-sm">
+            Open tags
+            <Icon name="arrowRight" size={15} />
+          </Link>
+        </section>
         <section className="card card-pad ops-link" aria-labelledby="recordings-h">
           <div className="ops-link-text">
             <span className="task-icon" aria-hidden="true">

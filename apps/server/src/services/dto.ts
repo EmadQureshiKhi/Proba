@@ -51,6 +51,7 @@ export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: 
     closedAt: c.closed_at?.toISOString() ?? null,
     durationDays: campaignDays(c),
     closesAt: c.auto_end ? (c.closes_at?.toISOString() ?? null) : null,
+    stopped: c.stopped_at ? { at: c.stopped_at.toISOString(), note: c.stopped_note ?? "" } : null,
     pause: c.paused_at ? { since: c.paused_at.toISOString(), note: c.pause_note, endsAt: pauseEndsAt(c.paused_at).toISOString() } : null,
   };
 }

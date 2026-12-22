@@ -5,7 +5,7 @@ import { campaigns as api } from "../../api/endpoints";
 import { errorMessage } from "../../api/errors";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
-import { STEP_ICON, draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, isPolicyError, maxDays, needsAppNode, validateDraft, type Draft, type DraftStep } from "../../lib/campaignDraft";
+import { STEP_ICON, draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftTerms, draftToBody, hasPolicyErrors, isPolicyError, listingChange, maxDays, needsAppNode, validateDraft, type Draft, type DraftStep } from "../../lib/campaignDraft";
 import { proofConfigs, toCustomStep, type DraftCustom } from "../../lib/customDraft";
 import { ckbForUsd, fmtUsd } from "../../lib/format";
 import { afterPress } from "../../lib/press";
@@ -18,6 +18,7 @@ import { RULES, UNIT, UNIT_CAP } from "../../lib/network";
 import { Banner } from "../../ui/States";
 import { AppNodeNote } from "./AppNodeNote";
 import { CustomStepEditor, PaymentCode } from "./CustomStepEditor";
+import { ListingFields, withTyped } from "./Listing";
 import { ChangeBudgetDialog, DeleteCampaign, holdsOf } from "./CampaignActions";
 
 export function CampaignEditor() {
@@ -90,19 +91,24 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     if (submitted && errorCount > 0) summaryRef.current?.focus();
   }, [submitted, errorCount]);
 
-  const changed = JSON.stringify(draftToBody(draft)) !== JSON.stringify(draftToBody(initial));
+  const typedTag = useRef("");
+  const termsChanged = draftTerms(draft) !== draftTerms(initial);
+  const changed = termsChanged || listingChange(initial, draft) !== null;
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitted(true);
     setServerError(null);
     if (errorCount > 0) return;
+    const { tags, problem } = withTyped(draft.tags, typedTag.current);
+    setServerError(problem);
+    if (problem) return;
     // Unchanged: nothing to save, and a funded campaign keeps its holds.
-    if (campaignId && !changed) {
+    if (campaignId && !termsChanged && !listingChange(initial, { listed: draft.listed, tags })) {
       navigate(live ? `/build/${campaignId}` : `/build/${campaignId}/fund`);
       return;
     }
-    if (funded) {
+    if (funded && termsChanged) {
       setReleasing(true);
       return;
     }
@@ -112,8 +118,12 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
   async function save() {
     setBusy(true);
     try {
-      const body = draftToBody(draft);
-      const saved = campaignId ? await api.update(campaignId, { ...body, template: undefined } as never) : await api.create(body);
+      const { tags } = withTyped(draft.tags, typedTag.current);
+      const { listed, tags: _tags, ...terms } = draftToBody(draft);
+      // Only what this page changed: who can find it may have changed elsewhere since, and does not touch a locked budget.
+      const listing = listingChange(initial, { listed: draft.listed, tags });
+      const patch = { ...(funded && !termsChanged ? {} : terms), ...listing, template: undefined };
+      const saved = campaignId ? await api.update(campaignId, patch as never) : await api.create({ ...terms, listed, tags });
       navigate(live ? `/build/${saved.id}?saved=1` : `/build/${saved.id}/fund`);
     } catch (err) {
       setServerError(errorMessage(err));
@@ -152,7 +162,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
           )
         }
       >
-        <p>{live ? "Testers already see this campaign. You can reword the title and the steps; prices, steps and places stay as testers joined them." : "Point it at your app, check the steps and prices, then lock the budget on the next screen."}</p>
+        <p>{live ? "Testers already see this campaign. You can reword the title and the steps, and change who can find it; prices, steps and places stay as testers joined them." : "Point it at your app, check the steps and prices, then lock the budget on the next screen."}</p>
       </PageHead>
 
       <form className="split split-wide" onSubmit={onSubmit} noValidate>
@@ -163,7 +173,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
             </Banner>
           ) : funded && campaign ? (
             <Banner tone="info" icon="lock" title={`Your budget is locked in ${holdsOf(campaign).open === 1 ? "a hold" : `${holdsOf(campaign).open} holds`}`}>
-              Change anything and save, and Proba cancels those holds first; the money goes straight back to your wallet. Then you lock the new budget on the next screen. Leave without saving and nothing changes.
+              Change a step, a price or a place and save, and Proba cancels those holds first; the money goes straight back to your wallet. Then you lock the new budget on the next screen. Who can find the campaign can change without that.
             </Banner>
           ) : null}
           {submitted && errorCount > 0 ? (
@@ -222,6 +232,17 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                   </span>
                 </span>
               </label>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="listing-h">
+            <div className="panel-head">
+              <h2 id="listing-h" className="panel-label">
+                Who can find it
+              </h2>
+            </div>
+            <div className="panel-body">
+              <ListingFields value={draft} typed={typedTag} onChange={(patch) => dispatch({ type: "listing", patch })} />
             </div>
           </section>
 
@@ -310,7 +331,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
               ) : null}
               <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
                 {busy ? <span className="spinner" aria-hidden="true" /> : null}
-                {busy ? "Saving" : live ? (changed ? "Save changes" : "Back to the campaign") : funded && !changed ? "Back to the budget" : "Save and fund"}
+                {busy ? "Saving" : live ? (changed ? "Save changes" : "Back to the campaign") : funded && !changed ? "Back to the budget" : funded && !termsChanged ? "Save" : "Save and fund"}
                 {!busy && !live ? <Icon name="arrowRight" size={18} /> : null}
               </button>
             </div>
@@ -392,17 +413,19 @@ function StepEditor({
             {step.kind === "daily_open" ? <span className="mock-tag">Demo mode</span> : null}
           </div>
         </div>
-        <div className="row row-nowrap step-tools" hidden={wordingOnly}>
-          <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move step ${index + 1} up`}>
-            <Icon name="arrowLeft" size={16} style={{ transform: "rotate(90deg)" }} />
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(1)} disabled={index === count - 1} aria-label={`Move step ${index + 1} down`}>
-            <Icon name="arrowLeft" size={16} style={{ transform: "rotate(-90deg)" }} />
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={onRemove} disabled={count <= 1} aria-label={`Remove step ${index + 1}`}>
-            <Icon name="trash" size={16} />
-          </button>
-        </div>
+        {wordingOnly ? null : (
+          <div className="row row-nowrap step-tools">
+            <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label={`Move step ${index + 1} up`}>
+              <Icon name="arrowLeft" size={16} style={{ transform: "rotate(90deg)" }} />
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={() => onMove(1)} disabled={index === count - 1} aria-label={`Move step ${index + 1} down`}>
+              <Icon name="arrowLeft" size={16} style={{ transform: "rotate(-90deg)" }} />
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm icon-btn" onClick={onRemove} disabled={count <= 1} aria-label={`Remove step ${index + 1}`}>
+              <Icon name="trash" size={16} />
+            </button>
+          </div>
+        )}
       </div>
       <div className="card-body stack stack-4">
         <Field label="Step title" error={error("title")}>

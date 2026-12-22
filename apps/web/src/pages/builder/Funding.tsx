@@ -190,12 +190,12 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
           <BudgetBuckets budget={c.budget} rate={c.ckbUsdRate} />
 
           <section className="card" aria-labelledby="tranches-h">
-            <div className="panel-head">
+            <div className="panel-head panel-head-wrap">
               <h2 id="tranches-h" className="panel-label">
                 Tranches
               </h2>
               {active.length > 0 ? (
-                <div className="row row-3">
+                <div className="row row-3 panel-head-sum">
                   <span className="small ink-2">
                     {active.length} x <Money shannons={toBig(active[0]!.amountShannons)} rate={c.ckbUsdRate} inline className="legend-money" /> = <Money shannons={lockedTotal} rate={c.ckbUsdRate} inline className="legend-money" />
                   </span>

@@ -1,6 +1,6 @@
 import { CreateCampaignBody } from "@proba/shared";
 import { describe, expect, it } from "vitest";
-import { draftBudget, draftFromTemplate, draftReducer, draftToBody, hasPolicyErrors, needsAppNode, validateDraft, type Draft } from "./campaignDraft";
+import { draftBudget, draftFromCampaign, draftFromTemplate, draftReducer, draftTerms, draftToBody, hasPolicyErrors, listingChange, needsAppNode, validateDraft, type Draft } from "./campaignDraft";
 
 function valid(): Draft {
   const d = draftFromTemplate("validation_pack");
@@ -96,5 +96,26 @@ describe("campaign draft", () => {
     expect(draftBudget(small)).toMatchObject({ payoutsUsd: 3, feeUsd: 5, totalUsd: 8 });
     const play = draftFromTemplate("play_pass");
     expect(draftBudget(play).perTesterUsd).toBeCloseTo(0.12 * 14 + 0.5);
+  });
+
+  it("lists a new campaign unless its builder says otherwise, and keeps that apart from the budget's terms", () => {
+    const d = valid();
+    expect(draftToBody(d)).toMatchObject({ listed: true, tags: [] });
+    expect(draftFromTemplate("play_pass").tags).toEqual(["Google Play", "Android"]);
+    const quiet = draftReducer(d, { type: "listing", patch: { listed: false, tags: ["CKB"] } });
+    expect(draftToBody(quiet)).toMatchObject({ listed: false, tags: ["CKB"] });
+    expect(draftTerms(quiet)).toBe(draftTerms(d));
+    expect(draftTerms({ ...d, testers: "11" })).not.toBe(draftTerms(d));
+    // Only what changed here is sent: another tab may have changed the rest.
+    expect(listingChange(d, d)).toBeNull();
+    expect(listingChange(d, quiet)).toEqual({ listed: false, tags: ["CKB"] });
+    expect(listingChange(d, { ...d, tags: ["CKB"] })).toEqual({ tags: ["CKB"] });
+  });
+
+  it("opens a campaign from before the list as link only, with the tags it has", () => {
+    const step = { id: "s", position: 0, kind: "first_run", title: "First run", instructions: "Open it.", priceUsd: 1, payoutShannons: "1", maxPerTester: 1 };
+    const c = { template: "validation_pack", title: "Harbor", appUrl: "https://harbor.example", appNodePubkey: null, testerCap: 5, demo: false, steps: [step] } as unknown as Parameters<typeof draftFromCampaign>[0];
+    expect(draftFromCampaign(c)).toMatchObject({ listed: false, tags: [] });
+    expect(draftFromCampaign({ ...c, listed: true, tags: [{ slug: "ckb", label: "CKB" }] })).toMatchObject({ listed: true, tags: ["CKB"] });
   });
 });

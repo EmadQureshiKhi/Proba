@@ -103,8 +103,17 @@ export function Overview() {
                   </Link>
                 </div>
               ) : (
-                <EmptyState icon="list" title="Nothing open right now">
-                  Steps appear here when you join a campaign from its link. Finished steps stay in Submissions.
+                <EmptyState
+                  icon="list"
+                  title="Nothing open right now"
+                  action={
+                    <Link to="/campaigns" className="btn btn-primary">
+                      <Icon name="search" size={16} />
+                      Find campaigns
+                    </Link>
+                  }
+                >
+                  Steps appear here when you join a campaign. Finished steps stay in Submissions.
                 </EmptyState>
               )}
             </div>
@@ -178,6 +187,9 @@ export function Overview() {
               <h2 id="campaigns-h" className="section-title">
                 Your campaigns
               </h2>
+              <Link to="/campaigns" className="small">
+                Find more
+              </Link>
             </div>
             {!d ? (
               <div className="card-body">
@@ -204,7 +216,7 @@ export function Overview() {
               </ul>
             ) : (
               <div className="card-body">
-                <p className="small muted">Open a campaign link from a builder to join. Each one lists what every step pays.</p>
+                <p className="small muted">None yet. Each campaign lists what every step pays before you join.</p>
               </div>
             )}
           </section>

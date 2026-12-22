@@ -313,4 +313,34 @@ describe("reminders for the operator", () => {
     expect(got).toEqual([expect.objectContaining({ title: "Proba needs a look", body: "The hub has money for 1 more channel.", url: "/ops" })]);
     expect(await run(soon(2 * MIN), at)).toEqual([]);
   });
+
+  it("say that a campaign was reported, and again for the next one", async () => {
+    const op = await env.h.login("operator");
+    const at = await on(op);
+    await db().updateTable("ops_alert").set({ resolved_at: new Date() }).execute();
+    const c = await liveCampaign(env.h, builder, { listed: true });
+    expect(await run(soon(), at)).toEqual([]);
+    const t = await joined(c);
+    await call(env.h, "POST", `/api/c/${c.slug}/report`, { user: t, body: { reason: "spam" } });
+    expect(await run(soon(MIN), at)).toEqual([expect.objectContaining({ title: "1 campaign to look at", url: "/ops/campaigns" })]);
+    expect(await run(soon(2 * HOUR), at)).toEqual([]);
+    await db().updateTable("campaign_report").set({ created_at: soon(3 * HOUR) }).where("campaign_id", "=", c.id).execute();
+    expect(await run(soon(3 * HOUR + MIN), at)).toHaveLength(1);
+    await call(env.h, "POST", `/api/ops/campaigns/${c.id}/decide`, { user: op, body: { action: "dismiss" } });
+    expect(await run(soon(5 * HOUR), at)).toEqual([]);
+  });
+});
+
+describe("reminders about what Proba decided", () => {
+  it("tell the builder why the campaign is off the list, or stopped", async () => {
+    const op = await env.h.login("operator");
+    const at = await on(builder);
+    const c = await liveCampaign(env.h, builder, { listed: true, title: "Harbor shop" });
+    const decide = (action: string, note?: string) => call(env.h, "POST", `/api/ops/campaigns/${c.id}/decide`, { user: op, body: { action, note } });
+    await decide("hide", "Step two pays for a follow.");
+    expect(await run(soon(MIN), at)).toEqual([expect.objectContaining({ title: "Proba took your campaign off the public list", body: "Harbor shop: Step two pays for a follow.", url: `/build/${c.id}` })]);
+    expect(await run(soon(2 * HOUR), at)).toEqual([]);
+    await decide("stop", "It still pays for a follow.");
+    expect(await run(soon(2 * MIN), at)).toEqual([expect.objectContaining({ title: "Proba stopped your campaign", body: "Harbor shop: It still pays for a follow." })]);
+  });
 });

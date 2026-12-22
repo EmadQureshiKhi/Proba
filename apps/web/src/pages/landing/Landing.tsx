@@ -172,6 +172,9 @@ function Nav({ d }: { d: Landing }) {
               {label}
             </button>
           ))}
+          <Link to="/campaigns" className="text-[14px] text-ink hover:underline hover:underline-offset-4">
+            Find campaigns
+          </Link>
           {DEMO_URL ? (
             <a href={DEMO_URL} className="text-[14px] text-ink hover:underline hover:underline-offset-4">
               Demo
@@ -662,8 +665,8 @@ const VERIFY_LINES: [string, string][] = [
   ["h", "Typecheck"],
   ["ok", "shared, server and web"],
   ["h", "Tests"],
-  ["ok", "server tests (Postgres on 42010): 526 passed"],
-  ["ok", "web tests: 127 passed"],
+  ["ok", "server tests (Postgres on 42010): 576 passed"],
+  ["ok", "web tests: 138 passed"],
   ["h", "Build"],
   ["ok", "web production build"],
   ["ok", "mock layer absent from production bundle"],
@@ -707,8 +710,11 @@ function Terminal() {
   );
 }
 
+/** The newest campaign whose report is public knowledge: one shared by link only is not named while it runs. */
+const reportOf = (d: Landing): string | null => d.s?.recent.find((r) => r.reportSlug)?.reportSlug ?? null;
+
 function Proof({ d }: { d: Landing }) {
-  const report = d.s?.recent[0]?.reportSlug;
+  const report = reportOf(d);
   const cols: [string, string, ReactNode][] = [
     [
       "In your browser",
@@ -791,10 +797,10 @@ function Live({ d }: { d: Landing }) {
           <Reveal>
             <Eyebrow n="06">On {NET.label.toLowerCase()} now</Eyebrow>
             <h2 className="max-w-[12ch] font-pixel text-[clamp(34px,4.2vw,56px)] leading-[0.98] tracking-[-0.02em]">The latest paid steps.</h2>
-            <p className="mt-5 max-w-md text-[16px] leading-relaxed text-ink-2">Read from Proba at {host}. Each line opens the campaign's public report, with the receipt.</p>
-            <div className="mt-8">
-              <Cta to={d.dashboard} tone="ink">
-                Open the dashboard <Icon name="arrowRight" size={15} />
+            <p className="mt-5 max-w-md text-[16px] leading-relaxed text-ink-2">Read from Proba at {host}. Lines with an arrow open the campaign's public report, with the receipt.</p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <Cta to="/campaigns" tone="ink">
+                Find campaigns <Icon name="arrowRight" size={15} />
               </Cta>
             </div>
           </Reveal>
@@ -802,25 +808,37 @@ function Live({ d }: { d: Landing }) {
         <ol className="border-t border-line lg:border-t-0 lg:border-l">
           {!d.s && !d.failed && <li className="px-6 py-10 font-mono text-[12px] tracking-wider text-muted uppercase">Reading Proba…</li>}
           {d.s && !list.length && <li className="px-6 py-10 font-mono text-[12px] tracking-wider text-muted uppercase">No paid steps yet on this network.</li>}
-          {list.map((e, i) => (
-            <Reveal key={`${e.paidAt}-${i}`} delay={i * 50}>
-              <li className="border-b border-line last:border-0">
-                <Link to={`/r/${e.reportSlug}`} className="grid grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-4 px-4 py-4 hover:bg-sunk sm:px-6">
-                  <span className="font-mono text-[12px] text-muted tabular-nums">{clock(e.paidAt)}</span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-[15px] font-medium text-ink">
-                      {e.stepTitle} paid {e.viaDeposit ? "as the wallet's first deposit" : `in ${e.seconds.toFixed(1)} s`}
-                    </span>
-                    <span className="block truncate font-mono text-[11.5px] text-muted">
-                      {e.campaignTitle} · {ckb(e.amountShannons)}
-                      {e.paymentHash ? ` · ${shortHash(e.paymentHash)}` : ""}
-                    </span>
+          {list.map((e, i) => {
+            const row = "grid grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-4 px-4 py-4 sm:px-6";
+            const line = (
+              <>
+                <span className="font-mono text-[12px] text-muted tabular-nums">{clock(e.paidAt)}</span>
+                <span className="min-w-0">
+                  <span className="block truncate text-[15px] font-medium text-ink">
+                    {e.stepTitle} paid {e.viaDeposit ? "as the wallet's first deposit" : `in ${e.seconds.toFixed(1)} s`}
                   </span>
-                  <Icon name="arrowRight" size={15} className="text-faint" />
-                </Link>
-              </li>
-            </Reveal>
-          ))}
+                  <span className="block truncate font-mono text-[11.5px] text-muted">
+                    {e.campaignTitle ?? "Shared by link"} · {ckb(e.amountShannons)}
+                    {e.paymentHash ? ` · ${shortHash(e.paymentHash)}` : ""}
+                  </span>
+                </span>
+              </>
+            );
+            return (
+              <Reveal key={`${e.paidAt}-${i}`} delay={i * 50}>
+                <li className="border-b border-line last:border-0">
+                  {e.reportSlug ? (
+                    <Link to={`/r/${e.reportSlug}`} className={`${row} hover:bg-sunk`}>
+                      {line}
+                      <Icon name="arrowRight" size={15} className="text-faint" />
+                    </Link>
+                  ) : (
+                    <div className={row}>{line}</div>
+                  )}
+                </li>
+              </Reveal>
+            );
+          })}
         </ol>
       </div>
     </section>
@@ -905,7 +923,7 @@ export function Landing() {
       <Live d={d} />
       <Built />
       <Closing d={d} />
-      <Footer dashboard={d.dashboard} report={d.s?.recent[0]?.reportSlug ?? null} />
+      <Footer dashboard={d.dashboard} report={reportOf(d)} />
     </div>
   );
 }

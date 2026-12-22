@@ -10,11 +10,12 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { STEP_RULES, TEMPLATES } from "@proba/shared";
+import { MARKET_SORTS, MarketQuery, PROOF_TYPES, STEP_RULES, TAG_GROUP_IDS, TEMPLATES, type TagGroup } from "@proba/shared";
 import { z } from "zod";
 import { REPO_ROOT } from "../../config/paths.js";
 import type { Ctx } from "../../context.js";
 import { findCampaign, isPublic, publicCampaignDto } from "../../services/campaigns.js";
+import { market } from "../../services/market.js";
 import { buildReport } from "../../services/reports.js";
 import { computeStats } from "./stats.js";
 import { hubInfo } from "./hub.js";
@@ -32,13 +33,14 @@ const DOCS: Array<[name: string, file: string, title: string]> = [
 ];
 
 const OVERVIEW = `Proba pays real testers per verified step over Fiber Network (Nervos CKB), in about a second, and builders pay only for steps that pass.
-- A builder picks a template (Validation pack, Bug bash, Play 12-tester pass), sets a price per step and locks the budget as Fiber hold invoices paid from their own browser wallet; the money stays a pending payment in the builder's own channel.
+- A builder picks a template (Validation pack, Bug bash, Play 12-tester pass) or writes their own steps, sets a price per step and locks the budget as Fiber hold invoices paid from their own browser wallet; the money stays a pending payment in the builder's own channel.
 - A tester joins with a passkey; a Fiber node starts in their browser with keys derived from the passkey and opens a channel to Proba's hub.
 - Each step needs evidence (a screen recording, the preimage of a payment made in the app, a daily device check, or a reproducible bug). The builder approves or rejects with a fixed reason; most steps are approved automatically when their review window ends.
 - An approved step is paid by Proba's hub to an invoice the tester's own node issued, whose description carries the evidence hash; the receipt shows the payment hash and the preimage that proves it.
 - At close, unused tranches are cancelled and the unused part of a settled tranche is refunded to the builder.
 - Policy enforced in code: no step may reward a rating, a review, a follow or a public install.
-Use get_live_stats for live numbers, get_campaign and get_public_report for any public campaign (slugs appear in get_live_stats under recent), get_step_rules for the rules, and verify_preimage to check a receipt yourself.`;
+- A builder can put a campaign on the public list of open campaigns, with up to 5 tags, or share it by link only.
+Use find_campaigns for campaigns that take testers now, get_live_stats for live numbers, get_campaign and get_public_report for any public campaign by its slug, get_step_rules for the rules, and verify_preimage to check a receipt yourself.`;
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const notFound = (what: string) => ({ isError: true, content: [{ type: "text" as const, text: `${what} not found, or not public.` }] });
@@ -61,6 +63,26 @@ function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool("get_step_rules", { title: "Step rules and templates", description: "Every step kind with its evidence, reviewer, appeal rule and automatic-approval window, and the campaign templates.", annotations: readOnly }, async () =>
     json({ steps: STEP_RULES, templates: TEMPLATES, policy: "No step may reward a rating, a review, a public install, a follow, a like or a repost, or ask a tester for a password, a seed phrase, a private key, a card number or an identity document." }),
+  );
+
+  server.registerTool(
+    "find_campaigns",
+    {
+      title: "Open campaigns on the public list",
+      description: "Campaigns that take testers right now: what each pays, its steps, the proof it asks for, places left and tags, with the categories and tags in use. Campaigns their builder shares by link only are not here.",
+      inputSchema: {
+        q: z.string().max(60).optional().describe("Words in the title, the app's address, a step or a tag"),
+        group: z.enum(TAG_GROUP_IDS as [TagGroup, ...TagGroup[]]).optional().describe("Category"),
+        tag: z.string().max(200).optional().describe("One or more tags, comma-separated"),
+        proof: z.enum(PROOF_TYPES).optional().describe("What testers hand in"),
+        device: z.enum(["phone", "desktop"]).optional().describe("Can be done on this device from start to end"),
+        min: z.number().min(0).max(10_000).optional().describe("Pays at least this many dollars per tester"),
+        sort: z.enum(MARKET_SORTS).optional(),
+        offset: z.number().int().min(0).max(10_000).optional(),
+      },
+      annotations: readOnly,
+    },
+    async (filters) => json(await market(ctx, MarketQuery.parse(filters), null, new Date())),
   );
 
   server.registerTool(

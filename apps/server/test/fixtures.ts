@@ -24,13 +24,14 @@ import { testerRoutes } from "../src/http/routes/tester.js";
 import { evidenceRoutes } from "../src/http/routes/evidence.js";
 import { reportRoutes } from "../src/http/routes/reports.js";
 import { opsRoutes } from "../src/http/routes/ops.js";
+import { marketRoutes } from "../src/http/routes/market.js";
 import type { RouteModule } from "../src/http/app.js";
 import type { PaymentSteps } from "../src/services/funding.js";
 import type { MediaTool } from "../src/services/media.js";
 import type { PushSender } from "../src/services/push.js";
 
 export const CKB = 100_000_000n;
-export const ALL_ROUTES: RouteModule[] = [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, opsRoutes];
+export const ALL_ROUTES: RouteModule[] = [campaignRoutes, testerRoutes, evidenceRoutes, reportRoutes, opsRoutes, marketRoutes];
 
 export interface User {
   accountId: string;

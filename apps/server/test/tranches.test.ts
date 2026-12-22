@@ -7,7 +7,7 @@ import { PayoutService } from "../src/services/payouts.js";
 import { TrancheService, holdPlan, sha256Hex } from "../src/services/tranches.js";
 import { SecretBox } from "../src/services/secrets.js";
 import { registerNode } from "../src/services/nodes.js";
-import { verifyLedger } from "../src/services/ledger.js";
+import { appendLedger, verifyLedger } from "../src/services/ledger.js";
 import { campaignBudget } from "../src/services/budget.js";
 
 const CKB = 100_000_000n;
@@ -264,6 +264,100 @@ describe("tranche service", () => {
     expect((await trancheRows(c.id))[0]!.status).toBe("failed");
     const alert = await h.db.selectFrom("ops_alert").selectAll().where("kind", "=", "tranche_lost").executeTakeFirst();
     expect(alert?.message).toContain("Tranche 1");
+  });
+
+  it("does not call a hold lost that was cancelled while the watcher was looking at it", async () => {
+    const c = await campaign(100n, 4);
+    const ts = await tranches.requestTranches(c.id, builderId, 2);
+    for (const t of ts) receive(t);
+    await tranches.watch();
+    await h.db.updateTable("campaign").set({ status: "closing", finalizing_at: new Date() }).where("id", "=", c.id).execute();
+    // The watcher has read its rows as received; the campaign closes before it asks the hub about them.
+    const ask = h.hub.getInvoiceStatus.bind(h.hub);
+    const spy = vi.spyOn(h.hub, "getInvoiceStatus").mockImplementationOnce(async (hash) => {
+      await tranches.finalize(c.id);
+      return ask(hash);
+    });
+    await tranches.watch();
+    spy.mockRestore();
+    expect((await trancheRows(c.id)).map((r) => r.status)).toEqual(["cancelled", "cancelled"]);
+    const events = await h.db.selectFrom("ledger_event").select("type").where("campaign_id", "=", c.id).where("type", "in", ["tranche.lost", "tranche.cancelled"]).execute();
+    expect(events.map((e) => e.type)).toEqual(["tranche.cancelled", "tranche.cancelled"]);
+    const alerts = await h.db.selectFrom("ops_alert").select("id").where("kind", "=", "tranche_lost").where("message", "like", `%${c.id}%`).execute();
+    expect(alerts).toHaveLength(0);
+  });
+
+  /** A closing campaign with one 200 CKB hold, 100 CKB of it paid out, whose builder's channel closed before the settle completed. */
+  async function settlingOnChain() {
+    const c = await campaign(100n, 2);
+    const [t] = await tranches.requestTranches(c.id, builderId, 1);
+    receive(t!);
+    await tranches.watch();
+    await approvedPayout(c.id, 100n);
+    await payouts.settle();
+    h.hub.offlinePayers.add(t!.payment_hash);
+    await h.db.updateTable("campaign").set({ status: "closing", finalizing_at: new Date() }).where("id", "=", c.id).execute();
+    await tranches.finalize(c.id);
+    h.hub.dropHold(t!.payment_hash);
+    const refunds = () => h.db.selectFrom("payout").select("amount_shannons").where("campaign_id", "=", c.id).where("kind", "=", "refund").execute();
+    const openAlerts = () => h.db.selectFrom("ops_alert").select("kind").where("message", "like", `%${c.id}%`).where("resolved_at", "is", null).execute();
+    return { c, t: t!, refunds, openAlerts, status: async () => (await trancheRows(c.id))[0]!.status };
+  }
+
+  it("waits for a settle the hub collects on chain after the builder's channel closed, then refunds the rest", async () => {
+    const x = await settlingOnChain();
+    await tranches.watch();
+    expect(await x.status()).toBe("settling");
+    expect(await x.refunds()).toHaveLength(0);
+    h.hub.completeSettlement(x.t.payment_hash); // the hub's claim is on chain
+    await tranches.watch();
+    expect(await x.status()).toBe("settled");
+    expect((await x.refunds()).map((r) => r.amount_shannons)).toEqual([100n * CKB]);
+    expect(await x.openAlerts()).toHaveLength(0);
+  });
+
+  it("gives up a settle a day after the hold ran out, and still counts and refunds money that comes later", async () => {
+    const x = await settlingOnChain();
+    await h.db.updateTable("tranche").set({ tlc_expiry_at: new Date(Date.now() - 25 * 3_600_000) }).where("id", "=", x.t.id).execute();
+    await tranches.watch();
+    expect(await x.status()).toBe("failed");
+    expect((await x.openAlerts()).map((a) => a.kind)).toEqual(["tranche_lost"]);
+    expect(await tranches.recoverLate()).toBe(0);
+    h.hub.completeSettlement(x.t.payment_hash);
+    expect(await tranches.recoverLate()).toBe(1);
+    expect(await x.status()).toBe("settled");
+    expect((await x.refunds()).map((r) => r.amount_shannons)).toEqual([100n * CKB]);
+    expect(await x.openAlerts()).toHaveLength(0);
+    expect(await tranches.recoverLate()).toBe(0);
+    expect(await verifyLedger(h.db, x.c.id)).toBeNull();
+  });
+
+  it("tells the operator when money comes in after the builder's one refund went out", async () => {
+    const x = await settlingOnChain();
+    await h.db.updateTable("tranche").set({ tlc_expiry_at: new Date(Date.now() - 25 * 3_600_000) }).where("id", "=", x.t.id).execute();
+    await tranches.watch();
+    await h.db.transaction().execute((tx) => payouts.createPayout(tx, { campaignId: x.c.id, submissionId: null, kind: "refund", payeeAccountId: builderId, payeePubkey: BUILDER_NODE, amount: 30n * CKB, description: "earlier refund", invoice: null }));
+    h.hub.completeSettlement(x.t.payment_hash);
+    await tranches.recoverLate();
+    expect(await x.refunds()).toHaveLength(1);
+    const alert = await h.db.selectFrom("ops_alert").select(["message"]).where("kind", "=", "refund_short").where("message", "like", `%${x.c.id}%`).executeTakeFirst();
+    expect(alert?.message).toContain("70 CKB");
+  });
+
+  it("writes to the ledger without a deadlock while somebody changes the campaign", async () => {
+    const c = await campaign(100n, 2);
+    let payment: Promise<unknown> | undefined;
+    // Whoever changes a campaign holds its row and then writes to its ledger; a payout or a hold writes there directly.
+    await h.db.transaction().execute(async (tx) => {
+      await tx.selectFrom("campaign").select("id").where("id", "=", c.id).forUpdate().execute();
+      payment = h.db.transaction().execute((other) => appendLedger(other, { campaignId: c.id, type: "test.payment" }));
+      await new Promise((r) => setTimeout(r, 200));
+      await appendLedger(tx, { campaignId: c.id, type: "test.change" });
+    });
+    await payment;
+    const rows = await h.db.selectFrom("ledger_event").select("type").where("campaign_id", "=", c.id).orderBy("seq").execute();
+    expect(rows.map((r) => r.type)).toEqual(["test.change", "test.payment"]);
+    expect(await verifyLedger(h.db, c.id)).toBeNull();
   });
 
   it("never records a settle of a cancelled invoice as a settlement", async () => {

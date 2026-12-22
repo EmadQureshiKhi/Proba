@@ -8,6 +8,7 @@ import "./styles/pages.css";
 import "./styles/landing.css";
 import "./styles/builder.css";
 import "./styles/tester.css";
+import "./styles/market.css";
 import { App } from "./app/App";
 import { loadPasskeyApi } from "./auth/ceremony";
 import { loadWalletFactory } from "./wallet/create";

@@ -8,8 +8,11 @@ import { NotFound } from "../pages/NotFound";
 
 const named = <T, K extends keyof T>(loader: () => Promise<T>, name: K) => lazy(async () => ({ default: (await loader())[name] as unknown as ComponentType }));
 
+const Market = named(() => import("../pages/Market"), "Market");
 const HowItRuns = named(() => import("../pages/HowItRuns"), "HowItRuns");
 const OpsAppeals = named(() => import("../pages/OpsAppeals"), "OpsAppeals");
+const OpsCampaigns = named(() => import("../pages/OpsCampaigns"), "OpsCampaigns");
+const OpsTags = named(() => import("../pages/OpsTags"), "OpsTags");
 const OpsRecordings = named(() => import("../pages/OpsRecordings"), "OpsRecordings");
 const BuilderHome = named(() => import("../pages/builder/BuilderHome"), "BuilderHome");
 const TemplatePicker = named(() => import("../pages/builder/TemplatePicker"), "TemplatePicker");
@@ -54,6 +57,7 @@ export const routes: RouteObject[] = [
       { path: "signup", element: <SignUp /> },
       { path: "signin", element: <SignIn /> },
       { path: "how-it-runs", element: <HowItRuns /> },
+      { path: "campaigns", element: <Market /> },
       { path: "mocked", element: <Navigate to="/how-it-runs" replace /> },
       { path: "build", element: builder(<BuilderHome />) },
       { path: "build/new", element: builder(<TemplatePicker />) },
@@ -77,6 +81,8 @@ export const routes: RouteObject[] = [
       { path: "r/:slug", element: <Report /> },
       { path: "ops", element: <RequireRole role="operator">{<Ops />}</RequireRole> },
       { path: "ops/appeals", element: <RequireRole role="operator">{<OpsAppeals />}</RequireRole> },
+      { path: "ops/campaigns", element: <RequireRole role="operator">{<OpsCampaigns />}</RequireRole> },
+      { path: "ops/tags", element: <RequireRole role="operator">{<OpsTags />}</RequireRole> },
       { path: "ops/recordings", element: <RequireRole role="operator">{<OpsRecordings />}</RequireRole> },
       { path: "*", element: <NotFound /> },
     ],
