@@ -5,7 +5,7 @@
  */
 import { payoutDescription, sha256Hex } from "@proba/shared";
 import { api, type HubInfo } from "../api/client";
-import { WalletNode, sleep } from "../wallet/node";
+import { ChannelGaveUpError, reopenDelayMs, WalletNode, sleep } from "../wallet/node";
 import { bytesToHex, hexToBytes, randomBytes } from "../wallet/hex";
 import { acquireNodeLock } from "../wallet/leader";
 
@@ -81,19 +81,29 @@ export async function setup(): Promise<SetupTimings> {
       await sleep(1500);
     }
     timings.msToSponsorCommitted = ms();
-    // The node's wallet may need a moment to see the new cell; retry the open on "not enough" errors.
-    for (let i = 0; ; i++) {
+    for (let attempt = 1; ; attempt++) {
+      const before = new Set((await node.openings()).map((c) => c.channelId));
+      // The node's wallet may need a moment to see the new cell; retry the open on "not enough" errors.
+      for (let i = 0; ; i++) {
+        try {
+          await node.openChannelToHub(CHANNEL_FUNDING);
+          break;
+        } catch (err) {
+          if (i >= 20) throw err;
+          note(`open_channel retry: ${(err as Error).message}`);
+          await sleep(3000);
+        }
+      }
+      timings.msToChannelOpenSent ??= ms();
       try {
-        await node.openChannelToHub(CHANNEL_FUNDING);
+        await node.waitChannelReady(300_000, (s) => timings.channelStates.push(`${ms()}ms ${s}`), { before });
         break;
       } catch (err) {
-        if (i >= 20) throw err;
-        note(`open_channel retry: ${(err as Error).message}`);
-        await sleep(3000);
+        if (!(err instanceof ChannelGaveUpError) || attempt >= 8) throw err;
+        note(`channel opened again: ${err.detail ?? "the hub gave up"}`);
+        await sleep(reopenDelayMs(attempt));
       }
     }
-    timings.msToChannelOpenSent = ms();
-    await node.waitChannelReady(300_000, (s) => timings.channelStates.push(`${ms()}ms ${s}`));
   }
   timings.msToChannelReady = ms();
   await api("/api/me/presence", { method: "POST" });

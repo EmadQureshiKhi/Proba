@@ -76,21 +76,27 @@ export function secondsBetween(fromIso: string | null | undefined, toIso: string
   return Math.max(0, (b - a) / 1000);
 }
 
-const dtFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// Day and clock are put together here: asked for both at once, Safari writes "22 Dec at 18:01" and other browsers "22 Dec, 18:01".
+const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const clockFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const secondsFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const dFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 /** "13 Dec, 14:05:22" in the viewer's time zone. */
 export function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "-" : dtFmt.format(d);
+  return Number.isNaN(d.getTime()) ? "-" : `${dayFmt.format(d)}, ${secondsFmt.format(d)}`;
 }
-
-const whenFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** "26 Dec, 14:05": a moment to plan around, where seconds would only be noise. */
 export function fmtWhen(iso: string): string {
-  return whenFmt.format(new Date(iso));
+  return `${dayFmt.format(new Date(iso))}, ${fmtClock(iso)}`;
+}
+
+/** "14:05": for something that is over within hours. */
+export function fmtClock(iso: string): string {
+  return clockFmt.format(new Date(iso));
 }
 
 export function fmtDate(iso: string | null | undefined): string {

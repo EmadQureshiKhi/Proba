@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ckbForUsd, clockLabel, demoHours, fmtCkb, fmtDuration, fmtLatency, fmtRelative, fmtTimer, fmtUsd, fmtUsdFromShannons, hoursLabel, initials, occurrenceLabel, secondsBetween, shortHash } from "./format";
+import { ckbForUsd, clockLabel, demoHours, fmtCkb, fmtClock, fmtDateTime, fmtDuration, fmtLatency, fmtRelative, fmtTimer, fmtUsd, fmtUsdFromShannons, fmtWhen, hoursLabel, initials, occurrenceLabel, secondsBetween, shortHash } from "./format";
 
 const RATE = 0.00122651;
 
@@ -31,6 +31,16 @@ describe("money", () => {
 });
 
 describe("time", () => {
+  it("writes a date the same way in every browser", () => {
+    // Local time, as the viewer reads it.
+    const iso = new Date(2026, 11, 22, 18, 1, 5).toISOString();
+    expect(fmtWhen(iso)).toBe("22 Dec, 18:01");
+    expect(fmtDateTime(iso)).toBe("22 Dec, 18:01:05");
+    expect(fmtClock(iso)).toBe("18:01");
+    expect(fmtClock(new Date(2026, 11, 22, 0, 5).toISOString())).toBe("00:05");
+    expect(fmtDateTime(null)).toBe("-");
+    expect(fmtDateTime("nonsense")).toBe("-");
+  });
   it("formats a recording timer", () => {
     expect(fmtTimer(7)).toBe("0:07");
     expect(fmtTimer(65.9)).toBe("1:05");

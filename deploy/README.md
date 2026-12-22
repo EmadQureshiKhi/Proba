@@ -19,6 +19,7 @@ Hub RPC stays on 127.0.0.1; only Caddy listens publicly (80 and 443).
 - `pnpm proba status` shows nodes, balances and sponsor pools.
 - `ffmpeg` (installed by `provision.sh`) measures recordings and makes the copies browsers play; new files are refused while less than `PROBA_DISK_RESERVE_GB` (3 by default) of disk is free, and the Ops screen warns at three times that.
 - Every new wallet's channel takes the hub's auto-accept amount (6,000 testnet CKB) from the hub's on-chain wallet.
+- One channel uses up one of the hub's cells until the next block, so the server keeps the hub's testnet CKB in `PROBA_HUB_CELLS` cells (8) that can each fund one; on mainnet it leaves them alone unless you set it.
   The Ops screen shows how many channels the hub can still fund; below that, new top-ups are refused with a pointer to the custodial wallet.
   Top up from the treasury with `cd apps/server && npx tsx src/cli/transfer.ts hub 6200 <cells>` (no hub restart needed).
 

@@ -15,10 +15,32 @@ export interface NodeKeys {
   ckbKey: Uint8Array;
 }
 
+/** What the hub says about this wallet's channels while one is opening. */
+export interface HubSide {
+  /** Channels the hub has with this wallet, in any state but closed. */
+  channelIds: ReadonlySet<string>;
+  /** False once the hub's own wallet is empty. */
+  fundsNewChannels: boolean;
+}
+
 export type InvoiceStatus = "Open" | "Cancelled" | "Expired" | "Received" | "Paid";
 
 /** Channel states before the funding transaction is signed: abandoning one here moves no money. */
-const NEGOTIATING = new Set(["NegotiatingFunding", "CollaboratingFundingTx", "SigningCommitment"]);
+export const NEGOTIATING: ReadonlySet<string> = new Set(["NegotiatingFunding", "CollaboratingFundingTx", "SigningCommitment"]);
+
+/**
+ * The opening ended with no channel and no money moved: the hub's coins were all in use for a moment (somebody else
+ * opened a channel in the same block), or the page was reloaded while the two were still agreeing. Open another one.
+ */
+export class ChannelGaveUpError extends Error {
+  constructor(readonly detail: string | null = null) {
+    super("Your payment channel could not be opened just now.");
+    this.name = "ChannelGaveUpError";
+  }
+}
+
+/** How long to wait before opening again: the hub's coins come back with the next block or two. `chance` keeps a crowd from asking in step. */
+export const reopenDelayMs = (attempt: number, chance = Math.random()): number => Math.min(6000 + attempt * 4000, 30_000) + Math.round(chance * 6000);
 
 export class ChannelNotFundedError extends Error {
   constructor() {
@@ -112,7 +134,19 @@ export class WalletNode {
   }
 
   async channels(): Promise<ChannelView[]> {
-    const res = (await this.node().listChannels({ pubkey: this.hub.pubkey } as never)) as unknown as { channels: Array<Record<string, unknown>> };
+    return this.list({});
+  }
+
+  /**
+   * Channels still opening, and those that failed to (Closed, with the reason). A channel is only here, not in
+   * `channels`, until the hub's first answer, and again after either side gave up on it.
+   */
+  async openings(): Promise<ChannelView[]> {
+    return this.list({ only_pending: true });
+  }
+
+  private async list(filter: { only_pending?: true }): Promise<ChannelView[]> {
+    const res = (await this.node().listChannels({ pubkey: this.hub.pubkey, ...filter } as never)) as unknown as { channels: Array<Record<string, unknown>> };
     return res.channels.map((c) => ({
       channelId: String(c.channel_id),
       peerPubkey: String(c.pubkey ?? ""),
@@ -164,41 +198,51 @@ export class WalletNode {
   }
 
   /**
-   * Wait for ChannelReady. Past `stallMs` with no channel beyond negotiation, ask `hubCannotFund` (at most every
-   * 30 s): only when the server confirms the hub's wallet is dry are negotiating channels abandoned (nothing was
-   * broadcast yet) and ChannelNotFundedError thrown. A slow but funded hub, such as during a wave of sign-ups,
-   * is simply waited for.
+   * Wait for ChannelReady on a channel that is not in `before` (the ids that existed when it was opened).
+   *
+   * An opening that ends without a channel is noticed within seconds: it leaves the list of open channels, and
+   * ChannelGaveUpError says so. One that hangs is not given up on time alone, because a crowd of sign-ups makes a healthy one
+   * slow: past `stallMs`, `askHub` tells (at most every 20 s) whether the hub still has it, and whether the hub's wallet
+   * can fund channels at all. Nothing was broadcast yet in either case, so dropping it here moves no money.
    */
   async waitChannelReady(
     timeoutMs = 240_000,
     onState?: (s: string) => void,
-    opts: { stallMs?: number; hubCannotFund?: () => Promise<boolean> } = {},
+    opts: { stallMs?: number; askHub?: () => Promise<HubSide>; before?: ReadonlySet<string> } = {},
   ): Promise<ChannelView> {
     const started = Date.now();
     const deadline = started + timeoutMs;
-    const stallMs = opts.stallMs ?? 90_000;
+    const stallMs = opts.stallMs ?? 45_000;
+    const ours = (c: ChannelView) => !opts.before?.has(c.channelId);
     let last = "";
     let askedAt = 0;
+    let missing = 0;
     while (Date.now() < deadline) {
-      const chans = await this.channels();
+      let chans = (await this.channels()).filter(ours);
       const ready = chans.find((c) => c.stateName === "ChannelReady");
       if (ready) return ready;
-      const state = chans.map((c) => c.stateName).join(",") || "none";
-      if (state !== last) onState?.((last = state));
-      const open = chans.filter((c) => c.stateName !== "Closed");
-      const stalled = open.every((c) => NEGOTIATING.has(c.stateName)) && Date.now() - started > stallMs;
-      if (stalled && opts.hubCannotFund && Date.now() - askedAt > 30_000) {
+      let open = chans.filter((c) => c.stateName !== "Closed");
+      if (open.length === 0) {
+        chans = (await this.openings()).filter(ours);
+        open = chans.filter((c) => c.stateName !== "Closed");
+      }
+      // Three looks in a row: a channel changes lists when the hub answers, and that is not one step.
+      missing = open.length === 0 ? missing + 1 : 0;
+      if (missing >= 3) throw new ChannelGaveUpError(chans.findLast((c) => c.failureDetail)?.failureDetail ?? null);
+      const state = open.map((c) => c.stateName).join(",");
+      if (state && state !== last) onState?.((last = state));
+      const stalled = open.length > 0 && open.every((c) => NEGOTIATING.has(c.stateName)) && Date.now() - started > stallMs;
+      if (stalled && opts.askHub && Date.now() - askedAt > 20_000) {
         askedAt = Date.now();
-        if (await opts.hubCannotFund().catch(() => false)) {
+        const hub = await opts.askHub().catch(() => null);
+        if (hub && (!hub.fundsNewChannels || !open.some((c) => hub.channelIds.has(c.channelId)))) {
           for (const c of open) await this.abandonChannel(c.channelId).catch(() => undefined);
-          throw new ChannelNotFundedError();
+          throw hub.fundsNewChannels ? new ChannelGaveUpError("the hub no longer has it") : new ChannelNotFundedError();
         }
       }
-      const failed = chans.find((c) => c.failureDetail);
-      if (failed && !chans.some((c) => c.stateName !== "Closed")) throw new Error(`channel open failed: ${failed.failureDetail}`);
       await sleep(1000);
     }
-    throw new Error("channel did not become ready in time");
+    throw new Error("Your payment channel did not open in time. Press Retry to open it again.");
   }
 
   /**

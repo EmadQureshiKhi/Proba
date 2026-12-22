@@ -3,14 +3,17 @@
  * Run the mock dev server first:  cd apps/web && VITE_PROBA_MOCK=1 PROBA_WEB_PORT=42050 PROBA_API_PORT=42059 npx vite
  * Then:  npx tsx apps/web/e2e/screens.ts [filter,filter...]
  * Output: apps/web/e2e/screenshots/<width>/<name>.png (git-ignored).
+ * PROBA_BROWSER=webkit|firefox takes them in another engine, into screenshots/<engine>/<width>.
  */
-import { chromium, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, devices, firefox, webkit, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
-const OUT = join(dirname(fileURLToPath(import.meta.url)), "screenshots");
+const ENGINE = (process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox";
+const OUT = join(dirname(fileURLToPath(import.meta.url)), "screenshots", ENGINE === "chromium" ? "" : ENGINE);
+const PHONE = ENGINE === "webkit" ? devices["iPhone 14"]!.userAgent : "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 /** Optional comma-separated name filters, e.g. "builder,card-full". */
 const filters = (process.argv[2] ?? "").split(",").filter(Boolean);
 
@@ -1126,9 +1129,10 @@ async function run(browser: Browser) {
       const ctx = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
         deviceScaleFactor: vp.mobile ? 2 : 1,
-        isMobile: vp.mobile,
+        // Firefox has no phone mode; the width is what counts there.
+        ...(ENGINE === "firefox" ? {} : { isMobile: vp.mobile }),
         hasTouch: vp.mobile,
-        userAgent: vp.mobile ? "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36" : undefined,
+        userAgent: vp.mobile && ENGINE !== "firefox" ? PHONE : undefined,
         reducedMotion: "reduce",
       });
       const page = await ctx.newPage();
@@ -1160,7 +1164,7 @@ async function run(browser: Browser) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await { chromium, webkit, firefox }[ENGINE].launch();
 try {
   await run(browser);
 } finally {

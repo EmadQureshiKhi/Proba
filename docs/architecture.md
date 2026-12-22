@@ -30,6 +30,7 @@ Every number below was measured on CKB testnet with fnn v0.10.1 and fiber-js 0.1
 3. Proba sends a one-time testnet top-up (600 CKB for testers, 5,000 CKB for builders) from pre-split treasury cells.
    Its transaction hash is stored before it is sent, so a lost answer is looked up on the chain and never answered with a second top-up.
 4. The node opens a private channel to the hub (500 CKB for testers); the hub auto-accepts and adds 6,000 CKB on its side, which is the tester's inbound liquidity.
+   When the hub's coins are all in use for a moment, the wallet notices within seconds and opens again by itself.
 
 Measured: link to a ready receiving channel took 122 s for one fresh profile and about 186 s with three in parallel; most of it is waiting for the funding transaction to confirm.
 The tester starts step 1 while this runs in the background.

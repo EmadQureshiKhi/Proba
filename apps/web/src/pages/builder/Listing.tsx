@@ -40,8 +40,13 @@ export function withTyped(tags: string[], typed: string): { tags: string[]; prob
   return problem ? { tags, problem } : { tags: toTags([...tags, typed]).map((t) => t.label), problem: null };
 }
 
+/** What is wrong with the typed tag, found while saving. A new object each time, so that the same words are shown again. */
+interface TagTrouble {
+  message: string;
+}
+
 /** `typed` holds what is in the tag field and not added yet, for whoever saves the form. */
-export function ListingFields({ value, typed, onChange }: { value: ListingValue; typed: RefObject<string>; onChange: (patch: Partial<ListingValue>) => void }) {
+export function ListingFields({ value, typed, trouble, onChange }: { value: ListingValue; typed: RefObject<string>; trouble?: TagTrouble | null; onChange: (patch: Partial<ListingValue>) => void }) {
   const name = useId();
   return (
     <div className="stack stack-4">
@@ -64,18 +69,21 @@ export function ListingFields({ value, typed, onChange }: { value: ListingValue;
           </label>
         </div>
       </fieldset>
-      <TagInput tags={value.tags} typed={typed} onChange={(tags) => onChange({ tags })} />
+      <TagInput tags={value.tags} typed={typed} trouble={trouble} onChange={(tags) => onChange({ tags })} />
     </div>
   );
 }
 
-function TagInput({ tags, typed, onChange }: { tags: string[]; typed: RefObject<string>; onChange: (tags: string[]) => void }) {
+function TagInput({ tags, typed, trouble, onChange }: { tags: string[]; typed: RefObject<string>; trouble?: TagTrouble | null; onChange: (tags: string[]) => void }) {
   const id = useId();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     typed.current = text;
   }, [typed, text]);
+  useEffect(() => {
+    if (trouble) setError(trouble.message);
+  }, [trouble]);
   // Adding a tag moves what is below, so leaving the field by pressing a button waits until that press is done.
   const latest = useRef(add);
   latest.current = add;
@@ -222,6 +230,7 @@ function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; 
   const [was, setWas] = useState(open);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [trouble, setTrouble] = useState<TagTrouble | null>(null);
   const toast = useToast();
   // Opened again: start from what the campaign has now.
   if (was !== open) {
@@ -229,12 +238,14 @@ function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; 
     if (open) {
       setValue(from());
       setError(null);
+      setTrouble(null);
     }
   }
   async function save() {
     const { tags, problem } = withTyped(value.tags, typed.current);
-    setError(problem);
-    if (problem) return;
+    setError(null);
+    // Said once, at the field.
+    if (problem) return setTrouble({ message: problem });
     setBusy(true);
     try {
       onChange(await api.update(c.id, { listed: value.listed, tags }));
@@ -263,7 +274,7 @@ function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; 
         </>
       }
     >
-      <ListingFields key={String(open)} value={value} typed={typed} onChange={(patch) => setValue((v) => ({ ...v, ...patch }))} />
+      <ListingFields key={String(open)} value={value} typed={typed} trouble={trouble} onChange={(patch) => setValue((v) => ({ ...v, ...patch }))} />
       <p className="small ink-2">Testers who joined already keep their place either way.</p>
       {error ? (
         <div className="form-error" role="alert">

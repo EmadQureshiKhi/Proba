@@ -191,6 +191,13 @@ export class FakeHub implements HubFiber {
     return [...this.onlinePeers].map((pubkey) => ({ pubkey, address: "/fake" }));
   }
 
+  async abandonChannel(channelId: string): Promise<void> {
+    const [key, c] = [...this.channels].find(([, x]) => x.channelId === channelId) ?? [];
+    if (!c) throw new RpcRemoteError("abandon_channel", -32000, `Channel ${channelId} not found`);
+    if (!["NegotiatingFunding", "CollaboratingFundingTx", "SigningCommitment"].includes(c.stateName)) throw new RpcRemoteError("abandon_channel", -32000, `Channel ${channelId} is in state ${c.stateName}, cannot be abandoned`);
+    this.channels.delete(key!);
+  }
+
   readonly closed: Array<{ channelId: string; force: boolean }> = [];
   async closeChannel(channelId: string, force: boolean): Promise<void> {
     this.closed.push({ channelId, force });

@@ -13,8 +13,9 @@
  *   market:  the public list filtered and shared by its address; a builder tags a funded campaign without touching the
  *            holds and takes one off the list; a report, an operator's decision and what everybody reads of it
  * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market]
+ * PROBA_BROWSER=webkit|firefox walks them in another engine.
  */
-import { chromium, expect, type Page } from "@playwright/test";
+import { chromium, expect, firefox, webkit, type Page } from "@playwright/test";
 
 const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
 
@@ -457,6 +458,8 @@ async function market(page: Page) {
   const inDialog = page.getByRole("dialog");
   await inDialog.getByRole("textbox", { name: "Tags" }).fill("rate us 5 stars");
   await inDialog.getByRole("button", { name: "Save" }).click();
+  // Said once, also after the field was left.
+  await page.waitForTimeout(300);
   await expect(inDialog.getByRole("alert")).toContainText("is not a tag Proba allows");
   await inDialog.getByRole("textbox", { name: "Tags" }).fill("puzzle");
   await inDialog.getByRole("button", { name: "Save" }).click();
@@ -523,7 +526,7 @@ async function market(page: Page) {
   console.log("market: tags merged and removed");
 }
 
-const browser = await chromium.launch();
+const browser = await { chromium, webkit, firefox }[(process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox"].launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));

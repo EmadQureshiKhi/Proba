@@ -9,7 +9,7 @@ import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { clearClaimDraft, loadClaimDraft, saveClaimDraft, type ProofValue, type ProofValues } from "../../lib/claimDraft";
-import { fmtDuration, fmtLatency, fmtRelative, fmtWhen, hoursLabel, occurrenceLabel, secondsBetween, toBig } from "../../lib/format";
+import { fmtClock, fmtDuration, fmtLatency, fmtRelative, fmtWhen, hoursLabel, occurrenceLabel, secondsBetween, toBig } from "../../lib/format";
 import { deviceKind } from "../../lib/recorder";
 import { canIssueInvoices } from "../../wallet/phases";
 import { ReminderOffer } from "../../ui/Reminders";
@@ -557,7 +557,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
                 <section className="card">
                   <div className="card-head">
                     <h2 className="section-title">{step.kind === "make_payment" ? "Pay the app" : step.kind === "daily_open" ? "Today's open" : "Your recording"}</h2>
-                    <span className="xsmall muted">{claim.frozenLeftS != null || late ? until : `Reserved until ${fmtWhen(claim.expiresAt).split(", ")[1]}`}</span>
+                    <span className="xsmall muted">{claim.frozenLeftS != null || late ? until : `Reserved until ${fmtClock(claim.expiresAt)}`}</span>
                   </div>
                   <div className="card-body">
                     {needsRecording && rule.recording ? (

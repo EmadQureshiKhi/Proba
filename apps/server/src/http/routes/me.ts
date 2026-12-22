@@ -11,6 +11,7 @@ import { ckbClient } from "../../ckb/l1.js";
 import { appendLedger } from "../../services/ledger.js";
 import { sql } from "../../db/index.js";
 import { InvoiceRejected } from "../../services/payouts.js";
+import { isNegotiating } from "../../services/hub-openings.js";
 import { closeChannels } from "../../services/recovery.js";
 
 /** Each side of a Fiber channel keeps 100 CKB in reserve; a close returns it with the balance. */
@@ -200,7 +201,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     // forfeit: no backup; the owner accepts that the old balance stays locked.
     const body = z.union([z.object({ confirm: z.literal(true), restore: z.literal(true) }), z.object({ confirm: z.literal(true), forfeit: z.literal(true) })]).parse(req.body ?? {});
     const restore = "restore" in body;
-    const open = (await ctx.hub.listChannels({ pubkey: node.pubkey })).filter((c) => c.stateName !== "Closed" && c.stateName !== "ShuttingDown");
+    const open = (await ctx.hub.listChannels({ pubkey: node.pubkey })).filter((c) => c.stateName !== "Closed" && c.stateName !== "ShuttingDown" && !isNegotiating(c));
     if (open.length === 0) return { closing: 0, strandedShannons: "0", restoring: restore };
     if (restore) {
       const backed = await ctx.db.selectFrom("channel_backup").select("channel_id").where("node_id", "=", node.id).where("channel_id", "in", open.map((c) => c.channelId)).execute();

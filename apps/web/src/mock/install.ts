@@ -52,6 +52,8 @@ function playNotifications(mode: NonNullable<typeof settings.push>): void {
     if (mode === "apple") Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1" });
     return;
   }
+  // Safari on an iPhone has none to stand in for.
+  if (!("Notification" in window)) return;
   let permission: NotificationPermission = mode === "on" ? "granted" : mode === "denied" ? "denied" : "default";
   let on = mode === "on";
   if (on) localStorage.setItem("proba.reminders.for", getDb().sessionId ?? "");

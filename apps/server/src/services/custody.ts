@@ -17,6 +17,7 @@ import type { HubFiber, PaymentState } from "../fiber/hub.js";
 import { FiberRpc, RpcRemoteError, sleep } from "../fiber/rpc.js";
 import { RpcHub, normalisePayment } from "../fiber/hub.js";
 import { badRequest, conflict } from "../http/errors.js";
+import { isNegotiating } from "./hub-openings.js";
 import { activeNode, retireNode } from "./nodes.js";
 
 /** Payout invoices the custody node issues stay payable this long. */
@@ -145,7 +146,7 @@ export class CustodyService {
     if (current) {
       const channels = await this.hub.listChannels({ pubkey: current.pubkey });
       const paidTo = await this.db.selectFrom("payout").select("id").where("payee_pubkey", "=", current.pubkey).where("status", "in", ["sending", "paid"]).executeTakeFirst();
-      if (channels.some((c) => c.stateName !== "Closed") || paidTo) {
+      if (channels.some((c) => c.stateName !== "Closed" && !isNegotiating(c)) || paidTo) {
         throw conflict("browser_wallet_exists", "This account already has a wallet with a payment channel in a browser. Open Proba there to use it.");
       }
     }

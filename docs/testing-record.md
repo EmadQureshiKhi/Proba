@@ -6,8 +6,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 595 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 138 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 601 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 148 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -33,7 +33,7 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 ## A second look at everything new (22 Dec)
 
 - Two independent reviews of pausing, late work, limits, reminders, custom steps, uploads and app confirmations looked for ways to lose money, work or time, and a third one read the fixes.
-- They confirmed that holds, payouts, payment proofs, app signatures, lock order and resumed uploads hold up, and led to 22 fixes, each with a test.
+- They confirmed that holds, payouts, payment proofs, app signatures, lock order and resumed uploads hold up, and led to 24 fixes.
 - An appeal that is won can always be paid: a rejected step keeps its money and place for a day, and a closing campaign waits for it.
 - Late work is no longer refused because of the tester's own reservation, and the page never promises more time than the campaign has.
 - A top-up whose answer is lost is looked up on the chain, never sent again.
@@ -43,6 +43,16 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - A reminder that could not be delivered is sent again when the notification service is back.
 - `journey-real.ts running` now ends with it on local testnet: a step rejected on the last day, a campaign that ended by itself and waited, an appeal after the end that the operator granted, and the payout on the tester's screen.
 - Looking at those screens showed that a builder's note with a rejection never reached the tester; it now stands under the reason.
+- Every new page was then opened in WebKit 26 and Firefox too, on a computer and at phone size, and the click-through journeys were walked in both.
+- That found a date that Safari writes differently, so a running step there did not say until when its pay is reserved, and a refused tag explained twice.
+
+## Everybody at once (22 Dec)
+
+- Finding: two of four people who joined in the same second waited six and a half minutes and then read "Setup stopped", although the hub held 290,000 testnet CKB.
+- Cause: a Fiber node spends a whole coin on each channel and gets its change back with the next block, so a hub with one or two large coins turns the third person down, and the wallet kept waiting for a channel that was already gone.
+- Fix: the wallet notices within seconds and opens again by itself, the server drops channels that were left half made (a closed page used to block one of the hub's coins for a day), and the hub keeps its testnet CKB in eight coins.
+- `journey-real.ts crowd` on local testnet: four people join in the same second and one of them reloads the page in the middle.
+- With a single coin on the hub all four wallets got ready without a click, after 119, 158, 206 and 253 s; with eight coins after 120 to 130 s, as fast as one person alone.
 
 ## The public list (22 Dec)
 

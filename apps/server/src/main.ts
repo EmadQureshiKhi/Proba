@@ -10,6 +10,8 @@ import { existsSync } from "node:fs";
 import { CKB, addressOf, balanceShannons, ckbClient, signerFor } from "./ckb/l1.js";
 import { keyPath, loadOrCreateKey, readKey } from "./ckb/keys.js";
 import { HubFunds } from "./services/hub-funds.js";
+import { HubCoins, dropStaleOpenings } from "./services/hub-openings.js";
+import { splitHubCells } from "./ckb/hub-cells.js";
 import { settleSponsorships } from "./services/nodes.js";
 import { retryChannelCloses } from "./services/recovery.js";
 import { buildApp } from "./http/app.js";
@@ -59,6 +61,7 @@ const ckb = ckbClient(env.PROBA_NETWORK, env.CKB_RPC_URL);
 // The hub's own on-chain wallet funds its side of new channels; watch it where the hub's key lives on this host.
 const hubAddress = existsSync(keyPath("hub")) ? await addressOf(ckb, readKey("hub")) : null;
 const hubFunds = hubAddress ? new HubFunds(() => balanceShannons(ckb, hubAddress), (BigInt(env.PROBA_HUB_AUTO_ACCEPT_CKB) + 100n) * CKB) : null;
+const hubCoins = hubFunds && env.PROBA_HUB_CELLS > 0 ? new HubCoins(db, hub, () => splitHubCells(signerFor(ckb, readKey("hub")), hubFunds.perChannel, env.PROBA_HUB_CELLS)) : null;
 await hubFunds?.refresh().catch(() => undefined);
 // The labelled sample merchant (our own fnn) is optional: without it, make_payment steps need a partner node.
 const merchantRpc = new FiberRpc(process.env.MERCHANT_RPC_URL ?? `http://127.0.0.1:${PORTS.merchantRpc}`);
@@ -139,6 +142,19 @@ if (env.PROBA_WORKERS === "1") {
     ...(custody ? [{ name: "custody-credits", everyMs: 5000, run: () => custody.refresh() }] : []),
     ...(demoFunder ? [{ name: "demo-funder", everyMs: 30_000, run: () => demoFunder.run() }] : []),
     ...(hubFunds ? [{ name: "hub-funds", everyMs: 60_000, run: () => hubFunds.refresh() }] : []),
+    { name: "stale-openings", everyMs: 30_000, run: () => dropStaleOpenings(hub, (msg, err) => app.log.error({ err }, msg)) },
+    ...(hubCoins
+      ? [
+          {
+            name: "hub-coins",
+            everyMs: 60_000,
+            run: async () => {
+              const tx = await hubCoins.run();
+              if (tx) app.log.info({ tx }, "the hub's CKB was split into more cells");
+            },
+          },
+        ]
+      : []),
   ]);
 }
 

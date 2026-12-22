@@ -109,6 +109,8 @@ export interface HubFiber {
   openChannel(p: { pubkey: string; fundingAmount: bigint; isPublic: boolean }): Promise<string>;
   /** Close a channel; force when the peer cannot cooperate (its node lost the channel's state). */
   closeChannel(channelId: string, force: boolean): Promise<void>;
+  /** Drop a channel whose funding transaction the hub has not signed; refused later than that. */
+  abandonChannel(channelId: string): Promise<void>;
 }
 
 const CHANNEL_STATES = ["NegotiatingFunding", "CollaboratingFundingTx", "SigningCommitment", "AwaitingTxSignatures", "AwaitingChannelReady", "ChannelReady", "ShuttingDown", "Closed", "Stale"];
@@ -332,6 +334,10 @@ export class RpcHub implements HubFiber {
 
   async connectPeer(address: string): Promise<void> {
     await this.rpc.call("connect_peer", [{ address }]);
+  }
+
+  async abandonChannel(channelId: string): Promise<void> {
+    await this.rpc.call("abandon_channel", [{ channel_id: channelId }]);
   }
 
   async closeChannel(channelId: string, force: boolean): Promise<void> {

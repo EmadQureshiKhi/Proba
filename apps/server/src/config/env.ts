@@ -51,6 +51,8 @@ const schema = z.object({
   PROBA_SPONSOR_PER_IP_DAY: z.coerce.number().int().min(1).optional(),
   /** The hub's side of each auto-accepted channel; must match the hub's fnn config. Default 6,000 testnet, 500 mainnet. */
   PROBA_HUB_AUTO_ACCEPT_CKB: z.coerce.number().int().min(0).optional(),
+  /** Cells to keep the hub's CKB in, so that this many channels can open in one block. Default 8 testnet, 0 (left alone) mainnet. */
+  PROBA_HUB_CELLS: z.coerce.number().int().min(0).max(50).optional(),
   /** HMAC secret for simulated Play Integrity attestations; generated per process when absent. */
   PROBA_ATTEST_SECRET: z.string().min(16).optional(),
   /** CKB/USD rate source frozen into new campaigns. */
@@ -62,17 +64,18 @@ const schema = z.object({
 });
 
 type Parsed = z.infer<typeof schema>;
-export type Env = Omit<Parsed, "CKB_RPC_URL" | "PROBA_HUB_AUTO_ACCEPT_CKB" | "PROBA_POLICY"> & {
+export type Env = Omit<Parsed, "CKB_RPC_URL" | "PROBA_HUB_AUTO_ACCEPT_CKB" | "PROBA_HUB_CELLS" | "PROBA_POLICY"> & {
   PROBA_NETWORK: Network;
   PROBA_POLICY: Network;
   CKB_RPC_URL: string;
   PROBA_HUB_AUTO_ACCEPT_CKB: number;
+  PROBA_HUB_CELLS: number;
 };
 
 /** Per-network defaults. */
-export const NETWORK_DEFAULTS: Record<Network, { ckbRpcUrl: string; hubAutoAcceptCkb: number }> = {
-  testnet: { ckbRpcUrl: "https://testnet.ckbapp.dev/", hubAutoAcceptCkb: 6000 },
-  mainnet: { ckbRpcUrl: "https://mainnet.ckbapp.dev/", hubAutoAcceptCkb: 500 },
+export const NETWORK_DEFAULTS: Record<Network, { ckbRpcUrl: string; hubAutoAcceptCkb: number; hubCells: number }> = {
+  testnet: { ckbRpcUrl: "https://testnet.ckbapp.dev/", hubAutoAcceptCkb: 6000, hubCells: 8 },
+  mainnet: { ckbRpcUrl: "https://mainnet.ckbapp.dev/", hubAutoAcceptCkb: 500, hubCells: 0 },
 };
 
 /** True when the origin's host can only be this machine: localhost, 127.0.0.1, ::1 or a *.localhost name. */
@@ -95,6 +98,8 @@ export function loadEnv(overrides: Record<string, string | undefined> = {}): Env
     PROBA_POLICY: policy,
     CKB_RPC_URL: parsed.CKB_RPC_URL ?? NETWORK_DEFAULTS[parsed.PROBA_NETWORK].ckbRpcUrl,
     PROBA_HUB_AUTO_ACCEPT_CKB: parsed.PROBA_HUB_AUTO_ACCEPT_CKB ?? NETWORK_DEFAULTS[policy].hubAutoAcceptCkb,
+    // Real CKB is never moved around by a job unless the operator asks for it.
+    PROBA_HUB_CELLS: parsed.PROBA_HUB_CELLS ?? NETWORK_DEFAULTS[parsed.PROBA_NETWORK].hubCells,
   };
   if (env.PROBA_LAB && env.PROBA_NETWORK === "mainnet") throw new Error("PROBA_LAB must not be enabled on mainnet");
   if (env.PROBA_LAB && env.NODE_ENV === "production") throw new Error("PROBA_LAB must not be enabled in production");

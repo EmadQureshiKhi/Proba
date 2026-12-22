@@ -24,7 +24,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom } from "./lab.js";
+import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom, rpc } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -2039,12 +2039,74 @@ async function market() {
   for (const x of [ctx, builderPage.ctx, visitor.ctx, op.ctx]) await x.close();
 }
 
+/**
+ * Four people join at the same second, and one of them reloads the page while the hub and the wallet are still agreeing
+ * on the channel. Every wallet has to get ready by itself: no error, no button to press, and nothing left behind on
+ * the hub. Hardest with one coin in the hub's wallet and PROBA_HUB_CELLS=0 on the API (nobody splits it).
+ */
+async function crowd() {
+  const step = {
+    kind: "custom",
+    title: "First look",
+    instructions: "Open the shop and look around.",
+    priceUsd: 0.1,
+    maxPerTester: 1,
+    custom: { doneRule: "The answer names one thing on the first screen.", proofs: [{ id: "p1", type: "text", label: "What did you see first?", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false },
+  };
+  const names = ["Crowd Ada", "Crowd Ben", "Crowd Cleo", "Crowd Dan"];
+  const c = await labCampaign({ template: "custom", title: "Journey: everybody at once", durationDays: 3, demoClock: false, testers: names.length, steps: [step] });
+  const people = await Promise.all(names.map((n) => profile(n.toLowerCase().replace(" ", "-"))));
+  const t0 = Date.now();
+  const at = () => `${Math.round((Date.now() - t0) / 1000)} s`;
+  const results = await Promise.allSettled(
+    people.map(async ({ page }, i) => {
+      const name = names[i]!;
+      await page.goto(`${BASE}/c/${c.slug}`);
+      await page.getByRole("link", { name: "Join with a passkey" }).click();
+      await page.getByLabel("Display name").fill(name);
+      await page.getByRole("button", { name: "Create passkey and continue" }).click();
+      await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+      let last = "";
+      let reloaded = i !== names.length - 1;
+      while (!(await page.locator("a.wallet-chip.ready").isVisible().catch(() => false))) {
+        const detail = (await page.locator(".sp-detail").first().innerText({ timeout: 500 }).catch(() => "")).replace(/\s+/g, " ");
+        if (detail && detail !== last) console.log(`  ${at()} ${name}: ${(last = detail)}`);
+        if (await page.getByText("Setup stopped").isVisible().catch(() => false)) {
+          const why = await page.locator("main").getByRole("alert").first().innerText().catch(() => "");
+          await snap(page, `cr-stopped-${i}`);
+          throw new Error(`${name}: ${why.replace(/\s+/g, " ")} after ${at()}`);
+        }
+        if (!reloaded && /agreeing terms|building the funding/.test(detail)) {
+          reloaded = true;
+          console.log(`  ${at()} ${name} reloads the page`);
+          await page.reload();
+        }
+        const locked = page.locator("button.wallet-chip.locked");
+        if (reloaded && i === names.length - 1 && (await locked.isVisible().catch(() => false))) await locked.click({ timeout: 5000 }).catch(() => undefined);
+        if (Date.now() - t0 > 900_000) throw new Error(`${name}: not ready after ${at()}: ${last}`);
+        await page.waitForTimeout(250);
+      }
+      if (!reloaded) throw new Error(`${name}: the channel opened before the page could be reloaded; run it again`);
+      console.log(`  ${at()} ${name}: wallet ready`);
+      await snap(page, `cr-ready-${i}`);
+    }),
+  );
+  const failed = results.flatMap((r) => (r.status === "rejected" ? [String((r.reason as Error).message)] : []));
+  if (failed.length) throw new Error(failed.join("\n"));
+  // The half-made channel of the reloaded page holds one of the hub's coins until the hub lets go of it.
+  const halfMade = async () => (await rpc<{ channels: Array<{ state: { state_name: string } }> }>("hub", "list_channels", {})).channels.filter((x) => /Negotiating|Collaborating|SigningCommitment/i.test(x.state.state_name)).length;
+  await expect.poll(halfMade, { timeout: 8 * 60_000, intervals: [5000] }).toBe(0);
+  console.log(`  ${at()} nothing half made is left on the hub`);
+  for (const p of people) await p.ctx.close();
+}
+
 if (mode === "tester") await tester(arg!);
 else if (mode === "custom") await custom();
 else if (mode === "media") await media();
 else if (mode === "running") await running();
 else if (mode === "limits") await limits();
 else if (mode === "market") await market();
+else if (mode === "crowd") await crowd();
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);
