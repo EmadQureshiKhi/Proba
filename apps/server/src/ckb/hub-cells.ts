@@ -22,7 +22,9 @@ export function cellsToCut(capacities: bigint[], perChannel: bigint, want: numbe
 export async function splitHubCells(signer: ccc.SignerCkbPrivateKey, perChannel: bigint, want: number): Promise<`0x${string}` | null> {
   const lock = (await signer.getRecommendedAddressObj()).script;
   const cells: ccc.Cell[] = [];
-  for await (const cell of signer.client.findCellsByLock(lock, null, true)) if (!cell.cellOutput.type && cell.outputData === "0x") cells.push(cell);
+  // Straight from the chain: the client would list the cells of its own last cut first, also after the hub's node spent them.
+  for await (const cell of signer.client.findCellsOnChain({ script: lock, scriptType: "lock", scriptSearchMode: "exact", withData: true }))
+    if (!cell.cellOutput.type && cell.outputData === "0x") cells.push(cell);
   const n = cellsToCut(cells.map((c) => c.cellOutput.capacity), perChannel, want);
   if (n === 0) return null;
   const largest = cells.reduce((a, c) => (c.cellOutput.capacity > a.cellOutput.capacity ? c : a));

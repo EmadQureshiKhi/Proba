@@ -665,7 +665,7 @@ const VERIFY_LINES: [string, string][] = [
   ["h", "Typecheck"],
   ["ok", "shared, server and web"],
   ["h", "Tests"],
-  ["ok", "server tests (Postgres on 42010): 601 passed"],
+  ["ok", "server tests (Postgres on 42010): 602 passed"],
   ["ok", "web tests: 156 passed"],
   ["h", "Build"],
   ["ok", "web production build"],

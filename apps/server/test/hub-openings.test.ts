@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
+import { ccc } from "@ckb-ccc/core";
 import { createHarness, type Harness } from "./harness.js";
-import { cellsToCut } from "../src/ckb/hub-cells.js";
+import { cellsToCut, splitHubCells } from "../src/ckb/hub-cells.js";
 import { HubCoins, NEGOTIATION_LIMIT_MS, dropStaleOpenings } from "../src/services/hub-openings.js";
 import { CustodyService, type CustodyNode } from "../src/services/custody.js";
 
@@ -88,6 +89,33 @@ describe("the hub's coins", () => {
       const n = BigInt(cellsToCut([total * CKB], each, 8));
       expect(total * CKB - n * each).toBeGreaterThan(each);
     }
+  });
+
+  it("are cut again after the hub's node spent them, though the server's CKB client remembers them", async () => {
+    // The client's own memory is the real one; only the chain behind it is ours.
+    const client = new ccc.ClientPublicTestnet();
+    const signer = new ccc.SignerCkbPrivateKey(client, `0x${"11".repeat(32)}`);
+    const { script: lock } = await signer.getRecommendedAddressObj();
+    const cell = (txHash: string, index: number, capacity: bigint) => ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: { lock, capacity }, outputData: "0x" });
+    const refill = (byte: string) => [cell(`0x${byte.repeat(32)}`, 0, 100_000n * CKB)];
+    let chain = refill("aa");
+    client.findCellsOnChain = async function* () {
+      yield* chain;
+    };
+    client.getCell = async (at) => chain.find((c) => c.outPoint.eq(at));
+    client.sendTransactionNoCache = async (like) => {
+      const tx = ccc.Transaction.from(like);
+      expect(tx.inputs.every((i) => chain.some((c) => c.outPoint.eq(i.previousOutput)))).toBe(true);
+      chain = tx.outputs.map((o, i) => cell(tx.hash(), i, o.capacity));
+      return tx.hash();
+    };
+    const big = () => chain.filter((c) => c.cellOutput.capacity >= each).length;
+    expect(await splitHubCells(signer, each, 8)).toMatch(/^0x/);
+    expect(big()).toBe(8);
+    expect(await splitHubCells(signer, each, 8)).toBeNull();
+    chain = refill("bb");
+    expect(await splitHubCells(signer, each, 8)).toMatch(/^0x/);
+    expect(big()).toBe(8);
   });
 
   it("are left alone while somebody opens a channel or was just sent a top-up, and right after a cut", async () => {

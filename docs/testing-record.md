@@ -6,7 +6,7 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 601 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Server: 602 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
 - Web: 156 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
@@ -53,6 +53,8 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - Fix: the wallet notices within seconds and opens again by itself, the server drops channels that were left half made (a closed page used to block one of the hub's coins for a day), and the hub keeps its testnet CKB in eight coins.
 - `journey-real.ts crowd` on local testnet: four people join in the same second and one of them reloads the page in the middle.
 - With a single coin on the hub all four wallets got ready without a click, after 119, 158, 206 and 253 s; with eight coins after 120 to 130 s, as fast as one person alone.
+- Later the same day the live hub showed that its coins were cut only once per server start: the CKB library went on listing the coins of the last cut after the hub's node had spent them.
+- The server now reads them from the chain; checked on testnet by spending every coin from another process between two cuts.
 
 ## Signing out and straight back in (22 Dec)
 
