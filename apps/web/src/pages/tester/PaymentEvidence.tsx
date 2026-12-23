@@ -13,7 +13,7 @@ import { Hash } from "../../ui/Copy";
 import { Field } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
-import { MockTag } from "../../ui/Status";
+import { MockTag, OLD_CHANNEL_CLOSING } from "../../ui/Status";
 import { Banner } from "../../ui/States";
 import { WalletGate } from "../builder/parts";
 
@@ -84,11 +84,19 @@ function usePay(onProof: Props["onProof"]) {
 }
 
 function PayButton({ paying, onPay, disabled }: { paying: boolean; onPay: () => void; disabled?: boolean }) {
+  const { state } = useWallet();
   return (
-    <button type="button" className="btn btn-primary" onClick={onPay} disabled={paying || disabled}>
-      {paying ? <span className="spinner" aria-hidden="true" /> : <Icon name="zap" size={18} />}
-      {paying ? "Paying" : "Pay with my wallet"}
-    </button>
+    <>
+      <button type="button" className="btn btn-primary" onClick={onPay} disabled={paying || disabled}>
+        {paying ? <span className="spinner" aria-hidden="true" /> : <Icon name="zap" size={18} />}
+        {paying ? "Paying" : "Pay with my wallet"}
+      </button>
+      {paying && state.oldChannelClosing ? (
+        <span className="small ink-2" role="status">
+          {OLD_CHANNEL_CLOSING}
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -136,7 +144,7 @@ function SamplePayment({ claimId, rate, onProof }: Props) {
       ) : (
         <WalletGate action="Paying">
           {error ? <Banner tone="danger">{error}</Banner> : null}
-          <div>
+          <div className="row">
             <PayButton paying={paying} onPay={() => void pay(inv.invoice)} />
           </div>
         </WalletGate>
@@ -278,7 +286,7 @@ function AppPayment({ claimId, rate, onProof, code, minCkb }: Props) {
               <h3 className="h-card">Pay it from your Proba wallet</h3>
               <WalletGate action="Paying">
                 {error ? <Banner tone="danger">{error}</Banner> : null}
-                <div>
+                <div className="row">
                   <PayButton paying={paying} onPay={() => void pay(checked.invoice)} disabled={checking !== null} />
                 </div>
               </WalletGate>

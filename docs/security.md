@@ -28,6 +28,7 @@ The mechanics behind each point are in [how the money moves](architecture.md).
 - The claim is verified before signing: the wallet only spends a cell whose settlement script names its own channel key and hashes to the cell's lock, and it pays only its own address.
 - Recovery closes a channel, so it always needs the owner's confirmation: the same wallet may still be running on another device.
   It waits while a payment is in flight, and a builder's channel holding campaign budget is never closed this way.
+- When the hub closes a channel by itself, for example because a laptop fell asleep with a payment on its way, nothing has to be confirmed: the wallet opens a new channel and claims the old balance the same way.
 - Tested end to end on testnet: cleared site data, the same passkey, the force-close, and the claim of the tester's 264 CKB side to their own address [0xf8a48f8c…61df](https://testnet.explorer.nervos.org/transaction/0xf8a48f8c2b01f8ee884815018bafeacc455bfa2d94ad0e6c15d6f1e22cee61df) one epoch later.
 
 ## Money moves exactly once, and only when earned

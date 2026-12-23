@@ -2,12 +2,12 @@
 
 Proba was built against the real Fiber network from day one.
 Every number below comes from a run on CKB testnet with fnn v0.10.1 nodes and fiber-js 0.10.1 browser nodes, through the real screens unless it says otherwise.
-Runs happened between 13 and 22 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
+Runs happened between 13 and 23 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
 
 ## Automated suites
 
-- Server: 602 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 156 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 624 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 190 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -145,6 +145,18 @@ Runs happened between 13 and 22 December 2026, on a local stack and on the hoste
 - The same pages opened without errors in Firefox and in WebKit 26 at Mac and iPhone sizes.
 - Finding: under mainnet rules, a passkey that answered with a different key would have replaced the account's wallet with an empty one. No mainnet account was affected; the server now refuses the swap and the page says how to unlock the right wallet.
 - Finding: Retry on a wallet that failed to start did nothing; it now restarts the node.
+
+## A channel that closes by itself (23 Dec)
+
+- Finding: fnn closes a channel by force when a connected wallet leaves a payment unanswered for 30 s, which is what a laptop does that falls asleep at the wrong moment.
+  The hub then had no channel to the tester, and the tester's open page went on saying "Wallet ready" for minutes, with every payout waiting.
+- Fix: the hub's channel list is compared every 5 s, the open page is told at once, and the wallet says what happens to the money, opens its next channel by itself and collects the old balance on chain after Fiber's delay.
+- `journey-real.ts closed-channel` on local testnet, before the fix: the page still said "Wallet ready" 8 minutes after the close, when the test gave up.
+  After it: the page said "Opening a new channel" 5 s after the close, the new one was ready after 113 s with nothing pressed, and the step approved meanwhile was paid over it in the same second.
+- With `frozen` the browser really is put to sleep with a payout on its way: the hub closed the channel by itself after 31 s; on waking up the page said so at once and had a new channel after 157 s, and the payout caught in the old one says that it is not lost and is not sent twice.
+- `journey-real.ts closed-mainnet`, the same under mainnet rules, where nobody gets a free deposit: the tester read within 1 s that the balance comes back and how to go on sooner, and the next approved step paid for the deposit of a new channel, 147 s after its approval.
+- The same run closes a builder's channel with three tranches locked in it: 6 s later the wallet says what comes back and until when the tranches are locked, also after a reload, and a step approved after that was still paid, 7 s after the close, because the hub can still collect those tranches on chain.
+- Two independent reviews of the change led to 17 fixes, among them a wallet that stopped waiting when the network was away for a moment, a returned balance that was one network fee too small for the next channel, and a cash-out that was written down before anything had been sent.
 
 ## A page that leaves as a payout starts (17 Dec)
 

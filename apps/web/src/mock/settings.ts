@@ -2,7 +2,7 @@
  * Mock-mode switches, read from ?mock-* query parameters and kept for the tab in sessionStorage.
  *   mock-as=builder|tester|fresh|operator|guest|builder2   sign in as a seeded persona (one-shot)
  *   mock-reset=1                                     reseed the mock database (one-shot)
- *   mock-wallet=locked|starting|funding|opening_channel|ready|other_tab|other_device|lost_channel|lost_channel_old|restoring|awaiting_approval|awaiting_deposit|error|new|retired|unsupported
+ *   mock-wallet=locked|starting|funding|opening_channel|ready|other_tab|other_device|lost_channel|lost_channel_old|restoring|reopening|coming_back|back_with_tranches|came_back|back_elsewhere|awaiting_approval|awaiting_deposit|error|new|retired|unsupported
  *   mock-speed=fast|normal|slow                      wallet setup pace (slow is about 2 minutes)
  *   mock-prf=0                                       passkey without PRF: device-key fallback
  *   mock-sse=down                                    live updates keep reconnecting

@@ -81,6 +81,18 @@ export interface ChannelBackupTable {
   created_at: Generated<Date>;
 }
 
+export interface ClosedChannelTable {
+  channel_id: string;
+  node_id: string;
+  shannons: Int8;
+  held_shannons: ColumnType<bigint, bigint | undefined, bigint>;
+  held_until: NullableTimestamp;
+  reason: "found" | "restore" | "forfeit";
+  claim_tx_hash: ColumnType<string | null, string | null | undefined, string | null>;
+  claimed_at: NullableTimestamp;
+  created_at: Generated<Date>;
+}
+
 export interface SponsorshipTable {
   id: Generated<string>;
   node_id: string;
@@ -258,6 +270,8 @@ export interface TrancheTable {
   status: Generated<TrancheStatus>;
   tlc_expiry_at: NullableTimestamp;
   settle_deadline_at: NullableTimestamp;
+  /** The builder's channel closed with this hold in it: it can still be collected, on chain. */
+  channel_closed_at: NullableTimestamp;
   received_at: NullableTimestamp;
   settle_requested_at: NullableTimestamp;
   settled_at: NullableTimestamp;
@@ -565,6 +579,7 @@ export interface DB {
   fiber_node: FiberNodeTable;
   sponsorship: SponsorshipTable;
   channel_backup: ChannelBackupTable;
+  closed_channel: ClosedChannelTable;
   channel: ChannelTable;
   campaign: CampaignTable;
   step_def: StepDefTable;

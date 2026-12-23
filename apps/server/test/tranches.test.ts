@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createHarness, type Harness } from "./harness.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
@@ -264,6 +264,162 @@ describe("tranche service", () => {
     expect((await trancheRows(c.id))[0]!.status).toBe("failed");
     const alert = await h.db.selectFrom("ops_alert").selectAll().where("kind", "=", "tranche_lost").executeTakeFirst();
     expect(alert?.message).toContain("Tranche 1");
+  });
+
+  describe("when the builder's channel closes", () => {
+    /** Three 200 CKB holds in a channel the hub then closes alone. */
+    async function closedWithHolds(expiresInMs?: number) {
+      const c = await campaign(100n, 6);
+      const ts = await tranches.requestTranches(c.id, builderId, 3);
+      for (const t of ts) receive(t);
+      await tranches.watch();
+      const channel = h.hub.forceClose(BUILDER_NODE);
+      // A settle is accepted, but the money moves only once the hub's claim is on chain.
+      for (const t of ts) h.hub.offlinePayers.add(t.payment_hash);
+      if (expiresInMs !== undefined) for (const t of channel.pendingTlcs) t.expiry = new Date(Date.now() + expiresInMs);
+      const lostAlerts = async () => (await h.db.selectFrom("ops_alert").select("id").where("kind", "=", "tranche_lost").where("message", "like", `%${c.id}%`).execute()).length;
+      return { c, ts, channel, lostAlerts };
+    }
+
+    it("keeps paying testers from its holds, collects them on chain and gives back the rest", async () => {
+      const { c, ts, lostAlerts } = await closedWithHolds();
+      await tranches.watch();
+      await tranches.watch();
+      const kept = await trancheRows(c.id);
+      expect(kept.map((r) => r.status)).toEqual(["received", "received", "received"]);
+      expect(kept.every((r) => r.channel_closed_at !== null)).toBe(true);
+      expect(await lostAlerts()).toBe(0);
+      const events = await h.db.selectFrom("ledger_event").select("type").where("campaign_id", "=", c.id).where("type", "=", "tranche.channel_closed").execute();
+      expect(events).toHaveLength(3);
+      expect((await campaignBudget(h.db, c.id)).locked).toBe(600n * CKB);
+
+      const told: string[] = [];
+      const stop = h.bus.subscribe((e) => "campaignId" in e && e.campaignId === c.id && told.push(e.type));
+      // Two approvals use the first hold up: paid at once, and the hold settled.
+      const first = [await approvedPayout(c.id, 100n), await approvedPayout(c.id, 100n)];
+      await payouts.settle();
+      const paid = async (id: string) => (await h.db.selectFrom("payout").select("status").where("id", "=", id).executeTakeFirstOrThrow()).status;
+      expect(await Promise.all(first.map((p) => paid(p.id)))).toEqual(["paid", "paid"]);
+      expect((await trancheRows(c.id)).map((r) => r.status)).toEqual(["settling", "received", "received"]);
+      expect(told).toContain("campaign.updated"); // the builder's page says that it is collected on chain
+      stop();
+      // The next one waits until the hub has collected: Proba fronts one hold, never more.
+      const third = await approvedPayout(c.id, 100n);
+      await payouts.settle();
+      expect(await paid(third.id)).toBe("ready");
+      h.hub.completeSettlement(ts[0]!.payment_hash);
+      await tranches.watch();
+      await h.db.updateTable("payout").set({ next_attempt_at: new Date(0) }).where("id", "=", third.id).execute();
+      await payouts.settle();
+      expect(await paid(third.id)).toBe("paid");
+
+      // At the close the used hold is settled, its rest is refunded, and the untouched one is left to run out.
+      await h.db.updateTable("campaign").set({ status: "closing", finalizing_at: new Date() }).where("id", "=", c.id).execute();
+      await tranches.finalize(c.id);
+      h.hub.completeSettlement(ts[1]!.payment_hash);
+      await tranches.watch();
+      expect((await trancheRows(c.id)).map((r) => r.status)).toEqual(["settled", "settled", "cancelled"]);
+      const refunds = await h.db.selectFrom("payout").select("amount_shannons").where("campaign_id", "=", c.id).where("kind", "=", "refund").execute();
+      expect(refunds.map((r) => r.amount_shannons)).toEqual([100n * CKB]);
+    });
+
+    it("looks at the closed channels again before it gives a hold up: another one closed in the same moment", async () => {
+      const other = "02".padEnd(66, "8");
+      const c = await campaign(100n, 4);
+      const d = await campaign(100n, 4);
+      const [a1, a2] = await tranches.requestTranches(c.id, builderId, 2);
+      const [b1, b2] = await tranches.requestTranches(d.id, builderId, 2);
+      const window = (t: { final_expiry_delta_ms: bigint }) => Number(t.final_expiry_delta_ms) + 4 * 3_600_000;
+      for (const t of [a1!, a2!]) h.hub.receiveHold(t.payment_hash, BUILDER_NODE, window(t));
+      for (const t of [b1!, b2!]) h.hub.receiveHold(t.payment_hash, other, window(t));
+      await tranches.watch();
+      h.hub.forceClose(BUILDER_NODE);
+      // The other builder's channel closes right after the closed ones were read for the first hold.
+      const list = h.hub.listChannels.bind(h.hub);
+      let closing = false;
+      const spy = vi.spyOn(h.hub, "listChannels").mockImplementation(async (p) => {
+        const answer = structuredClone(await list(p));
+        if (p?.includeClosed && !closing) {
+          closing = true;
+          h.hub.forceClose(other);
+        }
+        return answer;
+      });
+      await tranches.watch();
+      spy.mockRestore();
+      await tranches.watch();
+      for (const id of [c.id, d.id]) {
+        const rows = await trancheRows(id);
+        expect(rows.map((r) => r.status)).toEqual(["received", "received"]);
+        expect(rows.every((r) => r.channel_closed_at !== null)).toBe(true);
+      }
+    });
+
+    it("decides them early enough to collect them on chain, and gives up one with too little time", async () => {
+      const soon = await closedWithHolds(4 * 3_600_000 + 60_000);
+      await tranches.watch();
+      const rows = await trancheRows(soon.c.id);
+      expect(rows.map((r) => r.status)).toEqual(["received", "received", "received"]);
+      for (const r of rows) expect(r.settle_deadline_at!.getTime()).toBeLessThan(Date.now() + 61_000);
+      // Less than that, but enough: at once.
+      const tight = await closedWithHolds(3 * 3_600_000);
+      await tranches.watch();
+      expect((await trancheRows(tight.c.id)).map((r) => r.status)).toEqual(["received", "received", "received"]);
+      expect(await tight.lostAlerts()).toBe(0);
+      await tranches.guardDeadlines();
+      expect((await trancheRows(tight.c.id)).filter((r) => r.status === "received")).toEqual([]);
+      const late = await closedWithHolds(110 * 60_000);
+      await tranches.watch();
+      expect((await trancheRows(late.c.id)).map((r) => r.status)).toEqual(["failed", "failed", "failed"]);
+      expect(await late.lostAlerts()).toBe(3);
+    });
+
+    it("counts a hold that arrived just before, and marks one that was being settled", async () => {
+      const c = await campaign(100n, 4);
+      const [a, b] = await tranches.requestTranches(c.id, builderId, 2);
+      receive(a!);
+      await tranches.watch();
+      h.hub.offlinePayers.add(a!.payment_hash);
+      expect(await tranches.settle((await trancheRows(c.id))[0]!, "test")).toBe("settling");
+      receive(b!);
+      h.hub.forceClose(BUILDER_NODE);
+      await tranches.watch();
+      await tranches.watch();
+      const rows = await trancheRows(c.id);
+      expect(rows.map((r) => r.status)).toEqual(["settling", "received"]);
+      expect(rows.every((r) => r.channel_closed_at !== null)).toBe(true);
+      h.hub.completeSettlement(a!.payment_hash);
+      await tranches.watch();
+      expect((await trancheRows(c.id))[0]!.status).toBe("settled");
+    });
+  });
+
+  describe("a builder's wallet that has gone quiet", () => {
+    const seen = (at: Date | null, away: Date | null = null) => h.db.updateTable("fiber_node").set({ last_seen_online: at, away_at: away }).where("pubkey", "=", BUILDER_NODE).execute();
+    afterEach(() => seen(null));
+
+    it.each([
+      ["asleep for two minutes", () => seen(new Date(Date.now() - 120_000)), false],
+      ["whose page said goodbye", () => seen(new Date(Date.now() - 5000), new Date()), false],
+      ["that is awake", () => seen(new Date()), true],
+      ["run by a server, which never reports", () => seen(null), true],
+    ])("%s", async (_who, set, stays) => {
+      const c = await campaign(100n, 4);
+      const ts = await tranches.requestTranches(c.id, builderId, 2);
+      for (const t of ts) receive(t);
+      await tranches.watch();
+      h.hub.onlinePeers.add(BUILDER_NODE);
+      await set();
+      // The hub hangs up before it asks for an answer, so that the wallet can answer when it is back.
+      const settleInvoice = vi.spyOn(h.hub, "settleInvoice").mockImplementationOnce(async () => void expect(h.hub.onlinePeers.has(BUILDER_NODE)).toBe(stays));
+      expect(await tranches.settle((await trancheRows(c.id))[0]!, "test")).toBe("settling");
+      settleInvoice.mockRestore();
+      h.hub.onlinePeers.add(BUILDER_NODE);
+      await h.db.updateTable("campaign").set({ status: "closing", finalizing_at: new Date() }).where("id", "=", c.id).execute();
+      await tranches.finalize(c.id);
+      expect((await trancheRows(c.id))[1]!.status).toBe("cancelled");
+      expect(h.hub.onlinePeers.has(BUILDER_NODE)).toBe(stays);
+    });
   });
 
   it("does not call a hold lost that was cancelled while the watcher was looking at it", async () => {

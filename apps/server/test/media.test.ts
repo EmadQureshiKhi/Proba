@@ -57,7 +57,7 @@ describe.skipIf(!tool)("with ffmpeg", () => {
   let builder: User;
 
   beforeAll(async () => {
-    env = await setup({ media: tool, env: { PROBA_DISK_RESERVE_GB: "0" } });
+    env = await setup({ media: tool });
     builder = await env.h.login("builder");
   });
   afterAll(async () => env.close());
@@ -333,7 +333,7 @@ describe("large files in parts", () => {
   let env: TestEnv;
   let c: BuilderCampaignDto;
   beforeAll(async () => {
-    env = await setup({ env: { PROBA_DISK_RESERVE_GB: "0", PROBA_UPLOAD_ORIGIN: "https://app.example", PROBA_UPLOAD_BASE_URL: "https://api.example" } });
+    env = await setup({ env: { PROBA_UPLOAD_ORIGIN: "https://app.example", PROBA_UPLOAD_BASE_URL: "https://api.example" } });
     c = await liveCampaign(env.h, await env.h.login("builder"));
   });
   afterAll(async () => env.close());
@@ -470,7 +470,7 @@ describe("large files in parts", () => {
 describe("the disk", () => {
   let env: TestEnv;
   beforeAll(async () => {
-    env = await setup({ env: { PROBA_DISK_RESERVE_GB: "0" } });
+    env = await setup();
   });
   afterAll(async () => env.close());
 

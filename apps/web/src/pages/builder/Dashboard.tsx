@@ -16,6 +16,7 @@ import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { ReminderOffer } from "../../ui/Reminders";
 import { useToast } from "../../ui/Toast";
+import { holdsOf } from "./CampaignActions";
 import { ListingCard, OperatorNotes } from "./Listing";
 import { PauseDialog, PausedBanner, ProblemsCard } from "./Running";
 import { BudgetBuckets, BudgetMeter, CampaignMeta, Kpi, SettlingBanner, ShareCard, TrancheList } from "./parts";
@@ -77,7 +78,8 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
   }, [saved, toast, setParams]);
   const isLive = c.status === "live";
   const isClosed = c.status === "closed" || c.status === "closing";
-  const hasHolds = c.tranches.some((t) => t.status === "received");
+  // One whose channel closed is collected on chain, without the wallet.
+  const hasHolds = c.tranches.some((t) => t.status === "received" && !t.channelClosed);
   const settling = c.tranches.some((t) => t.status === "settling");
   // Closed means no work is left; the money (settling the last hold, then the refund) can still be on its way.
   const moneyOpen = c.tranches.some((t) => t.status === "requested" || t.status === "received" || t.status === "settling") || toBig(c.budget.refundingShannons) > 0n || toBig(c.budget.availableShannons) > 0n;
@@ -144,7 +146,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
         {isLive ? <PausedBanner c={c} onChange={onChange} onEditNote={() => setPausing(true)} /> : null}
         <ProblemsCard c={c} onPause={() => setPausing(true)} onResolved={() => void reload()} />
         {settling && !(isClosed && c.counts.pendingReview === 0) ? (
-          <SettlingBanner walletReady={!walletAway} />
+          <SettlingBanner tranches={c.tranches} walletReady={!walletAway} />
         ) : isLive && hasHolds && walletAway ? (
           <Banner tone="warn" icon="lock" title="Open Proba to release the next tranche">
             Your wallet must be online for Proba to settle a held tranche. Payouts pause after one tranche until it is. Keep this tab open while testers work.
@@ -317,7 +319,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
       >
         <ul className="explain-list ink-2">
           <li>No new steps can start. Testers who are mid-step get 2 hours to submit.</li>
-          <li>Tranches nobody needed are cancelled. That money never left your channel and is free again at once.</li>
+          <li>Tranches nobody needed are cancelled. {holdsOf(c).onChain ? "Their channel closed, so that money comes back to your wallet on chain when they run out." : "That money never left your channel and is free again at once."}</li>
           <li>A partly used tranche is settled and the unused part is refunded to your wallet.</li>
           <li>Submissions in review ({c.counts.pendingReview}) are still decided, and their timeouts still apply, so closing never skips a payment.</li>
           {c.appealsUntil ? <li>A step you rejected can still be appealed until {fmtWhen(c.appealsUntil)}, so the campaign finishes closing after that.</li> : null}

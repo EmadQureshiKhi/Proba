@@ -68,9 +68,13 @@ export function PayoutStatus({ status }: { status: PayoutDto["status"] }) {
   return <Badge tone={tone}>{label}</Badge>;
 }
 
+/** While a payment from this wallet waits for its old channel to be gone (`oldChannelClosing`). */
+export const OLD_CHANNEL_CLOSING = "Your old payment channel is still closing. The payment goes out by itself in a few minutes; keep this page open.";
+
 /** Plain explanation of a payout that has not landed yet. */
-export function payoutWaitText(status: PayoutDto["status"]): string | null {
-  switch (status) {
+export function payoutWaitText(p: Pick<PayoutDto, "status" | "onClosedChannel">): string | null {
+  if (p.status === "sending" && p.onClosedChannel) return "This was on its way when the payment channel closed. Fiber gives it back within a few hours, and it is then paid over the new channel.";
+  switch (p.status) {
     case "waiting_payee":
       return "Payment queued, it lands when Proba is open.";
     case "needs_capacity":

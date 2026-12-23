@@ -221,7 +221,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
             ) : (
               <span className="tp-state wait">
                 <Icon name="clock" size={15} />
-                <span>{payoutWaitText(s.payout.status)}</span>
+                <span>{payoutWaitText(s.payout)}</span>
               </span>
             )}
             {s.payout.status === "paid" ? (

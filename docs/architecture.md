@@ -56,6 +56,7 @@ The tester starts step 1 while this runs in the background.
    fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s, and the hub can still list a peer for a moment after its page has gone.
    So the wallet says goodbye when its page closes or reloads, and reports presence every 30 s while it runs; a payout to a wallet that said goodbye, or has been quiet for 90 s, waits (`waiting_payee`) until its next presence.
    The check runs again inside the transaction that claims the send.
+   Settling or cancelling a budget hold needs an answer from the builder's wallet too, so the hub hangs up on one that has gone quiet first: fnn's 30 s only run while a peer is connected, and the answer waits until the wallet is back.
 
 Measured: a single approval reaches the tester's node in about 0.5 s; a burst of 30 simultaneous approvals had a median of 1.4 s and p95 of 2.7 s.
 
@@ -139,6 +140,20 @@ A job every 15 seconds finishes confirmed steps the server could not hand in at 
 - A browser that finds the hub holding a channel it has no data for offers recovery. On confirmation the hub force-closes the channel; after the commitment lock's one-epoch delay its watchtower settles the hub's side, leaving the wallet's side in a commitment-lock cell whose settlement script names the wallet's tlc base key.
 - The browser finds that cell by the commitment lock's args prefix, checks that its settlement script hashes to the cell's args with the hub's slot zeroed, and spends it to the wallet's own address: witness `empty WitnessArgs || 0x01 || settlement script || 0xFF or 0xFE || 0x00 || 65-byte signature` over `blake2b_ckb` of the raw transaction with its cell deps emptied. A new channel then opens from the claimed balance.
 - A channel from before backups, or a builder's channel with campaign holds in it, is not closed this way: the first may only be abandoned after the owner confirms the amount left behind, the second is sent back to the browser that funded it.
+
+## When a channel closes by itself
+
+- The hub's `closed-channels` job compares the hub's channel list every 5 s with the one before.
+  A channel that left it is looked up among the closed ones (fnn's default list drops a channel as soon as its closing transaction is out), written down in `closed_channel` and in the ledger, and its owner's open page is told over the live stream; the wallet's presence request, every 30 s, carries the same news.
+  Cash-outs, which both sides signed, are none of this.
+- The wallet stops using the closed channel, opens the next one by itself, and says what comes back and when.
+  On testnet a new deposit pays for it; under mainnet rules it comes from the old balance, from the tester's next approved step, or from the owner's own CKB, whichever is there first.
+- A payout that was on its way is not sent again until the hub reports it failed, so it cannot arrive twice; everything approved meanwhile goes over the new channel.
+- After Fiber's delay the hub takes its side, and the wallet claims the rest with the channel key from its backup, checking every minute while Proba is open and again on each start.
+  It also reads the script of a channel that closed with payments in it, and claims once each of them is decided.
+- A builder's holds stay good: the hub can collect each one on chain with its preimage from a third of Fiber's delay on.
+  So testers are still paid from them, a used hold is settled as always and counts as received when the hub has collected it, and an unused one runs out and comes back with the builder's claim.
+  A hold in a closed channel is decided at least 4 hours before it runs out, at once if there is less time left, and counts as lost only below 2 hours.
 
 ## Custodial fallback
 

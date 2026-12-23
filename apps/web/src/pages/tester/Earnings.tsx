@@ -16,6 +16,7 @@ import { Money } from "../../ui/Money";
 import { payoutWaitText } from "../../ui/Status";
 import { EmptyState, ErrorState, Skeleton, SkeletonCard } from "../../ui/States";
 import { PageHead } from "../../ui/PageHead";
+import { useWallet } from "../../wallet/WalletProvider";
 
 interface Data {
   payouts: PayoutDto[];
@@ -28,8 +29,14 @@ export function Earnings() {
     const [p, s] = await Promise.all([meApi.payouts(), meApi.submissions().catch(() => ({ submissions: [] as SubmissionDto[] }))]);
     return { payouts: p.payouts.filter((x) => x.kind !== "refund"), subs: new Map(s.submissions.map((x) => [x.id, x])) };
   });
-  useStreamEvents(["payout.paid", "payout.updated", "payout.waiting", "submission.decided"], () => void res.reload());
+  useStreamEvents(["payout.paid", "payout.updated", "payout.waiting", "submission.decided", "wallet.channel_closed"], () => void res.reload());
   const { state } = res;
+  const { state: wallet } = useWallet();
+  // The hub's side of the channel is used up: only a cash-out makes room, and the next channel then opens by itself.
+  const channelFull = (p: PayoutDto) =>
+    p.status === "needs_capacity" && wallet.phase === "ready" && wallet.channel?.state === "ChannelReady" && wallet.channel.receivableShannons < toBig(p.amountShannons)
+      ? "Your payment channel is full. Cash out on the Wallet page: the next channel then opens by itself, and this lands in it."
+      : null;
   // Newest receipt first, by when it was paid.
   const paid = (state.data?.payouts.filter((p) => p.status === "paid") ?? []).sort((a, b) => (b.paidAt ?? "").localeCompare(a.paidAt ?? ""));
   const paidSteps = paid.filter((p) => p.kind === "base").length;
@@ -91,7 +98,7 @@ export function Earnings() {
                       <span className="strong truncate">{stepName(p, state.data.subs)}</span>
                       <span className="tp-state wait">
                         <Icon name="clock" size={15} />
-                        <span>{payoutWaitText(p.status)}</span>
+                        <span>{channelFull(p) ?? payoutWaitText(p)}</span>
                       </span>
                     </div>
                     <Money shannons={p.amountShannons} rate={rateOf(p)} className="tp-amount" />

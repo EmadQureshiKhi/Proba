@@ -8,15 +8,21 @@
  * ("awaiting_deposit").
  * While ready it sends presence (which wakes payouts queued while this tab was closed), issues invoices for
  * payouts the server is waiting on, refreshes the channel view, and reconnects if the hub drops.
+ *
+ * The hub closes a channel alone when its wallet leaves a payment unanswered for 30 seconds, such as a laptop that fell
+ * asleep at the wrong moment. This node would only see that when it next looks at the chain, up to five minutes later,
+ * so Proba's server tells the wallet. It then opens a new channel by itself, and collects the old one's balance from
+ * the chain once Fiber's delay (about four hours) is over.
  */
 import { ApiCallError, api, type HubInfo } from "../api/client";
 import { setDisplayRate } from "../lib/rate";
-import { backUpChannels, listBackups } from "./channel-backup";
+import { backUpChannels, listBackups, openChannelKeys } from "./channel-backup";
 import { claimChannel } from "./channel-restore";
+import { sendAll } from "./send-all";
 import type { ChannelDto, InvoiceRequestDto } from "@proba/shared";
 import { ChannelGaveUpError, ChannelNotFundedError, NEGOTIATING, WalletNode, reopenDelayMs, sleep, type ChannelView, type HubSide, type NodeKeys } from "./node";
 import { acquireNodeLock, nodeLockFree } from "./leader";
-import { LOCKED_STATE, type PayResult, type WalletController, type WalletState } from "./controller";
+import { LOCKED_STATE, type ComingBack, type PayResult, type WalletController, type WalletState } from "./controller";
 import { NETWORK } from "../lib/network";
 import { deviceId } from "../lib/device";
 
@@ -30,6 +36,14 @@ const MIN_BUILDER_DEPOSIT = 1_000n * CKB;
 const MIN_BUILDER_TOP_UP = 200n * CKB;
 /** A closing channel also returns each side's 100 CKB reserve, which its balance does not count. */
 const CASH_OUT_RESERVE = 100n * CKB;
+/** The smallest cell a CKB address can hold, with room for the fee of sending it. */
+const MIN_ON_CHAIN = 62n * CKB;
+/** A balance back from a closed channel is a network fee or two short of what went in. A leftover cell needs only 61 CKB, so that much may be missing. */
+const FEES_SHORT = (9n * CKB) / 10n;
+/** A deposit that is not to be had now. A wallet whose old balance is on its way waits for that instead. */
+const NO_DEPOSIT_NOW: ReadonlySet<string> = new Set(["deposit_after_earnings", "deposit_after_first_approval", "limit_reached", "sponsor_pool_empty", "hub_out_of_funds"]);
+/** How often the wallet looks whether a closed channel's balance can be collected. */
+const COLLECT_MS = 60_000;
 /** Openings the hub turned down before the wallet stops and says so: about three and a half minutes of trying. */
 const OPEN_ATTEMPTS = 8;
 
@@ -48,6 +62,35 @@ export class WalletMismatchError extends Error {
   }
 }
 
+/** The phases in which the wallet waits for something and tries again by itself. */
+const WAITING: ReadonlySet<WalletState["phase"]> = new Set(["awaiting_approval", "awaiting_deposit", "restoring"]);
+
+/** An answer that asking again in a minute would not change. Anything else is a network or a server that was away for a moment. */
+function isFinal(err: unknown): boolean {
+  if (err instanceof ApiCallError) return err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429 && err.code !== "sponsorship_busy";
+  return err instanceof ChannelNotFundedError || err instanceof ChannelGaveUpError;
+}
+
+/** What the wallet knows between a start and a stop. */
+class Session {
+  /** Channels one side closed alone, from Proba's server. This node's own list can show them as open for minutes more. */
+  readonly gone = new Set<string>();
+  /** Those of them that the server has written down: from then on it gives a deposit for the next channel. */
+  readonly reported = new Set<string>();
+  /** The channels that were open at the last look, so that one missing at the next is noticed. */
+  open: ReadonlySet<string> = new Set();
+  /** Channels the owner is cashing out. */
+  readonly leaving = new Set<string>();
+  /** Approved pay is waiting for this wallet, from the last presence. */
+  payoutsWaiting = false;
+  ensuring: Promise<"ready" | "waiting"> | null = null;
+  reopening = false;
+  collecting = false;
+  /** What a closed channel's balance waits for, and why it cannot be collected, by channel. */
+  readonly waits = new Map<string, Pick<ComingBack, "waiting" | "problem">>();
+  readonly failures = new Map<string, number>();
+}
+
 async function fingerprint(keys: NodeKeys): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", keys.fiberKey as unknown as ArrayBuffer);
   return [...new Uint8Array(d).slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -62,8 +105,9 @@ export class BrowserWalletController implements WalletController {
   private events: EventSource | null = null;
   private fulfilling = false;
   private hub: HubInfo | null = null;
-  /** awaiting_approval / awaiting_deposit: the last time we tried again, so loops and events do not hammer. */
+  /** awaiting_approval / awaiting_deposit / restoring: the last time we tried again, so loops do not hammer. */
   private lastRetry = 0;
+  private session = new Session();
 
   constructor(private readonly opts: { accountId: string; role: "builder" | "tester" | "operator" }) {}
 
@@ -80,6 +124,11 @@ export class BrowserWalletController implements WalletController {
   private set(patch: Partial<WalletState>): void {
     this.state = { ...this.state, ...patch };
     for (const l of this.listeners) l(this.state);
+  }
+
+  /** From something that takes a while for `node`: it has nothing more to say once that wallet was stopped. */
+  private say(node: WalletNode, patch: Partial<WalletState>): void {
+    if (this.node === node) this.set(patch);
   }
 
   private starting: Promise<void> | null = null;
@@ -132,9 +181,11 @@ export class BrowserWalletController implements WalletController {
         }
         throw err;
       }
+      // One may have closed while Proba was shut, and this node would still take it for open.
+      await this.lookAtClosed();
       const channel = await this.ensureChannel(node);
       if (left()) return;
-      if (channel === "ready") this.set({ phase: "ready", detail: null, error: null });
+      if (channel === "ready") this.set({ phase: "ready", detail: null, error: null, reopening: false });
       await this.refreshChannel();
       if (left()) return;
       this.startLoops();
@@ -198,10 +249,17 @@ export class BrowserWalletController implements WalletController {
     );
   }
 
+  private lastPresence = 0;
+
   /** Presence heartbeat; under mainnet rules it also keeps this device the wallet's holder. */
   private async presence(): Promise<void> {
+    const session = this.session;
+    this.lastPresence = Date.now();
     try {
-      await api("/api/me/presence", { body: { deviceId: deviceId() } });
+      const r = await api<{ closedChannels?: string[]; payoutsWaiting?: boolean }>("/api/me/presence", { body: { deviceId: deviceId() } });
+      session.payoutsWaiting = r.payoutsWaiting ?? false;
+      // The live event may have been missed: a sleeping computer hears nothing.
+      if (r.closedChannels?.some((id) => !session.reported.has(id))) await this.lookAtClosed();
     } catch (err) {
       if (err instanceof ApiCallError && err.code === "wallet_open_elsewhere") await this.yieldToOtherDevice();
     }
@@ -220,6 +278,7 @@ export class BrowserWalletController implements WalletController {
     this.events = null;
     const node = this.node;
     this.node = null;
+    this.session = new Session();
     await node?.stop().catch(() => undefined);
     this.release?.();
     this.release = null;
@@ -246,7 +305,6 @@ export class BrowserWalletController implements WalletController {
   private keys: { keys: NodeKeys; opts: { deviceKey?: boolean } } | null = null;
   private dbPrefix = "";
   private backedUpIds = new Set<string>();
-  private claiming = false;
   private takeover: ReturnType<typeof setInterval> | null = null;
   private stopTakeover(): void {
     if (this.takeover) clearInterval(this.takeover);
@@ -265,31 +323,40 @@ export class BrowserWalletController implements WalletController {
     return configured !== undefined ? BigInt(configured) : CHANNEL_FUNDING[role];
   }
 
+  /** This node's channels that work or will: none that is closed or closing, also when only the hub knows it yet. */
+  private usable(all: ChannelView[]): ChannelView[] {
+    const { gone, leaving } = this.session;
+    return all.filter((c) => c.stateName !== "Closed" && c.stateName !== "ShuttingDown" && !gone.has(c.channelId) && !leaving.has(c.channelId));
+  }
+
   /**
-   * Make sure a channel to the hub exists or is opening. Returns "waiting" when, under mainnet rules, it cannot
-   * open yet: the tester has no approved step, or the wallet needs a deposit at its own address.
+   * Make sure a channel to the hub exists or is opening. Returns "waiting" when it cannot open yet: under mainnet rules
+   * the tester has no approved step or the wallet needs a deposit at its own address, or a closed channel's balance has
+   * to come back first. One at a time: a second call joins the first, or the wallet would open two.
    */
-  private async ensureChannel(node: WalletNode, attempt = 1): Promise<"ready" | "waiting"> {
+  private ensureChannel(node: WalletNode): Promise<"ready" | "waiting"> {
+    const session = this.session;
+    session.ensuring ??= this.openOrWait(node).finally(() => (session.ensuring = null));
+    return session.ensuring;
+  }
+
+  private async openOrWait(node: WalletNode, attempt = 1): Promise<"ready" | "waiting"> {
     const existing = await node.channels();
-    if (existing.some((c) => c.stateName === "ChannelReady")) return "ready";
-    const opening = existing.some((c) => c.stateName !== "Closed" && c.stateName !== "ChannelReady");
+    const usable = this.usable(existing);
+    if (usable.some((c) => c.stateName === "ChannelReady")) return "ready";
+    const opening = usable.length > 0;
+    if (this.unclaimed().length > 0) this.say(node, { reopening: true });
     if (!opening && this.mainnetRules && existing.length === 0) {
       // The same passkey restored this wallet in a browser without its channel data. Fiber keeps a channel's
       // signing keys only in the browser that opened it, so that channel's balance cannot move from here; the same
       // wallet may simply be running on another device that still has it. The owner decides (startNewChannel).
       const server = await api<ChannelDto>("/api/me/channel").catch(() => null);
-      // A restore in progress: claim the closed channel's balance back before anything else.
-      if (server?.restoring?.channels.some((c) => !c.claimTxHash)) {
-        this.setRestoring(server.restoring);
-        void this.claimRestored();
-        return "waiting";
-      }
-      // One the hub was still agreeing on when a page went away never had money in it.
-      const lost = server?.channels.filter((c) => c.state !== "Closed" && !NEGOTIATING.has(c.state)) ?? [];
+      // One the hub was still agreeing on when a page went away never had money in it; a closing one is no longer lost.
+      const lost = server?.channels.filter((c) => c.state !== "Closed" && c.state !== "ShuttingDown" && !NEGOTIATING.has(c.state) && !this.session.gone.has(c.channelId)) ?? [];
       if (lost.length > 0) {
         const reserves = BigInt(lost.length) * CASH_OUT_RESERVE;
         const backups = new Set((await listBackups().catch(() => [])).map((b) => b.channelId));
-        this.set({
+        this.say(node, {
           phase: "lost_channel",
           detail: "This browser has no data for your wallet's channel",
           error: null,
@@ -299,78 +366,94 @@ export class BrowserWalletController implements WalletController {
         return "waiting";
       }
     }
-    let before: ReadonlySet<string> | undefined;
+    // The new channel is any but these: this node may still list a closed one as ready.
+    const before = new Set(existing.filter((c) => !usable.includes(c)).map((c) => c.channelId));
     if (!opening) {
-      let funding = this.channelFunding();
+      const wanted = this.channelFunding();
+      // A mainnet-rules builder brings their own CKB; everybody else gets a deposit.
+      const needed = wanted === null ? MIN_BUILDER_DEPOSIT : wanted + KEEP_ON_CHAIN;
       let onChain = await node.onChainShannons().catch(() => 0n);
-      this.set({ onChainShannons: onChain });
-      if (this.mainnetRules && funding === null) {
-        // A builder brings their own CKB: everything at their address except what a leftover cell keeps.
-        if (onChain < MIN_BUILDER_DEPOSIT) return this.waitForDeposit(MIN_BUILDER_DEPOSIT, onChain);
-        funding = onChain - KEEP_ON_CHAIN;
-      } else if (funding !== null && onChain < funding + KEEP_ON_CHAIN) {
-        // Ask Proba for the deposit (testnet: a free top-up; mainnet rules: paid from the tester's approved earnings).
-        this.set({ phase: "funding", detail: this.mainnetRules ? "Receiving your wallet deposit" : "Getting free testnet CKB for your wallet" });
-        let s: { txHash: string | null };
-        try {
-          s = await api<{ txHash: string | null }>("/api/me/sponsor", { method: "POST" });
-        } catch (err) {
-          if (err instanceof ApiCallError && (err.code === "deposit_after_earnings" || err.code === "deposit_after_first_approval")) {
-            this.set({ phase: "awaiting_approval", detail: "Your wallet's channel opens once your approved earnings cover its deposit", error: null });
-            return "waiting";
-          }
-          throw err;
-        }
-        this.set({ sponsorTxHash: s.txHash });
-        const deadline = Date.now() + 5 * 60_000;
-        for (;;) {
-          const st = await api<{ sponsorship: { status: string; txHash: string | null } | null }>("/api/me/sponsor");
-          if (st.sponsorship?.status === "committed") break;
-          if (st.sponsorship?.status === "failed") throw new Error("The deposit failed. Try again in a minute.");
-          if (Date.now() > deadline) throw new Error("The deposit is taking too long.");
-          await sleep(2000);
-        }
+      this.say(node, { onChainShannons: onChain });
+      const enough = needed - FEES_SHORT;
+      if (wanted !== null && onChain < enough) {
+        if ((await this.askForDeposit(node)) === "later") return "waiting";
         // The deposit may already have been used (a cash-out took it): then the wallet needs CKB of its own.
-        for (let i = 0; i < 10 && onChain < funding + KEEP_ON_CHAIN; i++) {
+        for (let i = 0; i < 10 && onChain < enough && this.node === node; i++) {
           onChain = await node.onChainShannons().catch(() => onChain);
-          if (onChain < funding + KEEP_ON_CHAIN) await sleep(3000);
+          if (onChain < enough) await sleep(3000);
         }
-        this.set({ onChainShannons: onChain });
-        if (onChain < funding + KEEP_ON_CHAIN) return this.waitForDeposit(funding + KEEP_ON_CHAIN, onChain);
+        this.say(node, { onChainShannons: onChain });
       }
-      this.set({ phase: "opening_channel", detail: "Opening your payment channel (about 2 minutes)", depositNeededShannons: null });
-      before = new Set([...existing, ...(await node.openings())].map((c) => c.channelId));
+      if (this.node !== node) return "waiting";
+      if (onChain < enough) return this.waitForDeposit(node, needed, onChain);
+      // All of it goes into the channel but what a leftover cell keeps, unless that is only small change.
+      const funding = wanted !== null && onChain - needed < KEEP_ON_CHAIN ? wanted : onChain - KEEP_ON_CHAIN;
+      this.say(node, { phase: "opening_channel", detail: "Opening your payment channel (about 2 minutes)", depositNeededShannons: null });
+      for (const c of [...existing, ...(await node.openings())]) before.add(c.channelId);
       for (let i = 0; ; i++) {
         try {
-          await node.openChannelToHub(funding!);
+          await node.openChannelToHub(funding);
           break;
         } catch (err) {
           // The node's wallet can lag the chain by a block or two after a deposit confirms.
-          if (i >= 20) throw err;
+          if (i >= 20 || this.node !== node) throw err;
           await sleep(3000);
         }
       }
     } else {
-      this.set({ phase: "opening_channel", detail: "Opening your payment channel (about 2 minutes)" });
+      this.say(node, { phase: "opening_channel", detail: "Opening your payment channel (about 2 minutes)" });
     }
     try {
-      await node.waitChannelReady(6 * 60_000, (s) => this.set({ detail: `Channel: ${humanState(s)}` }), { before, askHub });
+      await node.waitChannelReady(6 * 60_000, (s) => this.say(node, { detail: `Channel: ${humanState(s)}` }), { before, askHub });
     } catch (err) {
       if (!(err instanceof ChannelGaveUpError) || attempt >= OPEN_ATTEMPTS || this.node !== node) throw err;
       if ((await askHub().catch(() => null))?.fundsNewChannels === false) throw new ChannelNotFundedError();
-      this.set({ detail: "Other wallets are opening right now. Yours tries again by itself in a few seconds" });
+      this.say(node, { detail: "Other wallets are opening right now. Yours tries again by itself in a few seconds" });
       await sleep(reopenDelayMs(attempt));
       // The page may have locked the wallet, or another device may have taken it over, while this waited.
       if (this.node !== node) throw err;
-      return this.ensureChannel(node, attempt + 1);
+      return this.openOrWait(node, attempt + 1);
     }
     // The deposit now sits in the channel; what stays at the address is the leftover cell.
-    this.set({ onChainShannons: await node.onChainShannons().catch(() => null) });
+    this.say(node, { onChainShannons: await node.onChainShannons().catch(() => null) });
     return "ready";
   }
 
-  private waitForDeposit(needed: bigint, onChain: bigint): "waiting" {
-    this.set({
+  /** Ask Proba for the deposit (testnet: a free top-up; mainnet rules: paid from the tester's approved earnings). */
+  private async askForDeposit(node: WalletNode): Promise<"sent" | "later"> {
+    const funding = () => this.say(node, { phase: "funding", detail: this.mainnetRules ? "Receiving your wallet deposit" : "Getting free testnet CKB for your wallet" });
+    // A wallet that waits asks again every now and then: its screen changes only once there is a deposit.
+    if (this.state.phase !== "awaiting_approval" && this.state.phase !== "restoring") funding();
+    try {
+      const s = await api<{ txHash: string | null }>("/api/me/sponsor", { method: "POST" });
+      funding();
+      this.say(node, { sponsorTxHash: s.txHash });
+    } catch (err) {
+      if (!(err instanceof ApiCallError) || !NO_DEPOSIT_NOW.has(err.code)) throw err;
+      if (this.balanceComesBack()) {
+        this.waitForBalance(node);
+        return "later";
+      }
+      if (err.code !== "deposit_after_earnings" && err.code !== "deposit_after_first_approval") throw err;
+      this.say(node, { phase: "awaiting_approval", detail: "Your wallet's channel opens once your approved earnings cover its deposit", error: null });
+      return "later";
+    }
+    const deadline = Date.now() + 5 * 60_000;
+    for (;;) {
+      const st = await api<{ sponsorship: { status: string; txHash: string | null } | null }>("/api/me/sponsor");
+      if (st.sponsorship?.status === "committed") return "sent";
+      if (st.sponsorship?.status === "failed") throw new Error("The deposit failed. Try again in a minute.");
+      // It went with an earlier channel after all: this wallet needs another one.
+      if (st.sponsorship?.status === "closed") throw new Error("The deposit was used by an earlier channel. Try again in a minute.");
+      if (this.node !== node) return "later";
+      if (Date.now() > deadline) throw new Error("The deposit is taking too long.");
+      await sleep(2000);
+    }
+  }
+
+  private waitForDeposit(node: WalletNode, needed: bigint, onChain: bigint): "waiting" {
+    if (this.balanceComesBack()) return this.waitForBalance(node);
+    this.say(node, {
       phase: "awaiting_deposit",
       depositNeededShannons: needed,
       onChainShannons: onChain,
@@ -380,25 +463,90 @@ export class BrowserWalletController implements WalletController {
     return "waiting";
   }
 
-  /** While waiting for an approval or a deposit, try again (at most every 20 s, sooner after a relevant event). */
+  /** Nothing to open a channel with until the closed one's balance is back. */
+  private waitForBalance(node: WalletNode): "waiting" {
+    this.say(node, { phase: "restoring", detail: "Your closed channel's balance is on its way back", channel: null, lostShannons: null, depositNeededShannons: null, error: null });
+    return "waiting";
+  }
+
+  /** Closed channels whose balance is still on chain. */
+  private unclaimed(): ComingBack[] {
+    return this.state.restoring?.channels.filter((c) => !c.claimTxHash) ?? [];
+  }
+
+  /** Whether this browser will get any of it. */
+  private balanceComesBack(): boolean {
+    return this.unclaimed().some((c) => c.waiting !== "key");
+  }
+
+  /**
+   * Open a channel, or go on opening it, and show how that went. A wallet that was waiting, maybe for hours with nobody
+   * looking, goes on waiting when the network or Proba was away for a moment. Returns whether trying again can help.
+   */
+  private async getReady(node: WalletNode): Promise<"done" | "again" | "failed"> {
+    const { phase, detail, depositNeededShannons } = this.state;
+    try {
+      const r = await this.ensureChannel(node);
+      if (this.node !== node || r !== "ready") return "done";
+      this.set({ phase: "ready", detail: null, error: null, lostShannons: null, reopening: false });
+    } catch (err) {
+      if (this.node !== node) return "done";
+      const final = isFinal(err);
+      if (!final && WAITING.has(phase)) {
+        console.warn("getting the next channel, trying again soon", err);
+        this.set({ phase, detail, depositNeededShannons, error: null });
+      } else this.set({ phase: "error", error: (err as Error).message, detail: null });
+      return final ? "failed" : "again";
+    }
+    await this.refreshChannel().catch(() => undefined);
+    // Wakes the payouts that waited for this channel.
+    await this.presence().catch(() => undefined);
+    return "done";
+  }
+
+  /** While waiting for an approval, a deposit or an old balance, try again now and then, sooner after a relevant event. */
   private async retryWaiting(force = false): Promise<void> {
     const node = this.node;
-    if (!node || (this.state.phase !== "awaiting_approval" && this.state.phase !== "awaiting_deposit")) return;
-    if (!force && Date.now() - this.lastRetry < 20_000) return;
+    const { phase } = this.state;
+    if (!node || !WAITING.has(phase)) return;
+    if (!force && Date.now() - this.lastRetry < (phase === "restoring" ? COLLECT_MS : 20_000)) return;
     this.lastRetry = Date.now();
-    if (this.state.phase === "awaiting_deposit") {
+    if (phase === "awaiting_deposit") {
       const onChain = await node.onChainShannons().catch(() => null);
       if (onChain === null) return;
       this.set({ onChainShannons: onChain });
-      if (onChain < (this.state.depositNeededShannons ?? 0n)) return;
+      if (onChain < (this.state.depositNeededShannons ?? 0n) - FEES_SHORT) return;
     }
+    await this.getReady(node);
+  }
+
+  /**
+   * The wallet has no channel left while Proba is open: get the next one, with nothing to press. `lost`: channels that
+   * closed without the owner's doing (none after a cash-out, when approved pay asks for the next channel).
+   */
+  private async reopen(node: WalletNode, lost: string[]): Promise<void> {
+    const session = this.session;
+    if (session.reopening) return;
+    session.reopening = true;
+    const detail = "Getting your next payment channel ready";
+    this.set({ phase: "opening_channel", detail, channel: null, reopening: lost.length > 0 });
     try {
-      if ((await this.ensureChannel(node)) === "ready") {
-        this.set({ phase: "ready", detail: null, error: null, lostShannons: null });
-        await this.refreshChannel();
+      // Only this node knows yet: it closed the channel itself, and the hub sees that on chain a few minutes later.
+      // Until then the server keeps the deposit for the old channel.
+      for (let i = 0; i < 60 && this.node === node && lost.some((id) => !session.reported.has(id)); i++) {
+        await sleep(10_000);
+        await this.lookAtClosed();
       }
-    } catch (err) {
-      this.set({ phase: "error", error: (err as Error).message });
+      for (const id of lost) session.gone.add(id);
+      for (let attempt = 1; this.node === node; attempt++) {
+        const r = await this.getReady(node);
+        // A computer that just woke up has no network for a moment, or for as long as its owner is on a train.
+        if (this.state.phase !== "error" || (attempt >= 4 && r !== "again") || this.node !== node) return;
+        this.set({ phase: "opening_channel", error: null, detail: `That did not work just now. Trying again in ${attempt < 6 ? "a few seconds" : "a minute"}` });
+        await sleep(Math.min(attempt * 10_000, 60_000));
+      }
+    } finally {
+      session.reopening = false;
     }
   }
 
@@ -407,103 +555,139 @@ export class BrowserWalletController implements WalletController {
    * Runs as soon as a channel is ready and again on each start for any channel without a backup.
    */
   private async backUp(channelIds: string[]): Promise<void> {
+    const { node } = this;
     const keys = this.keys?.keys;
-    if (!keys || !this.dbPrefix) return;
+    if (!keys || !node || !this.dbPrefix) return;
     try {
       const { done, missing } = await backUpChannels(this.dbPrefix, keys.fiberKey, channelIds);
       for (const id of channelIds) if (!missing.includes(id)) this.backedUpIds.add(id);
       void done;
-      this.set({ backedUp: missing.length === 0 });
+      this.say(node, { backedUp: missing.length === 0 });
     } catch {
-      this.set({ backedUp: false });
+      this.say(node, { backedUp: false });
     }
   }
 
-  private setRestoring(r: NonNullable<ChannelDto["restoring"]>, waiting: Map<string, "close" | "settlement"> = new Map()): void {
+  /** Show the closed channels whose balance is on its way (or came back in the past day). */
+  private showComingBack(r: ChannelDto["restoring"]): void {
+    const { waits } = this.session;
     this.set({
-      phase: "restoring",
-      detail: "Claiming your channel's balance back",
-      error: null,
-      channel: null,
-      lostShannons: null,
-      restoring: {
-        since: new Date(r.since),
-        channels: r.channels.map((c) => ({ channelId: c.channelId, shannons: BigInt(c.shannons), closeTxHash: c.closeTxHash, claimTxHash: c.claimTxHash, waiting: c.claimTxHash ? null : (waiting.get(c.channelId) ?? "close") })),
-      },
+      restoring: r
+        ? {
+            since: new Date(r.since),
+            channels: r.channels.map((c) => ({
+              channelId: c.channelId,
+              shannons: BigInt(c.shannons),
+              heldShannons: BigInt(c.heldShannons),
+              heldUntil: c.heldUntil ? new Date(c.heldUntil) : null,
+              closeTxHash: c.closeTxHash,
+              claimTxHash: c.claimTxHash,
+              ...(c.claimTxHash ? { waiting: null, problem: null } : (waits.get(c.channelId) ?? { waiting: c.closeTxHash ? "settlement" : "close", problem: null })),
+            })),
+          }
+        : null,
     });
+  }
+
+  /** Ask the server which channels closed: stop using them, say what comes back, and collect what can be collected. */
+  private async lookAtClosed(): Promise<void> {
+    const session = this.session;
+    const server = await api<ChannelDto>("/api/me/channel").catch(() => null);
+    if (!server || this.session !== session || !this.node) return;
+    const restoring = server.restoring ?? null;
+    this.showComingBack(restoring);
+    const fresh = restoring?.channels.filter((c) => !session.reported.has(c.channelId)) ?? [];
+    for (const c of fresh) {
+      session.gone.add(c.channelId);
+      session.reported.add(c.channelId);
+    }
+    if (restoring?.channels.some((c) => !c.claimTxHash)) void this.collect(restoring).catch((err: unknown) => console.warn("collecting a closed channel's balance", err));
+    if (fresh.length === 0) return;
+    await this.refreshChannel();
+    // It had asked for CKB because the server still counted the old channel's deposit as in use, or had taken the closed
+    // channel for one that only another browser has. Both are over.
+    if (this.session === session && this.node && ["awaiting_deposit", "lost_channel"].includes(this.state.phase)) void this.getReady(this.node);
+  }
+
+  /**
+   * Bring the balance of closed channels back to the wallet's own address: wait for the close to confirm, for Fiber's
+   * delay and for the hub to take its side, then sign the claim with the channel's key from its backup. Runs every
+   * minute while Proba is open and again on each start, whatever else the wallet is doing.
+   */
+  private async collect(restoring: NonNullable<ChannelDto["restoring"]>): Promise<void> {
+    const { session, node, hub, dbPrefix } = this;
+    const fiberKey = this.keys?.keys.fiberKey;
+    if (session.collecting || !node || !hub || !fiberKey || !node.fundingLock) return;
+    session.collecting = true;
+    const open = restoring.channels.filter((c) => !c.claimTxHash);
+    let claimed = 0n;
+    let soon = false;
+    try {
+      // One that closed before its keys were backed up: they are still in this browser, if it is the one that opened it.
+      await backUpChannels(dbPrefix, fiberKey, open.map((c) => c.channelId));
+      const backups = await listBackups();
+      for (const c of open) {
+        const wait = (waiting: ComingBack["waiting"], problem: string | null = null) => session.waits.set(c.channelId, { waiting, problem });
+        const backup = backups.find((b) => b.channelId === c.channelId);
+        if (!backup) {
+          wait("key", "This browser has no key for this channel. Open Proba in the browser that opened it.");
+          continue;
+        }
+        if (!c.closeTxHash) {
+          wait("close");
+          continue;
+        }
+        try {
+          const { tlcBaseKey } = await openChannelKeys(fiberKey, c.channelId, backup);
+          const res = await claimChannel({ network: NETWORK, rpcUrl: hub.ckbRpcUrl, tlcBaseKey, closeTxHash: c.closeTxHash, toLock: node.fundingLock });
+          if (this.session !== session) return;
+          if (res.status === "claimed") {
+            await api("/api/me/channel-restored", { body: { channelId: c.channelId, txHash: res.txHash, shannons: res.shannons.toString() } });
+            Object.assign(c, { claimTxHash: res.txHash, shannons: res.shannons.toString(), heldShannons: "0" });
+            claimed += res.shannons;
+          } else if (res.status === "claiming") {
+            wait("claim");
+            soon = true;
+          } else if (res.status === "waiting_close") wait("close");
+          else if (res.status === "waiting_delay") wait("settlement");
+          else wait("settlement", `It could not be collected: ${res.reason}.`);
+          session.failures.delete(c.channelId);
+        } catch (err) {
+          // The chain's public node says no now and then; only a claim that keeps failing is worth a word.
+          const n = (session.failures.get(c.channelId) ?? 0) + 1;
+          session.failures.set(c.channelId, n);
+          console.warn("claiming a closed channel", err);
+          if (n >= 5) wait("settlement", `Collecting it did not work the last ${n} times. Your wallet keeps trying every minute.`);
+        }
+      }
+      if (this.session !== session) return;
+      this.showComingBack(restoring);
+      if (claimed > 0n) {
+        // What counts the wallet's CKB can be a block behind; asking for the next channel before that would find nothing.
+        for (let i = 0; i < 20 && this.session === session; i++) {
+          const onChain = await node.onChainShannons().catch(() => null);
+          if (onChain !== null) this.say(node, { onChainShannons: onChain });
+          if (onChain !== null && onChain >= claimed) break;
+          await sleep(3000);
+        }
+        if (this.session === session) void this.retryWaiting(true);
+      }
+    } finally {
+      session.collecting = false;
+      if (soon) setTimeout(() => this.session === session && void this.lookAtClosed(), 15_000);
+    }
   }
 
   /** lost_channel with a key backup: the hub closes the channel; the wallet then claims its side back on chain. */
   async restoreChannel(): Promise<void> {
-    if (!this.node || this.state.phase !== "lost_channel") throw new Error("Your wallet's channel is not missing.");
+    const node = this.node;
+    if (!node || this.state.phase !== "lost_channel") throw new Error("Your wallet's channel is not missing.");
     await api("/api/me/channel/recover", { body: { confirm: true, restore: true } }).catch((err: unknown) => {
       if (!(err instanceof ApiCallError && err.code === "recovery_in_progress")) throw err;
     });
-    const server = await api<ChannelDto>("/api/me/channel");
-    if (server.restoring) this.setRestoring(server.restoring);
-    void this.claimRestored();
-  }
-
-  /**
-   * Claim each restored channel's balance: wait for the close to commit and for the hub to settle its side after
-   * Fiber's delay, then sign the claim with the backed-up channel key. Retries every minute while Proba is open, and
-   * picks up again on the next start. Once every claim is sent, the wallet opens a new channel from what came back.
-   */
-  private async claimRestored(): Promise<void> {
-    if (this.claiming) return;
-    this.claiming = true;
-    try {
-      for (;;) {
-        const node = this.node;
-        const keys = this.keys?.keys;
-        const hub = this.hub;
-        if (!node || !keys || !hub || this.state.phase !== "restoring") return;
-        const server = await api<ChannelDto>("/api/me/channel").catch(() => null);
-        const r = server?.restoring;
-        if (!r) return;
-        const backups = await listBackups().catch(() => []);
-        const waiting = new Map<string, "close" | "settlement">();
-        for (const c of r.channels) {
-          if (c.claimTxHash) continue;
-          const backup = backups.find((b) => b.channelId === c.channelId);
-          if (!backup || !c.closeTxHash || !node.fundingLock) {
-            waiting.set(c.channelId, "close");
-            continue;
-          }
-          const res = await claimChannel({ network: NETWORK, rpcUrl: hub.ckbRpcUrl, fiberKey: keys.fiberKey, backup, closeTxHash: c.closeTxHash, toLock: node.fundingLock }).catch(
-            (err: unknown) => ({ status: "unsupported" as const, reason: (err as Error).message }),
-          );
-          if (res.status === "claimed") {
-            await api("/api/me/channel-restored", { body: { channelId: c.channelId, txHash: res.txHash } });
-            c.claimTxHash = res.txHash;
-          } else if (res.status === "waiting_close") waiting.set(c.channelId, "close");
-          else if (res.status === "waiting_settlement") waiting.set(c.channelId, "settlement");
-          else this.set({ error: `Claiming your channel's balance: ${res.reason}` });
-        }
-        this.setRestoring(r, waiting);
-        if (r.channels.every((c) => c.claimTxHash)) {
-          // Everything claimed: wait for the claims to land, then open a new channel from them.
-          const expected = r.channels.reduce((a, c) => a + BigInt(c.shannons), 0n) / 2n;
-          for (let i = 0; i < 60; i++) {
-            const onChain = await node.onChainShannons().catch(() => 0n);
-            this.set({ onChainShannons: onChain });
-            if (onChain >= expected) break;
-            await sleep(5000);
-          }
-          this.set({ phase: "opening_channel", detail: "Your balance is back: opening a new channel", restoring: null });
-          if ((await this.ensureChannel(node)) === "ready") {
-            this.set({ phase: "ready", detail: null, error: null });
-            await this.refreshChannel();
-          }
-          return;
-        }
-        await sleep(60_000);
-      }
-    } catch (err) {
-      this.set({ phase: "error", error: (err as Error).message });
-    } finally {
-      this.claiming = false;
-    }
+    await this.lookAtClosed();
+    this.waitForBalance(node);
+    void this.getReady(node);
   }
 
   async startNewChannel(): Promise<void> {
@@ -516,14 +700,7 @@ export class BrowserWalletController implements WalletController {
     this.set({ channel: null, lostShannons: null, abandoned: { since: new Date(), strandedShannons: BigInt(r.strandedShannons ?? "0") }, phase: "funding", detail: "Opening a new channel" });
     // The old channel is closing: the hub may list it for a few seconds more.
     await sleep(3000);
-    try {
-      if ((await this.ensureChannel(node)) === "ready") {
-        this.set({ phase: "ready", detail: null, error: null });
-        await this.refreshChannel();
-      }
-    } catch (err) {
-      this.set({ phase: "error", error: (err as Error).message });
-    }
+    await this.getReady(node);
   }
 
   private topUpWanted = false;
@@ -533,18 +710,60 @@ export class BrowserWalletController implements WalletController {
   }
 
   async cashOut(address: string): Promise<void> {
-    const node = this.node;
-    if (!node) throw new Error("Unlock your wallet first.");
-    const ready = (await node.channels()).filter((c) => c.stateName === "ChannelReady");
-    if (ready.length === 0) throw new Error("This wallet has no open channel to cash out.");
+    const { node, hub, session } = this;
+    const ckbKey = this.keys?.keys.ckbKey;
+    if (!node || !hub || !ckbKey) throw new Error("Unlock your wallet first.");
+    if (session.ensuring) throw new Error("Your payment channel is still opening. Cash out once it is open.");
+    const ready = this.usable(await node.channels()).filter((c) => c.stateName === "ChannelReady");
+    const onChain = await node.onChainShannons().catch(() => 0n);
+    if (ready.length === 0 && onChain < MIN_ON_CHAIN) throw new Error("This wallet has nothing to cash out.");
+    const ask = (part: { channelId: string } | { onChain: true; txHash?: string; askedAt?: string }) =>
+      api<{ script: { code_hash: string; hash_type: string; args: string }; askedAt?: string }>("/api/me/cashout", { body: { address, ...part } });
     // Every channel closes to the same outside address (a mainnet builder may hold more than one).
     let sent = 0n;
     for (const channel of ready) {
+      const { script } = await ask({ channelId: channel.channelId });
+      // Before it goes, or a look at the channels in between would take it for one that closed by itself.
+      session.leaving.add(channel.channelId);
+      session.open = new Set([...session.open].filter((id) => id !== channel.channelId));
+      try {
+        await node.cashOut(channel.channelId, script);
+      } catch (err) {
+        session.leaving.delete(channel.channelId);
+        session.open = new Set([...session.open, channel.channelId]);
+        throw err;
+      }
       sent += channel.localBalance + CASH_OUT_RESERVE;
-      const { script } = await api<{ script: { code_hash: string; hash_type: string; args: string } }>("/api/me/cashout", { body: { address, channelId: channel.channelId } });
-      await node.cashOut(channel.channelId, script);
     }
-    this.set({ detail: "Cashing out: your channel is closing", cashOut: { at: new Date(), to: address, shannons: sent } });
+    // What lies at the wallet's own address goes too: an earlier channel's balance, or what its channel left over.
+    if (onChain >= MIN_ON_CHAIN && node.fundingLock) {
+      try {
+        const { script, askedAt } = await ask({ onChain: true });
+        const r = await sendAll({ network: NETWORK, rpcUrl: hub.ckbRpcUrl, ckbKey, from: node.fundingLock, to: script });
+        if (r) {
+          sent += r.shannons;
+          this.say(node, { onChainShannons: onChain - r.shannons >= CKB ? onChain - r.shannons : 0n });
+          void this.reportSent(() => ask({ onChain: true, txHash: r.txHash, askedAt }));
+        } else if (ready.length === 0) throw new Error("What lies at your wallet's address is not enough to send to that address.");
+      } catch (err) {
+        // The channel is already on its way out; this part stays where it is and goes with the next cash-out.
+        if (ready.length === 0) throw err;
+        console.warn("sending what lies on chain", err);
+      }
+    }
+    this.say(node, { detail: "Cashing out: your channel is closing", cashOut: { at: new Date(), to: address, shannons: sent } });
+  }
+
+  /** Tell the server about a transaction once its own look at the chain can find it: seconds after it was sent. */
+  private async reportSent(report: () => Promise<unknown>): Promise<void> {
+    for (let i = 0; i < 12; i++) {
+      await sleep(i === 0 ? 1000 : 5000);
+      const err = await report().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      if (err === null || (err instanceof ApiCallError && err.code !== "not_on_chain")) return;
+    }
   }
 
   /**
@@ -580,6 +799,11 @@ export class BrowserWalletController implements WalletController {
     if (this.node) void this.presence().catch(() => undefined);
   };
 
+  /** Back on this tab, maybe after a night's sleep: what happened meanwhile should show now, not in half a minute. */
+  private readonly onVisible = (): void => {
+    if (this.node && document.visibilityState === "visible" && Date.now() - this.lastPresence > 5_000) void this.presence().catch(() => undefined);
+  };
+
   private watchPage(on: boolean): void {
     if (typeof window === "undefined") return;
     const method = on ? "addEventListener" : "removeEventListener";
@@ -587,6 +811,7 @@ export class BrowserWalletController implements WalletController {
     window[method]("pageshow", this.onPageShow as EventListener);
     document[method]("freeze", this.onFreeze);
     document[method]("resume", this.onResume);
+    document[method]("visibilitychange", this.onVisible);
   }
 
   private startLoops(): void {
@@ -595,12 +820,21 @@ export class BrowserWalletController implements WalletController {
     this.timers.push(setInterval(() => void this.fulfilInvoiceRequests().catch(() => undefined), 15_000));
     this.timers.push(setInterval(() => void this.refreshChannel().catch(() => undefined), 10_000));
     this.timers.push(setInterval(() => void this.checkConnection(), 10_000));
+    this.timers.push(setInterval(() => void (this.unclaimed().length > 0 && this.lookAtClosed().catch(() => undefined)), COLLECT_MS));
     if (typeof EventSource !== "undefined") {
       this.events = new EventSource("/api/stream");
       this.events.addEventListener("payout.invoice_needed", () => void this.fulfilInvoiceRequests().catch(() => undefined));
       this.events.addEventListener("payout.paid", () => void this.refreshChannel().catch(() => undefined));
+      this.events.addEventListener("wallet.channel_closed", () => void this.lookAtClosed().catch(() => undefined));
       // Mainnet rules: an approval is what unlocks a tester's deposit.
       for (const t of ["submission.decided", "payout.updated", "payout.waiting"]) this.events.addEventListener(t, () => void this.retryWaiting(true));
+      // After a cash-out, approved pay is what asks for the next channel.
+      for (const t of ["payout.invoice_needed", "payout.waiting"]) {
+        this.events.addEventListener(t, () => {
+          this.session.payoutsWaiting = true;
+          if (this.state.phase === "ready" && this.session.open.size === 0) void this.refreshChannel().catch(() => undefined);
+        });
+      }
     }
   }
 
@@ -620,7 +854,6 @@ export class BrowserWalletController implements WalletController {
     }
   }
 
-  private reopening = false;
   private lastTopUpCheck = 0;
 
   /**
@@ -628,22 +861,23 @@ export class BrowserWalletController implements WalletController {
    * channel opens a further channel to the hub (everything but the leftover cell's 62 CKB). Checked every 20 s.
    */
   private async topUp(node: WalletNode, all: ChannelView[]): Promise<void> {
+    const { session } = this;
     if (!this.mainnetRules || this.channelFunding() !== null || this.state.phase !== "ready" || !this.topUpWanted) return;
-    if (all.some((c) => c.stateName !== "Closed" && c.stateName !== "ChannelReady")) return;
+    if (session.ensuring || this.usable(all).some((c) => c.stateName !== "ChannelReady")) return;
     if (Date.now() - this.lastTopUpCheck < 20_000) return;
     this.lastTopUpCheck = Date.now();
     const onChain = await node.onChainShannons().catch(() => null);
     if (onChain === null) return;
-    this.set({ onChainShannons: onChain });
+    this.say(node, { onChainShannons: onChain });
     if (onChain < MIN_BUILDER_TOP_UP + KEEP_ON_CHAIN) return;
     const funding = onChain - KEEP_ON_CHAIN;
-    this.set({ toppingUpShannons: funding });
+    this.say(node, { toppingUpShannons: funding });
     try {
       const before = new Set([...all, ...(await node.openings())].map((c) => c.channelId));
       await node.openChannelToHub(funding);
       // The first channel is already ready: this waits for the new one.
       await node.waitChannelReady(6 * 60_000, undefined, { before, askHub });
-      this.set({ onChainShannons: await node.onChainShannons().catch(() => null) });
+      this.say(node, { onChainShannons: await node.onChainShannons().catch(() => null) });
       this.lastTopUpCheck = 0;
       await this.refreshChannel();
     } catch (err) {
@@ -651,7 +885,7 @@ export class BrowserWalletController implements WalletController {
       if (!(err instanceof ChannelGaveUpError)) throw err;
       this.lastTopUpCheck = Date.now();
     } finally {
-      this.set({ toppingUpShannons: null });
+      this.say(node, { toppingUpShannons: null });
     }
   }
 
@@ -659,34 +893,35 @@ export class BrowserWalletController implements WalletController {
     const node = this.node;
     if (!node) return;
     await this.retryWaiting();
+    const session = this.session;
     const all = await node.channels();
-    // A channel that closed while Proba was open (for example a force-close after a long disconnect)
-    // returns its funds on chain; open a new one so queued payouts can land.
-    if (this.state.phase === "ready" && !this.reopening && all.length > 0 && all.every((c) => c.stateName === "Closed")) {
-      this.reopening = true;
-      this.set({ phase: "opening_channel", detail: "Reconnecting wallet: opening a new channel" });
-      void this.ensureChannel(node)
-        .then((r) => {
-          if (r === "ready") this.set({ phase: "ready", detail: null });
-        })
-        .catch((err) => this.set({ phase: "error", error: (err as Error).message }))
-        .finally(() => (this.reopening = false));
-      return;
+    if (this.session !== session) return;
+    const readyAll = this.usable(all).filter((c) => c.stateName === "ChannelReady");
+    const oldChannelClosing = all.some((c) => c.stateName === "ChannelReady" && session.gone.has(c.channelId));
+    if (oldChannelClosing !== this.state.oldChannelClosing) this.say(node, { oldChannelClosing });
+    if (this.state.phase === "ready" && readyAll.length === 0 && !session.reopening) {
+      const lost = [...session.open];
+      session.open = new Set();
+      // After a cash-out the wallet needs no channel until there is something to be paid; ask again, for that may have
+      // been the pay that just left.
+      if (lost.length === 0 && session.payoutsWaiting) await this.presence();
+      if (this.session !== session) return;
+      if (lost.length > 0 || session.payoutsWaiting) return void this.reopen(node, lost);
     }
-    const readyAll = all.filter((c) => c.stateName === "ChannelReady");
+    if (readyAll.length > 0) session.open = new Set(readyAll.map((c) => c.channelId));
     if (readyAll.some((c) => !this.backedUpIds.has(c.channelId))) void this.backUp(readyAll.map((c) => c.channelId));
     if (readyAll.length > 0) {
       // From this wallet's side: local is spendable; the hub's side is what it can still receive. Summed over every
       // ready channel (a mainnet builder's top-ups open further channels).
       const sum = (f: (c: ChannelView) => bigint) => readyAll.reduce((a, c) => a + f(c), 0n);
-      this.set({ channel: { state: "ChannelReady", spendableShannons: sum((c) => c.localBalance), receivableShannons: sum((c) => c.remoteBalance), spendableEach: readyAll.map((c) => c.localBalance) } });
-      void this.topUp(node, all).catch((err: unknown) => this.set({ detail: `Your new deposit did not open a channel: ${(err as Error).message}` }));
+      this.say(node, { channel: { state: "ChannelReady", spendableShannons: sum((c) => c.localBalance), receivableShannons: sum((c) => c.remoteBalance), spendableEach: readyAll.map((c) => c.localBalance) } });
+      void this.topUp(node, all).catch((err: unknown) => this.say(node, { detail: `Your new deposit did not open a channel: ${(err as Error).message}` }));
     } else {
       const server = await api<ChannelDto>("/api/me/channel").catch(() => null);
-      const c = server?.channels[0];
+      const c = server?.channels.find((x) => x.state !== "Closed" && !session.gone.has(x.channelId));
       const cashOut = server?.cashOut ? { at: new Date(server.cashOut.at), to: server.cashOut.to, shannons: BigInt(server.cashOut.shannons) } : null;
       const abandoned = server?.abandoned ? { since: new Date(server.abandoned.since), strandedShannons: BigInt(server.abandoned.strandedShannons) } : null;
-      this.set({ channel: c ? { state: c.state, spendableShannons: BigInt(c.spendableShannons), receivableShannons: BigInt(c.receivableShannons) } : null, cashOut, abandoned });
+      this.say(node, { channel: c ? { state: c.state, spendableShannons: BigInt(c.spendableShannons), receivableShannons: BigInt(c.receivableShannons) } : null, cashOut, abandoned });
     }
   }
 
@@ -710,6 +945,7 @@ export class BrowserWalletController implements WalletController {
 
   async payInvoice(invoice: string, opts: { tlcExpiryLimitMs?: bigint; timeoutMs?: number } = {}): Promise<PayResult> {
     const node = this.requireNode();
+    await this.oldChannelLetGo(node);
     // A browser node has no network graph: anything not payable to the hub itself goes through the hub as a
     // trampoline, which knows its own private channel to the payee (e.g. the app under test).
     const target = await node.invoiceTarget(invoice).catch(() => null);
@@ -733,6 +969,15 @@ export class BrowserWalletController implements WalletController {
     // Balances on screen follow the payment at once (a builder's funding page sizes top-ups from them).
     await this.refreshChannel().catch(() => undefined);
     return last;
+  }
+
+  /** This node could still send a payment into a channel that the hub has closed, where it would hang for hours. */
+  private async oldChannelLetGo(node: WalletNode): Promise<void> {
+    const deadline = Date.now() + 10 * 60_000;
+    while ((await node.channels()).some((c) => c.stateName === "ChannelReady" && this.session.gone.has(c.channelId))) {
+      if (Date.now() > deadline) throw new Error("Your old payment channel is still closing. Try again in a few minutes.");
+      await sleep(3000);
+    }
   }
 
   async fulfilInvoiceRequests(): Promise<number> {

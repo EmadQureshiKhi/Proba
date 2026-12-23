@@ -7,7 +7,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
 import { errorMessage } from "../../api/errors";
-import { toBig } from "../../lib/format";
+import { fmtDateTime, toBig } from "../../lib/format";
 import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
@@ -17,20 +17,23 @@ import { useToast } from "../../ui/Toast";
 export function holdsOf(c: BuilderCampaignDto) {
   const open = c.tranches.filter((t) => t.status === "requested" || t.status === "received");
   const locked = open.filter((t) => t.status === "received").reduce((a, t) => a + toBig(t.amountShannons), 0n);
-  return { open: open.length, locked };
+  // Those whose channel closed run out on chain first; the others are free again the moment they are cancelled.
+  const onChain = open.filter((t) => t.status === "received" && t.channelClosed);
+  const backBy = onChain.reduce<string | null>((a, t) => (t.tlcExpiryAt && (!a || t.tlcExpiryAt > a) ? t.tlcExpiryAt : a), null);
+  return { open: open.length, locked, onChain: onChain.length > 0, backBy };
 }
 
 export const canDelete = (c: BuilderCampaignDto) => c.status === "draft" || c.status === "funding";
 
 function HoldsNote({ c }: { c: BuilderCampaignDto }) {
-  const { open, locked } = holdsOf(c);
+  const { open, locked, onChain, backBy } = holdsOf(c);
   if (open === 0) return <li>Nothing is locked yet, so no money moves.</li>;
   return (
     <li>
       Its {open === 1 ? "hold invoice is" : `${open} hold invoices are`} cancelled first.{" "}
       {locked > 0n ? (
         <>
-          The <Money shannons={locked} rate={c.ckbUsdRate} inline /> already locked never left your channel and is free again at once.
+          The <Money shannons={locked} rate={c.ckbUsdRate} inline /> already locked {onChain ? `is in a channel that closed, and comes back to your wallet on chain${backBy ? ` after ${fmtDateTime(backBy)}` : ""}.` : "never left your channel and is free again at once."}
         </>
       ) : (
         "Your wallet had not paid any of them, so no money moves."

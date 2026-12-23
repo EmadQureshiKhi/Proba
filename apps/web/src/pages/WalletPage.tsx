@@ -10,8 +10,9 @@ import { useResource } from "../api/useResource";
 import { useAuth } from "../auth/AuthProvider";
 import { useTitle } from "../app/guards";
 import { useWallet } from "../wallet/WalletProvider";
-import { WalletSetup } from "../wallet/WalletSetup";
+import { ComingBackCard, WalletSetup } from "../wallet/WalletSetup";
 import { isSettingUp } from "../wallet/phases";
+import type { WalletState } from "../wallet/controller";
 import { HashFull } from "../ui/Copy";
 import { Icon } from "../ui/Icon";
 import { Money } from "../ui/Money";
@@ -23,6 +24,11 @@ import { explorerTxUrl } from "@proba/shared";
 import { NET, NETWORK, RULES, UNIT } from "../lib/network";
 import { NetworkPill } from "../ui/Network";
 import { PageHead } from "../ui/PageHead";
+
+/** Comes back with the channel's balance when it closes. */
+const CHANNEL_RESERVE = 10_000_000_000n;
+/** Less than this cannot leave the wallet's address on its own: a CKB cell needs 61 CKB, and moving it a fee. */
+const SMALLEST_CELL = 6_200_000_000n;
 
 export function WalletPage() {
   useTitle("Wallet");
@@ -58,6 +64,7 @@ export function WalletPage() {
             <WalletSetup />
           )
         ) : null}
+        {state.restoring && state.phase !== "restoring" ? <ComingBackCard /> : null}
 
         <section className="card" aria-labelledby="bal-h">
           <div className="card-head">
@@ -84,7 +91,7 @@ export function WalletPage() {
                     <div className="balance">
                       <span className="small ink-2">Can receive</span>
                       <Money shannons={state.channel.receivableShannons} size="lg" />
-                      <span className="xsmall ink-2">The hub's side. Payouts land until this runs low, then a new channel opens.</span>
+                      <span className="xsmall ink-2">The hub's side: what can still be paid to you here. When it runs low, cash out to make room.</span>
                     </div>
                     {state.onChainShannons !== null ? (
                       <div className="balance">
@@ -201,12 +208,18 @@ export function WalletPage() {
           </section>
         ) : null}
 
-        {!custodial && ready && state.channel && state.channel.spendableShannons > 0n ? <CashOut /> : null}
+        {!custodial && canCashOut(state) ? <CashOut /> : null}
 
         {isBuilder ? <Refunds /> : <TesterLinks />}
       </div>
     </div>
   );
+}
+
+/** An open channel, or CKB at the wallet's own address while no channel is about to be opened with it. */
+function canCashOut({ phase, channel, onChainShannons }: WalletState): boolean {
+  if (phase === "ready" && channel?.state === "ChannelReady") return true;
+  return (phase === "ready" || phase === "awaiting_approval" || phase === "awaiting_deposit" || phase === "restoring") && (onChainShannons ?? 0n) >= SMALLEST_CELL;
 }
 
 function TesterLinks() {
@@ -275,7 +288,8 @@ function CashOut() {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const spendable = state.channel?.spendableShannons ?? 0n;
+  const inChannel = state.phase === "ready" && state.channel?.state === "ChannelReady" ? state.channel.spendableShannons : null;
+  const onChain = (state.onChainShannons ?? 0n) >= SMALLEST_CELL ? state.onChainShannons! : 0n;
   const prefix = NETWORK === "mainnet" ? "ckb1" : "ckt1";
   const valid = new RegExp(`^${prefix}[0-9a-z]{40,120}$`).test(address.trim());
   if (!controller.cashOut) return null;
@@ -286,7 +300,7 @@ function CashOut() {
     try {
       await controller.cashOut!(address.trim());
       setConfirm(false);
-      toast("Cashing out: your channel is closing. The CKB arrives in about a minute.", "coins");
+      toast(inChannel !== null ? "Cashing out: your channel is closing. The CKB arrives in about a minute." : "Cashed out. The CKB arrives in about a minute.", "coins");
       setAddress("");
     } catch (err) {
       setError(errorMessage(err));
@@ -304,7 +318,15 @@ function CashOut() {
       </div>
       <div className="card-body stack stack-4">
         <p className="small ink-2">
-          Your side of the channel is <Money shannons={spendable} inline />. Cashing out sends it, plus the channel's 100 {UNIT} reserve, to an exchange or another CKB wallet. Your channel closes; to be paid again later, your wallet opens a new one with a fresh deposit.
+          {inChannel !== null ? (
+            <>
+              Your side of the channel is <Money shannons={inChannel} inline />. Cashing out sends it, plus the channel's 100 {UNIT} reserve{onChain ? <> and the <Money shannons={onChain} inline /> at your wallet's address</> : null}, to an exchange or another CKB wallet. Your channel closes; to be paid again later, your wallet opens a new one with a fresh deposit.
+            </>
+          ) : (
+            <>
+              <Money shannons={onChain} inline /> lies at your wallet's own address. Cashing out sends it to an exchange or another CKB wallet.
+            </>
+          )}
         </p>
         <Field label="Your CKB address" hint={`A ${NET.label.toLowerCase()} address, starting with ${prefix}.`} error={address && !valid ? `That is not a ${NET.label.toLowerCase()} address.` : undefined}>
           <input className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={`${prefix}...`} spellCheck={false} autoComplete="off" />
@@ -328,13 +350,13 @@ function CashOut() {
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void go()} disabled={busy}>
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
-              Close channel and send
+              {inChannel !== null ? "Close channel and send" : "Send"}
             </button>
           </>
         }
       >
         <p className="small">
-          <Money shannons={spendable} inline /> goes to:
+          <Money shannons={(inChannel ?? 0n) + (inChannel !== null ? CHANNEL_RESERVE : 0n) + onChain} inline /> goes to:
         </p>
         <p className="mono small" style={{ wordBreak: "break-all" }}>
           {address.trim()}

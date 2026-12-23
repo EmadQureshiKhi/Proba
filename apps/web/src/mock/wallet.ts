@@ -5,7 +5,7 @@
  */
 import type { MeDto } from "@proba/shared";
 import type { NodeKeys } from "../wallet/node";
-import { LOCKED_STATE, type PayResult, type WalletController, type WalletPhase, type WalletState } from "../wallet/controller";
+import { LOCKED_STATE, type ComingBack, type PayResult, type WalletController, type WalletPhase, type WalletState } from "../wallet/controller";
 import type { WalletBinding } from "../wallet/create";
 import { onInvoicePaid } from "./server";
 import { settings } from "./settings";
@@ -13,10 +13,19 @@ import { fakeCkbAddress, fakeInvoice, liveRandomHex, sleep } from "./util";
 
 const READY_KEY = "proba-mock-wallet-ready:";
 
-const MOCK_RESTORING = () => ({
-  since: new Date(Date.now() - 95 * 60_000),
-  channels: [{ channelId: `0x${"aa".repeat(32)}`, shannons: 28_100_000_000n, closeTxHash: `0x${"d8".repeat(32)}`, claimTxHash: null, waiting: "settlement" as const }],
+const MOCK_RESTORING = (part: Partial<ComingBack> = {}, minutes = 95): NonNullable<WalletState["restoring"]> => ({
+  since: new Date(Date.now() - minutes * 60_000),
+  channels: [{ channelId: `0x${"aa".repeat(32)}`, shannons: 50_000_000_000n, heldShannons: 0n, heldUntil: null, closeTxHash: `0x${"d8".repeat(32)}`, claimTxHash: null, waiting: "settlement", problem: null, ...part }],
 });
+/** A builder's channel that closed with two tranches in it. */
+const MOCK_WITH_TRANCHES = () => MOCK_RESTORING({ shannons: 10_400_000_000n, heldShannons: 651_600_000_000n, heldUntil: new Date(Date.now() + 5 * 24 * 3_600_000) });
+/** Wallets with a channel, and one that closed: what its balance is doing. */
+const COMING_BACK: Record<string, () => WalletState["restoring"]> = {
+  coming_back: () => MOCK_RESTORING(),
+  back_with_tranches: MOCK_WITH_TRANCHES,
+  came_back: () => MOCK_RESTORING({ claimTxHash: `0x${"e3".repeat(32)}`, waiting: null }, 290),
+  back_elsewhere: () => MOCK_RESTORING({ waiting: "key", problem: "This browser has no key for this channel. Open Proba in the browser that opened it." }),
+};
 
 export class FakeWalletController implements WalletController {
   private state: WalletState = { ...LOCKED_STATE };
@@ -140,7 +149,18 @@ export class FakeWalletController implements WalletController {
           ? { state: "ChannelReady", receivableShannons: 600_000_000_000n, spendableShannons: 16_000_000_000_000n }
           : { state: "ChannelReady", receivableShannons: 590_000_000_000n, spendableShannons: 40_000_000_000n },
       backedUp: true,
+      ...(override && COMING_BACK[override] ? { restoring: COMING_BACK[override](), ...(override === "came_back" ? { onChainShannons: 56_200_000_000n } : {}) } : {}),
     });
+    if (override === "reopening") {
+      // The hub closed the channel while the page is open.
+      await wait(1500);
+      if (!alive()) return;
+      this.set({ reopening: true, channel: null, restoring: MOCK_RESTORING({ closeTxHash: null, waiting: "close" }, 0) });
+      if (!(await step("opening_channel", "Channel: waiting for the blockchain to confirm", 0))) return;
+      await sleep(settings.speed === "slow" ? 3_600_000 : 5000 * scale);
+      if (!alive()) return;
+      this.set({ phase: "ready", detail: null, reopening: false, channel: { state: "ChannelReady", receivableShannons: 590_000_000_000n, spendableShannons: 40_000_000_000n }, restoring: MOCK_RESTORING({}, 2) });
+    }
     void fetch("/api/me/presence", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   }
 
@@ -155,11 +175,13 @@ export class FakeWalletController implements WalletController {
   }
 
   async cashOut(address: string): Promise<void> {
-    if (this.state.phase !== "ready" || !this.state.channel) throw new Error("Your wallet has no open channel.");
+    const { channel } = this.state;
+    const onChain = this.state.onChainShannons ?? 0n;
+    if (!channel && onChain === 0n) throw new Error("This wallet has nothing to cash out.");
     await sleep(900);
-    this.set({ channel: { ...this.state.channel, state: "ShuttingDown" } });
+    if (channel) this.set({ channel: { ...channel, state: "ShuttingDown" } });
     await sleep(1500);
-    this.set({ channel: null, onChainShannons: 6_200_000_000n, cashOut: { at: new Date(), to: address, shannons: this.state.channel.spendableShannons + 10_000_000_000n } });
+    this.set({ channel: null, onChainShannons: 0n, cashOut: { at: new Date(), to: address, shannons: (channel ? channel.spendableShannons + 10_000_000_000n : 0n) + onChain } });
   }
 
   async stop(): Promise<void> {

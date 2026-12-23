@@ -13,7 +13,7 @@ export type WalletPhase =
   | "awaiting_approval" // mainnet rules: the node runs and earns; its channel opens with the deposit paid from its first earnings
   | "awaiting_deposit" // mainnet rules: waiting for CKB at the wallet's own address (builders, and anyone who cashed out)
   | "lost_channel" // mainnet rules: the hub has an open channel with this wallet that this browser has no data for
-  | "restoring" // the lost channel was closed; its balance is being claimed back with the channel-key backup
+  | "restoring" // no channel, and nothing to open one with until a closed channel's balance is back
   | "opening_channel" // channel to the hub is being opened and confirmed (about 2 minutes)
   | "ready" // can receive payouts and pay invoices
   | "other_tab" // another tab holds this profile's node
@@ -28,6 +28,23 @@ export interface WalletChannel {
   spendableShannons: bigint;
   /** Each ready channel's own side: one payment (a tranche hold) must fit inside a single channel. */
   spendableEach?: bigint[];
+}
+
+/** The balance of a channel that one side closed alone. */
+export interface ComingBack {
+  channelId: string;
+  /** What this wallet had in it, reserve included; once claimed, what came back. */
+  shannons: bigint;
+  /** Also this wallet's, but locked in tranches when the channel closed: what testers do not use comes back too. */
+  heldShannons: bigint;
+  /** Fiber keeps the balance until the last payment that was under way ends; null when there was none. */
+  heldUntil: Date | null;
+  closeTxHash: string | null;
+  claimTxHash: string | null;
+  /** "close": the closing transaction. "settlement": Fiber's delay. "claim": the claim is sent. "key": another browser has it. */
+  waiting: "close" | "settlement" | "claim" | "key" | null;
+  /** Why it cannot be collected here and now, for the person. */
+  problem: string | null;
 }
 
 export interface WalletState {
@@ -58,8 +75,12 @@ export interface WalletState {
   abandoned: { since: Date; strandedShannons: bigint } | null;
   /** lost_channel: every lost channel has an encrypted key backup, so its balance can be claimed back. */
   lostRecoverable: boolean;
-  /** restoring: each closed channel, what comes back, and the claim transaction once sent. */
-  restoring: { since: Date; channels: Array<{ channelId: string; shannons: bigint; closeTxHash: string | null; claimTxHash: string | null; waiting: "close" | "settlement" | null }> } | null;
+  /** Closed channels whose balance is on its way back, or came back in the past day. In any phase. */
+  restoring: { since: Date; channels: ComingBack[] } | null;
+  /** The wallet's channel closed without its owner's doing, and a new one is on its way. */
+  reopening: boolean;
+  /** The wallet's own node has not seen yet that an old channel closed. Payments from this wallet wait for that. */
+  oldChannelClosing: boolean;
   /** Every open channel's keys are backed up (encrypted); null while unknown. */
   backedUp: boolean | null;
   /** The last cash-out (in the past 30 days): what left the channel, reserve included, and where it went. */
@@ -86,11 +107,10 @@ export interface WalletController {
   /** Issue invoices for any payouts the server is waiting on (approved while offline, expired invoice, refunds). */
   fulfilInvoiceRequests(): Promise<number>;
   /**
-   * Cash out: close the channel and send this wallet's whole side to an outside CKB address. Optional: the
-   * custodial wallet and the mock do not offer it.
+   * Cash out: close the channel and send this wallet's whole side, and what lies at its own address, to an outside CKB
+   * address. Optional: the custodial wallet does not offer it.
    */
   cashOut?(address: string): Promise<void>;
-  /** lost_channel: after the owner confirms, the hub closes the channel and its balance returns to the wallet address. */
   /** lost_channel: close the channel this browser lost (its balance stays locked) and open a new one. */
   startNewChannel?(): Promise<void>;
   /** lost_channel with a key backup: close the lost channel and claim its balance back to the wallet. */
@@ -116,6 +136,8 @@ export const LOCKED_STATE: WalletState = {
   abandoned: null,
   lostRecoverable: false,
   restoring: null,
+  reopening: false,
+  oldChannelClosing: false,
   backedUp: null,
   cashOut: null,
 };

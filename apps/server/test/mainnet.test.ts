@@ -149,6 +149,26 @@ describe("mainnet deposits are paid from the tester's own earnings", () => {
     pool.amount = MAINNET_TESTER_DEPOSIT_SHANNONS;
   });
 
+  it("counts a payout that came back from a closed channel, and none that may still arrive", async () => {
+    const t = await testerWithoutChannel();
+    const p = await approvedPayout(t, await liveCampaign(env.h, builder));
+    pool.amount = p.amount_shannons;
+    const ask = async () => (await call<{ error?: { code: string } }>(env.h, "POST", "/api/me/sponsor", { user: t })).body.error?.code;
+    const attempt = await env.h.db.insertInto("payout_attempt").values({ payout_id: p.id, payment_hash: `0x${randomBytes(32).toString("hex")}` }).returning("id").executeTakeFirstOrThrow();
+    const set = async (status: "sending" | "needs_invoice", outcome: "unknown" | "failed" | null) => {
+      await env.h.db.updateTable("payout").set({ status, attempts: 1, invoice: null, payment_hash: null }).where("id", "=", p.id).execute();
+      await env.h.db.updateTable("payout_attempt").set({ outcome }).where("id", "=", attempt.id).execute();
+    };
+    for (const [status, outcome] of [["sending", null], ["needs_invoice", null], ["needs_invoice", "unknown"]] as const) {
+      await set(status, outcome);
+      expect(await ask()).toBe("deposit_after_earnings");
+    }
+    await set("needs_invoice", "failed");
+    expect(await ask()).toBeUndefined();
+    expect(await env.h.db.selectFrom("payout").select(["status", "deposit_shannons"]).where("id", "=", p.id).executeTakeFirstOrThrow()).toEqual({ status: "paid", deposit_shannons: p.amount_shannons });
+    pool.amount = MAINNET_TESTER_DEPOSIT_SHANNONS;
+  });
+
   it("marks the earnings paid once the chain shows a deposit whose answer was lost", async () => {
     const t = await testerWithoutChannel();
     const p = await approvedPayout(t, await liveCampaign(env.h, builder));

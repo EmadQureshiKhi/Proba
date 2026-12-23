@@ -13,6 +13,8 @@
  * - After each payout, a tranche is settled once paid receipts cover it, so every settlement is justified by
  *   published receipts.
  * - Every tranche is settled or cancelled at least 3 hours before its TLC expiry minus 161 minutes.
+ * - When the builder's channel closes, the holds in it stay good: the hub can collect each on chain with its preimage
+ *   from a third of Fiber's delay on. They only have to be decided CLAIM_MS before they run out.
  * - At close: settle what committed payouts need, refund the partly used remainder to the builder's own
  *   invoice, cancel the rest.
  */
@@ -21,14 +23,14 @@ import { payoutDescription, trancheDescription, TEMPLATES } from "@proba/shared"
 import type { Db, Tx } from "../db/index.js";
 import { sql } from "../db/index.js";
 import type { Campaign, Payout, Tranche, TrancheStatus } from "../db/types.js";
-import type { HubFiber } from "../fiber/hub.js";
+import type { HubChannel, HubFiber } from "../fiber/hub.js";
 import { RpcTransportError } from "../fiber/rpc.js";
 import type { EventBus } from "./events.js";
 import { appendLedger } from "./ledger.js";
 import type { PayoutGuard, PayoutService, SendGuardResult } from "./payouts.js";
 import type { CampaignFunding } from "./funding.js";
 import type { SecretBox } from "./secrets.js";
-import { activeNode } from "./nodes.js";
+import { activeNode, walletAway } from "./nodes.js";
 import { campaignBudget } from "./budget.js";
 import { campaignDays } from "./clock.js";
 import { badRequest, conflict } from "../http/errors.js";
@@ -42,6 +44,10 @@ const FAILBACK_MS = 161n * MIN_MS;
 const SAFETY_MS = 3n * HOUR_MS;
 /** How long after a hold ran out its settlement may still show up on chain before it is given up. */
 const ON_CHAIN_MS = Number(24n * HOUR_MS);
+/** A hold in a closed channel is decided this long before it runs out: about 80 minutes of Fiber's delay, and room. */
+const CLAIM_MS = Number(4n * HOUR_MS);
+/** With less time than this left it is given up, for the hub may not get to it before it runs out. */
+const LEAST_CLAIM_MS = Number(2n * HOUR_MS);
 const MAX_HOLD_MS = 8n * DAY_MS;
 const MIN_HOLD_MS = DAY_MS;
 const MAX_TRANCHES = 10;
@@ -202,10 +208,12 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
    * Watcher, every few seconds:
    * - requested: notice the builder's hold arriving and record its real TLC deadline (from a channel list read
    *   after the invoice shows Received, so the TLC is never missed);
-   * - received: confirm the hold is still there (invoice Received and TLC pending), otherwise it is lost;
+   * - received: confirm the hold is still there (invoice Received and TLC pending). If the builder's channel closed with
+   *   it, it stays good on chain (see onClosedChannel); otherwise it is lost;
    * - settling: confirm the settlement completed (invoice Paid) before the money counts as received. If the
    *   builder's channel closed first, the hub collects the held payment on chain with the preimage, which takes hours:
    *   the invoice reads Paid once that is done, so the hold is only given up a day after it ran out.
+   * Holds of a closed channel are not in the hub's normal channel list; `anywhere` looks among the closed ones too.
    */
   async watch(): Promise<number> {
     const live = await this.db
@@ -218,6 +226,13 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     if (!live.length) return 0;
     let changed = 0;
     let tlcs: Map<string, { expiry: Date }> | null = null;
+    let every: HubChannel[] | null = null;
+    /** A hold that the open channels do not have: `closed` when it is in a channel that closed. */
+    const anywhere = async (hash: string, fresh = false) => {
+      if (!every || fresh) every = await this.hub.listChannels({ includeClosed: true });
+      const c = every.find((x) => x.pendingTlcs.some((t) => t.paymentHash === hash));
+      return c ? { expiry: c.pendingTlcs.find((t) => t.paymentHash === hash)!.expiry, closed: c.close !== null } : null;
+    };
     const pending = async (fresh = false) => {
       if (!tlcs || fresh) {
         const channels = await this.hub.listChannels();
@@ -230,7 +245,7 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       if (t.status === "requested") {
         if (status === "Received") {
           // Read the channels after seeing Received so the TLC that made it Received is in the list.
-          const tlc = (await pending(true)).get(t.payment_hash);
+          const tlc = (await pending(true)).get(t.payment_hash) ?? (await anywhere(t.payment_hash));
           if (!tlc) continue; // not visible yet: try again next tick
           const deadline = new Date(tlc.expiry.getTime() - Number(FAILBACK_MS + SAFETY_MS));
           // A hold paid without our pinned limit can be shorter than planned: refuse it and ask again.
@@ -260,10 +275,14 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
           changed++;
         }
       } else if (t.status === "received") {
-        const tlcPresent = (await pending()).has(t.payment_hash);
-        if (status === "Received" && tlcPresent) continue;
-        if (status === "Received" && !(await pending(true)).has(t.payment_hash)) {
-          await this.lost(t, "the builder's held payment disappeared (failed back or channel closed)");
+        if (status === "Received") {
+          if (t.channel_closed_at || (await pending()).has(t.payment_hash) || (await pending(true)).has(t.payment_hash)) continue;
+          // Before a hold is given up, the closed channels are read again, after the open ones that lacked it: another
+          // channel may have closed since they were last read.
+          let hold = await anywhere(t.payment_hash);
+          if (!hold?.closed) hold = await anywhere(t.payment_hash, true);
+          if (hold && !hold.closed) continue;
+          if (!hold || !(await this.onClosedChannel(t, hold.expiry))) await this.lost(t, "the builder's held payment disappeared (failed back or channel closed)");
           changed++;
         } else if (status === "Cancelled" || status === "Expired") {
           await this.lost(t, `hub invoice ${status}`);
@@ -279,10 +298,53 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
         } else if (status === "Cancelled" || status === "Expired") {
           await this.lost(t, `settlement failed: hub invoice ${status}`);
           changed++;
+        } else if (!t.channel_closed_at && !(await pending()).has(t.payment_hash)) {
+          const hold = await anywhere(t.payment_hash);
+          if (hold?.closed && (await this.onClosedChannel(t, hold.expiry))) changed++;
         }
       }
     }
     return changed;
+  }
+
+  /**
+   * The builder's channel closed with this hold in it. The campaign goes on: testers are paid from the hold, and the hub
+   * collects it on chain once it is settled. False when a hold that is not settled yet has too little time left for that.
+   */
+  private async onClosedChannel(t: Tranche, expiry: Date): Promise<boolean> {
+    if (t.status === "received" && expiry.getTime() - LEAST_CLAIM_MS <= this.now().getTime()) return false;
+    // Already past: the deadline guard decides it right after this.
+    const latest = new Date(expiry.getTime() - CLAIM_MS);
+    const deadline = t.settle_deadline_at && t.settle_deadline_at < latest ? t.settle_deadline_at : latest;
+    const kept = await this.db.transaction().execute(async (tx) => {
+      const res = await tx.updateTable("tranche").set({ channel_closed_at: this.now(), settle_deadline_at: deadline }).where("id", "=", t.id).where("status", "=", t.status).executeTakeFirst();
+      if (res.numUpdatedRows !== 1n) return false;
+      await appendLedger(tx, { campaignId: t.campaign_id, type: "tranche.channel_closed", refId: t.id, data: { idx: t.idx, amountShannons: t.amount_shannons.toString(), paymentHash: t.payment_hash, settleBy: deadline.toISOString() } });
+      return true;
+    });
+    if (kept) this.bus.publish({ type: "campaign.updated", campaignId: t.campaign_id });
+    return true;
+  }
+
+  /**
+   * Settling or cancelling a hold needs an answer from the builder's wallet, and fnn closes the channel, with every hold
+   * in it, when a wallet that is connected leaves it unanswered for 30 seconds. A sleeping laptop does exactly that. So
+   * the hub hangs up on a wallet that has gone quiet: the answer then waits until the wallet is back.
+   */
+  private async hangUpIfAsleep(t: Tranche): Promise<void> {
+    if (t.status !== "received" || t.channel_closed_at) return;
+    const node = await this.db
+      .selectFrom("fiber_node as n")
+      .innerJoin("campaign as c", "c.builder_id", "n.account_id")
+      .select("n.pubkey")
+      .where("c.id", "=", t.campaign_id)
+      .where("n.retired_at", "is", null)
+      .executeTakeFirst();
+    if (!node || !(await walletAway(this.db, node.pubkey))) return;
+    const connected = async () => (await this.hub.listPeers()).some((p) => p.pubkey.replace(/^0x/, "") === node.pubkey);
+    if (!(await connected())) return;
+    await this.hub.disconnectPeer(node.pubkey);
+    for (let i = 0; i < 20 && (await connected()); i++) await new Promise((r) => setTimeout(r, 100));
   }
 
   /**
@@ -461,6 +523,7 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
    * the invoice Paid. Any error is resolved by asking the hub, never by matching error text.
    */
   async settle(t: Tranche, reason: string): Promise<"settling" | "settled" | "unchanged" | "failed"> {
+    await this.hangUpIfAsleep(t).catch(() => undefined);
     const result = await this.db.transaction().execute(async (tx) => {
       const locked = await tx.selectFrom("tranche").selectAll().where("id", "=", t.id).forUpdate().executeTakeFirstOrThrow();
       if (locked.status === "settling" || locked.status === "settled") return locked.status;
@@ -506,6 +569,8 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
         await this.confirmSettled(fresh);
         return "settled";
       }
+      // It waits for the builder's wallet or, when the channel closed, for the chain: their page has to say so.
+      this.bus.publish({ type: "campaign.updated", campaignId: t.campaign_id });
     }
     if (result === "failed") {
       await this.db.insertInto("ops_alert").values({ kind: "tranche_lost", message: `Tranche ${t.idx} of campaign ${t.campaign_id} could not be settled`, data: JSON.stringify({ trancheId: t.id }) }).execute();
@@ -576,6 +641,7 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
 
   /** Cancel a hold that is not needed. Errors are resolved by asking the hub what the invoice's status is. */
   private async cancelHold(t: Tranche, reason: string): Promise<boolean> {
+    await this.hangUpIfAsleep(t).catch(() => undefined);
     const outcome = await this.db.transaction().execute(async (tx) => {
       const locked = await tx.selectFrom("tranche").selectAll().where("id", "=", t.id).forUpdate().executeTakeFirstOrThrow();
       if (locked.status !== "requested" && locked.status !== "received") return locked.status === "cancelled" ? "cancelled" : "skipped";

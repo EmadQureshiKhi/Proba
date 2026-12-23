@@ -46,6 +46,19 @@ export async function transfer(
   return (await signer.sendTransaction(tx)) as `0x${string}`;
 }
 
+/** What a transaction sent from one address to a script, all of it and nothing else; null: the network does not show such a one. */
+export async function sentFrom(client: ccc.Client, txHash: string, fromAddress: string, to: { code_hash: string; hash_type: string; args: string }): Promise<bigint | null> {
+  const found = await client.getTransaction(txHash).catch(() => undefined);
+  if (!found || found.status === "rejected" || found.status === "unknown") return null;
+  const { inputs, outputs } = found.transaction;
+  const target = ccc.Script.from({ codeHash: to.code_hash, hashType: to.hash_type as "type", args: to.args });
+  if (outputs.length !== 1 || !outputs[0]!.lock.eq(target) || !inputs[0]) return null;
+  const spent = inputs[0].previousOutput;
+  const source = await client.getTransaction(spent.txHash).catch(() => undefined);
+  const { script: from } = await ccc.Address.fromString(fromAddress, client);
+  return source?.transaction.outputs[Number(spent.index)]?.lock.eq(from) ? outputs[0]!.capacity : null;
+}
+
 export async function waitForTx(client: ccc.Client, txHash: string, timeoutMs = 180_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

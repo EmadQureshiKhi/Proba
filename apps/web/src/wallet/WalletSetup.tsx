@@ -13,6 +13,7 @@ import { HashFull } from "../ui/Copy";
 import { fmtCkb } from "../lib/format";
 import { errorMessage } from "../api/errors";
 import { ApiCallError } from "../api/client";
+import type { ComingBack } from "./controller";
 
 /**
  * Offered only when the browser node cannot run here (no WebAssembly threads) or failed, or when the server
@@ -147,7 +148,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
     return <LostChannelCard />;
   }
   if (state.phase === "restoring") {
-    return <RestoringCard />;
+    return <ComingBackCard />;
   }
   if (state.phase === "awaiting_approval") {
     return (
@@ -178,7 +179,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
           <span className="row row-nowrap small">
             <span className="spinner" aria-hidden="true" />
             <span>
-              <strong>Wallet setting up:</strong> {row.short}
+              <strong>{state.reopening ? "New payment channel:" : "Wallet setting up:"}</strong> {row.short}
             </span>
           </span>
           <span className="xsmall muted nowrap">
@@ -196,7 +197,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
   return (
     <div className="wallet-setup" role="status" aria-live="polite">
       <div className="row row-between">
-        <h2 className="h-card">{done ? "Your wallet is ready" : "Setting up your wallet"}</h2>
+        <h2 className="h-card">{done ? "Your wallet is ready" : state.reopening ? "Opening a new payment channel" : "Setting up your wallet"}</h2>
         {done ? (
           <span className="badge badge-paid badge-dot">Ready</span>
         ) : (
@@ -374,36 +375,91 @@ function LostChannelCard() {
   );
 }
 
-/** The lost channel is closed; its balance is being claimed back with the channel-key backup. */
-function RestoringCard() {
+/**
+ * The balance of a channel that one side closed alone, until a day after it is back. Nothing here needs pressing: the
+ * wallet collects it by itself. When the wallet has no channel meanwhile (`restoring`), it also says what opens one.
+ */
+const when = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function ComingBackCard() {
   const { state } = useWallet();
+  const { me } = useAuth();
   const r = state.restoring;
-  if (!r) return null;
-  const total = r.channels.reduce((a, c) => a + c.shannons, 0n);
-  const waitingSettlement = r.channels.some((c) => c.waiting === "settlement");
+  if (!r || r.channels.length === 0) return null;
+  const open = r.channels.filter((c) => !c.claimTxHash);
+  const shown = open.length ? open : r.channels;
+  const sum = (of: (c: ComingBack) => bigint) => (
+    <strong>
+      {fmtCkb(shown.reduce((a, c) => a + of(c), 0n))} {UNIT}
+    </strong>
+  );
+  const amount = sum((c) => c.shannons);
+  const held = shown.some((c) => c.heldShannons > 0n);
+  const until = shown.reduce<Date | null>((a, c) => (c.heldUntil && (!a || c.heldUntil > a) ? c.heldUntil : a), null);
+  const links = r.channels.map((c) => <ComingBackLine key={c.channelId} c={c} />);
+  if (open.length === 0) {
+    return (
+      <Banner tone="success" icon="checkCircle" title="Your old channel's balance is back">
+        <div className="stack stack-2">
+          <span>{amount} came back to your wallet's own address. It goes into your next channel, or out with your next cash-out.</span>
+          {links}
+        </div>
+      </Banner>
+    );
+  }
+  const elsewhere = open.every((c) => c.waiting === "key");
+  const noChannel = state.phase === "restoring";
   return (
-    <Banner tone="info" icon="refresh" title="Your channel's balance is on its way back">
+    <Banner tone={elsewhere ? "warn" : "info"} icon="refresh" title={elsewhere ? "Your old channel's balance waits in another browser" : "Your old channel's balance is on its way back"}>
       <div className="stack stack-2">
         <span>
-          The old channel is closed with <strong>{fmtCkb(total)} {UNIT}</strong> on your side. Fiber holds it on chain for about four hours (one CKB epoch); then your wallet claims it back with your backed-up key and opens a new channel. {waitingSettlement ? "The close is confirmed." : null}
+          {amount} on your side of the channel that closed on {when(r.since)}
+          {held ? (
+            <>
+              , and {sum((c) => c.heldShannons)} locked in tranches. Testers are still paid from those; what they do not use comes back with the rest.{" "}
+            </>
+          ) : (
+            ". "
+          )}
+          {elsewhere
+            ? "It stays yours on chain until you collect it there."
+            : `Fiber holds it on chain ${until ? `until ${when(until)} at the latest, because ${held ? "of those tranches" : "a payment was under way"}` : "for about four hours"}. Then your wallet collects it by itself, or the next time you open Proba.`}
         </span>
-        {r.channels.map((c) => (
-          <span key={c.channelId} className="xsmall muted">
-            {c.claimTxHash ? (
-              <a href={explorerTxUrl(NETWORK, c.claimTxHash)} target="_blank" rel="noreferrer">
-                Claimed {fmtCkb(c.shannons)} {UNIT}: view the claim
-              </a>
-            ) : c.closeTxHash ? (
-              <a href={explorerTxUrl(NETWORK, c.closeTxHash)} target="_blank" rel="noreferrer">
-                Channel closed on chain: view the close
-              </a>
-            ) : (
-              "Closing the channel"
-            )}
+        {noChannel ? (
+          <span>
+            Your next channel opens with it.{" "}
+            {RULES !== "mainnet"
+              ? "Approved steps wait for you meanwhile."
+              : me?.account.role === "builder"
+                ? "To go on sooner, send at least 1,000 CKB to your wallet's address."
+                : "Keep doing steps: once your approved earnings cover a new deposit, it opens without waiting."}
           </span>
-        ))}
-        <span className="xsmall muted">Closed {r.since.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}. You can close Proba; the claim finishes the next time you open it.</span>
+        ) : null}
+        {links}
       </div>
     </Banner>
+  );
+}
+
+function ComingBackLine({ c }: { c: ComingBack }) {
+  const link = (hash: string, text: string) => (
+    <a href={explorerTxUrl(NETWORK, hash)} target="_blank" rel="noreferrer">
+      {text}
+    </a>
+  );
+  return (
+    <span className="xsmall muted">
+      {c.claimTxHash ? (
+        <>
+          {fmtCkb(c.shannons)} {UNIT} collected: {link(c.claimTxHash, "view the claim")}
+        </>
+      ) : (
+        <>
+          {c.waiting === "claim" ? "Collecting it now" : c.closeTxHash ? "Closed on chain" : "The close is being confirmed"}
+          {c.closeTxHash ? <>: {link(c.closeTxHash, "view the close")}</> : null}
+          {c.problem ? <>. {c.problem}</> : null}
+        </>
+      )}
+    </span>
   );
 }

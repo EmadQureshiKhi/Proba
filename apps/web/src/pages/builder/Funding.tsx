@@ -15,6 +15,7 @@ import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { ErrorState, PageLoading } from "../../ui/States";
+import { OLD_CHANNEL_CLOSING } from "../../ui/Status";
 import { BudgetBuckets, CampaignMeta, SettlingBanner, TrancheList, WalletGate, type TrancheProgress } from "./parts";
 import { ChangeBudgetDialog, DeleteCampaign } from "./CampaignActions";
 
@@ -186,7 +187,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
 
       <div className="split split-wide">
         <div className="stack stack-5">
-          {c.tranches.some((t) => t.status === "settling") ? <SettlingBanner walletReady={wallet.phase === "ready" && wallet.online} /> : null}
+          <SettlingBanner tranches={c.tranches} walletReady={wallet.phase === "ready" && wallet.online} />
           <BudgetBuckets budget={c.budget} rate={c.ckbUsdRate} />
 
           <section className="card" aria-labelledby="tranches-h">
@@ -251,6 +252,11 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                       {funding ? "Locking tranches" : "Fund with my wallet"}
                     </button>
                   </div>
+                  {funding && wallet.oldChannelClosing ? (
+                    <p className="small ink-2" role="status">
+                      {OLD_CHANNEL_CLOSING}
+                    </p>
+                  ) : null}
                   {shortfall > 0n && wallet.phase === "ready" && !funding ? <TopUpCard shortfall={shortfall} sendMore={sendMore} rate={c.ckbUsdRate} /> : null}
                   {!published && (shortfall > 0n || Object.values(progress).some((p) => p.state === "failed")) ? (
                     <p className="small ink-2">

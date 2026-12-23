@@ -5,10 +5,12 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
-const API = process.env.PROBA_API_URL ?? "http://127.0.0.1:42001";
-const ORIGIN = process.env.PROBA_WEB_URL ?? "http://localhost:42000";
+/** A second local stack beside the first one, for example one with mainnet's rules, runs on ports 50 higher. */
+const OFFSET = Number(process.env.PROBA_PORT_OFFSET ?? "0");
+const API = process.env.PROBA_API_URL ?? `http://127.0.0.1:${42001 + OFFSET}`;
+const ORIGIN = process.env.PROBA_WEB_URL ?? `http://localhost:${42000 + OFFSET}`;
 /** RPC ports of the local nodes (apps/server/src/config/ports.ts). */
-export const NODES = { hub: 42020, merchant: 42022, builder: 42024, partner: 42026 } as const;
+export const NODES = { hub: 42020 + OFFSET, merchant: 42022 + OFFSET, builder: 42024 + OFFSET, partner: 42026 + OFFSET } as const;
 export type NodeName = keyof typeof NODES;
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -26,7 +28,7 @@ export async function rpc<T = Record<string, never>>(node: NodeName, method: str
 
 /** The local database, for what a journey cannot wait for: hours passing. */
 export function moveTime(statement: string): string {
-  return execFileSync("psql", ["postgres://proba@127.0.0.1:42010/proba", "-v", "ON_ERROR_STOP=1", "-Atc", statement], { encoding: "utf8" }).trim();
+  return execFileSync("psql", [process.env.DATABASE_URL ?? "postgres://proba@127.0.0.1:42010/proba", "-v", "ON_ERROR_STOP=1", "-Atc", statement], { encoding: "utf8" }).trim();
 }
 
 export class LabUser {

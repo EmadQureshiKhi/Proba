@@ -882,6 +882,43 @@ const SHOTS: Shot[] = [
     },
   },
   { name: "tester-wallet", persona: "tester", path: "/wallet", wait: 3500 },
+  // A channel that closed while Proba was open, the new one, and the old balance on its way back.
+  { name: "channel-closed-wallet", persona: "tester", path: "/wallet", params: "mock-wallet=reopening&mock-speed=slow", wait: 21_000 },
+  { name: "channel-closed-tasks", persona: "tester", path: "/tasks", params: "mock-wallet=reopening&mock-speed=slow", wait: 21_000 },
+  { name: "channel-closed-reopened", persona: "tester", path: "/wallet", params: "mock-wallet=reopening&mock-speed=fast", after: async (p) => p.getByText("Your new payment channel is open.").waitFor({ timeout: 20_000 }) },
+  { name: "channel-coming-back", persona: "tester", path: "/wallet", params: "mock-wallet=coming_back&mock-speed=fast", wait: 3500 },
+  { name: "channel-back-with-tranches", persona: "builder", path: "/wallet", params: "mock-wallet=back_with_tranches&mock-speed=fast", wait: 3500 },
+  {
+    name: "channel-closed-tranches",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
+    params: "mock-wallet=back_with_tranches&mock-speed=fast",
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        for (const c of db.campaigns) for (const t of c.tranches) if (t.status !== "settled" && t.status !== "requested") t.channelClosed = true;
+      });
+    },
+    wait: 3500,
+  },
+  { name: "channel-came-back", persona: "tester", path: "/wallet", params: "mock-wallet=came_back&mock-speed=fast", wait: 3500 },
+  { name: "channel-back-elsewhere", persona: "tester", path: "/wallet", params: "mock-wallet=back_elsewhere&mock-speed=fast", wait: 3500 },
+  { name: "channel-restoring", persona: "tester", path: "/wallet", params: "mock-wallet=restoring" },
+  { name: "channel-restoring-tasks", persona: "tester", path: "/tasks", params: "mock-wallet=restoring" },
+  { name: "channel-restoring-funding", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-draft"] ?? Object.values(ids.c)[0]}/fund`, params: "mock-wallet=restoring" },
+  {
+    name: "channel-closed-payouts",
+    persona: "tester",
+    path: "/earnings",
+    params: "mock-wallet=coming_back&mock-speed=fast&mock-hold-queue=1",
+    before: async (p) => {
+      await mockDb(p, (db) => {
+        const mine = db.payouts.filter((x) => x.status !== "paid");
+        if (mine[0]) Object.assign(mine[0], { status: "sending", onClosedChannel: true });
+        if (mine[1]) Object.assign(mine[1], { status: "needs_capacity", amountShannons: "700000000000" });
+      });
+    },
+    wait: 3500,
+  },
   { name: "tester-wallet-other-tab", persona: "tester", path: "/tasks", params: "mock-wallet=other_tab" },
   // Mainnet rules: only with PROBA_SHOTS=mainnet, against a mock server started with VITE_PROBA_NETWORK=mainnet
   // VITE_PROBA_RULES=mainnet.

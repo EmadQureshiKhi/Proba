@@ -1,30 +1,34 @@
 /**
- * Restore a channel's balance from its encrypted key backup (see channel-backup.ts).
+ * Collect the balance of a channel that one side closed alone.
  *
- * After Proba's hub force-closes a channel this browser lost, Fiber holds the commitment cell for its delay (one CKB
- * epoch, about four hours) so neither side can publish an old state. The hub's watchtower then settles its own side;
- * what is left is a cell under Fiber's commitment lock whose settlement script names this wallet's channel key
- * (the channel's untweaked tlc_base_key). This module finds that cell, checks it is ours, and spends it to the
- * wallet's own address with the settlement unlock (fiber-scripts commitment-lock):
+ * Fiber then holds the channel's money in a commitment cell for its delay (one CKB epoch, about four hours), so that
+ * neither side can publish an old state. The hub's watchtower takes its own side after that, and the payments that were
+ * still under way once they are decided. What is left belongs to this wallet: a cell under Fiber's commitment lock whose
+ * settlement script names the wallet's channel key (the channel's untweaked tlc_base_key). This module finds that cell,
+ * checks that it is ours, and spends it to the wallet's own address (see settlement.ts for the witness). The signature is
+ * a 65-byte recoverable secp256k1 signature over blake2b_ckb(raw transaction with its cell deps emptied).
  *
- *   witness = empty WitnessArgs (16 bytes) || unlock count 0x01 || settlement script || unlock type || 0x00 || sig65
- *
- * where the settlement script is: pending HTLC count, remote pubkey hash (20) and amount (u128 LE), local pubkey hash
- * (20) and amount, and the signature is a 65-byte recoverable secp256k1 signature (CKB format) over
- * blake2b_ckb(raw transaction with its cell deps emptied). The hub's slot being zero, both sides are settled after
- * this unlock, so the contract checks no output: one input, one output to the wallet, a small fee.
+ * The browser node does not do this by itself: fiber-js comes without fnn's watchtower.
  */
-import { blake2bCkb, openChannelKeys, type StoredBackup } from "./channel-backup";
+import { claimWith, claimWitness, isSettled, leftBy } from "./settlement";
 
-const EMPTY_WITNESS_ARGS = "10000000100000001000000010000000";
 const FEE_SHANNONS = 100_000n; // 0.001 CKB, far above the minimum fee rate for a one-input, one-output transaction
-const SLOT = 36;
+/** The part of the lock args every cell of this closed channel shares: aggregated key hash, delay, version. */
+const SHARED_ARGS = 36;
 
 export type ClaimResult =
+  /** The closing transaction has not confirmed yet. */
   | { status: "waiting_close" }
-  | { status: "waiting_settlement" }
+  /** Fiber's delay, or a payment that was under way, is not over. */
+  | { status: "waiting_delay" }
+  /** The claim is sent and waits for a block. */
+  | { status: "claiming"; txHash: string }
   | { status: "claimed"; txHash: string; shannons: bigint }
   | { status: "unsupported"; reason: string };
+
+type Ccc = typeof import("@ckb-ccc/core").ccc;
+type Client = InstanceType<Ccc["ClientPublicTestnet"]>;
+export type ClaimClient = Pick<Client, "getTransaction" | "findCellsOnChain" | "findTransactions" | "sendTransaction">;
 
 function hex(bytes: Uint8Array): `0x${string}` {
   return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -37,96 +41,81 @@ function bytes(h: string): Uint8Array {
   return out;
 }
 
-function equal(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
-/** The settlement script a hub settlement left in its witness: 0 pending HTLCs, then the two party slots. */
-function settlementScriptOf(witness: Uint8Array): Uint8Array | null {
-  if (witness.length < 17 + 1 + 2 * SLOT) return null;
-  if (hex(witness.subarray(0, 16)).slice(2) !== EMPTY_WITNESS_ARGS) return null;
-  if (witness[16] === 0 || witness[17] !== 0) return null; // revocation unlock, or HTLCs still pending
-  return witness.slice(17, 17 + 1 + 2 * SLOT);
-}
-
-/**
- * Match a settlement witness against a live commitment cell's lock args: whether this wallet's key hash holds a slot,
- * and the successor settlement script that the cell's args commit to (the other slot zeroed). Null if not ours.
- */
-export function matchSettlement(witness: Uint8Array, myHash: Uint8Array, cellArgs: Uint8Array): { successor: Uint8Array; mineIsLocal: boolean } | null {
-  const script = settlementScriptOf(witness);
-  if (!script) return null;
-  const remote = script.subarray(1, 1 + 20);
-  const local = script.subarray(1 + SLOT, 1 + SLOT + 20);
-  const mineIsLocal = equal(local, myHash);
-  if (!mineIsLocal && !equal(remote, myHash)) return null;
-  const successor = new Uint8Array(1 + 2 * SLOT);
-  if (mineIsLocal) successor.set(script.subarray(1 + SLOT, 1 + 2 * SLOT), 1 + SLOT);
-  else successor.set(script.subarray(1, 1 + SLOT), 1);
-  return equal(blake2bCkb(successor).subarray(0, 20), cellArgs.subarray(36, 56)) ? { successor, mineIsLocal } : null;
-}
-
 export async function claimChannel(opts: {
   network: "testnet" | "mainnet";
   rpcUrl: string;
-  fiberKey: Uint8Array;
-  backup: StoredBackup;
+  /** The channel's tlc_base_key: from its encrypted backup, or from this browser's own store. */
+  tlcBaseKey: Uint8Array;
   closeTxHash: string;
   /** The wallet's own lock (its CKB address). */
   toLock: { code_hash: string; hash_type: string; args: string };
+  /** Tests bring their own chain. */
+  client?: ClaimClient;
 }): Promise<ClaimResult> {
   const { ccc } = await import("@ckb-ccc/core");
-  const client = opts.network === "mainnet" ? new ccc.ClientPublicMainnet({ url: opts.rpcUrl }) : new ccc.ClientPublicTestnet({ url: opts.rpcUrl });
-  const keys = await openChannelKeys(opts.fiberKey, opts.backup.channelId, opts.backup);
-  const signer = new ccc.SignerCkbPrivateKey(client, hex(keys.tlcBaseKey));
+  // A new one each time: a client that lives on would list cells it remembers from its own transactions.
+  const real = opts.network === "mainnet" ? new ccc.ClientPublicMainnet({ url: opts.rpcUrl }) : new ccc.ClientPublicTestnet({ url: opts.rpcUrl });
+  const client: ClaimClient = opts.client ?? real;
+  const signer = new ccc.SignerCkbPrivateKey(real, hex(opts.tlcBaseKey));
   const myHash = bytes(ccc.hashCkb(signer.publicKey)).slice(0, 20);
+  const mine = ccc.Script.from({ codeHash: opts.toLock.code_hash, hashType: opts.toLock.hash_type as "type", args: opts.toLock.args });
 
   const close = await client.getTransaction(opts.closeTxHash);
   if (!close || close.status !== "committed") return { status: "waiting_close" };
-  const commitment = close.transaction.outputs[0];
-  if (!commitment) return { status: "unsupported", reason: "The close transaction has no commitment output." };
-  const lockArgs = bytes(commitment.lock.args);
-  if (lockArgs.length < 57) return { status: "unsupported", reason: "The close transaction is not a Fiber commitment." };
+  const commitment = close.transaction.outputs[0]?.lock;
+  const args = commitment ? bytes(commitment.args) : null;
+  if (!commitment || !args || args.length < 57) return { status: "unsupported", reason: "its closing transaction is not Fiber's" };
+  const lock = { codeHash: commitment.codeHash, hashType: commitment.hashType, args: hex(args.subarray(0, SHARED_ARGS)) };
 
-  // Every settlement keeps the first 36 bytes of the lock args (aggregated key hash, delay, version).
-  const prefix = hex(lockArgs.subarray(0, 36));
-  for await (const cell of client.findCells({ script: { codeHash: commitment.lock.codeHash, hashType: commitment.lock.hashType, args: prefix }, scriptType: "lock", scriptSearchMode: "prefix", withData: false }, "asc", 10)) {
-    const args = bytes(cell.cellOutput.lock.args);
-    // 0x00: the commitment cell itself, before anyone settled. The hub settles its side once the delay has passed.
-    if (args[56] !== 0x01) return { status: "waiting_settlement" };
-    const parent = await client.getTransaction(cell.outPoint.txHash);
-    if (!parent) continue;
-    for (const w of parent.transaction.witnesses) {
-      // After the hub's unlock, its slot is zero and ours is unchanged.
-      const match = matchSettlement(bytes(w), myHash, args);
-      if (!match) continue;
-      const { successor, mineIsLocal } = match;
-
-      const capacity = cell.cellOutput.capacity;
-      const tx = ccc.Transaction.from({
-        version: 0,
-        cellDeps: parent.transaction.cellDeps,
-        headerDeps: [],
-        inputs: [{ previousOutput: cell.outPoint, since: 0 }],
-        outputs: [{ lock: { codeHash: opts.toLock.code_hash, hashType: opts.toLock.hash_type as "type", args: opts.toLock.args }, capacity: capacity - FEE_SHANNONS }],
-        outputsData: ["0x"],
-        witnesses: [],
-      });
-      const message = ccc.Transaction.from({ ...tx, cellDeps: [] }).hash();
-      const signature = bytes(await signer._signMessage(message));
-      const witness = new Uint8Array(16 + 1 + successor.length + 2 + signature.length);
-      witness.set(bytes(EMPTY_WITNESS_ARGS), 0);
-      witness[16] = 0x01;
-      witness.set(successor, 17);
-      witness[17 + successor.length] = mineIsLocal ? 0xff : 0xfe;
-      witness[18 + successor.length] = 0x00;
-      witness.set(signature, 19 + successor.length);
-      tx.witnesses = [hex(witness)];
-      const txHash = await client.sendTransaction(tx);
-      return { status: "claimed", txHash, shannons: capacity - FEE_SHANNONS };
+  // Anybody can make a cell under this lock, so one that is not ours to take says nothing about the next.
+  let left: ClaimResult | null = null;
+  const waiting: ClaimResult = { status: "waiting_delay" };
+  for await (const cell of client.findCellsOnChain({ script: lock, scriptType: "lock", scriptSearchMode: "prefix", withData: false }, "asc", 10)) {
+    const cellArgs = bytes(cell.cellOutput.lock.args);
+    const parent = isSettled(cellArgs) ? await client.getTransaction(cell.outPoint.txHash) : null;
+    if (!parent) {
+      left = waiting;
+      continue;
     }
-    return { status: "unsupported", reason: "The remaining settlement does not match this wallet's channel key." };
+    const script = parent.transaction.witnesses.map((w) => leftBy(bytes(w), cellArgs)).find((s) => s !== null);
+    const way = script ? claimWith(script, myHash) : null;
+    if (!script || !way) {
+      left ??= { status: "unsupported", reason: "what is left on chain does not name this wallet's channel key" };
+      continue;
+    }
+    if (way === "wait") {
+      left = waiting;
+      continue;
+    }
+
+    const tx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: parent.transaction.cellDeps,
+      headerDeps: [],
+      inputs: [{ previousOutput: cell.outPoint, since: 0 }],
+      // Nobody else has a part in this cell any more, so the lock asks nothing of the output.
+      outputs: [{ lock: mine, capacity: cell.cellOutput.capacity - FEE_SHANNONS }],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    const txHash = tx.hash();
+    // The same cell always gives the same transaction, so an earlier visit's claim is found again instead of repeated.
+    const sent = (await client.getTransaction(txHash).catch(() => undefined))?.status;
+    if (sent === "committed") return { status: "claimed", txHash, shannons: tx.outputs[0]!.capacity };
+    if (sent === "sent" || sent === "pending" || sent === "proposed") return { status: "claiming", txHash };
+    const signature = bytes(await signer._signMessage(ccc.Transaction.from({ ...tx, cellDeps: [] }).hash()));
+    tx.witnesses = [hex(claimWitness(script, way.unlock, signature))];
+    await client.sendTransaction(tx);
+    return { status: "claiming", txHash };
   }
-  // No cell under this commitment yet (the close is still settling), or already claimed.
-  return { status: "waiting_settlement" };
+
+  // Nothing to take: collected before, not yet settled, or the chain's index is a block behind the close.
+  for await (const t of client.findTransactions({ script: lock, scriptType: "lock", scriptSearchMode: "prefix", groupByTransaction: true }, "desc", 10)) {
+    if (t.cells.some((c) => !c.isInput)) continue;
+    const last = await client.getTransaction(t.txHash);
+    const back = last?.transaction.outputs[0];
+    if (back?.lock.eq(mine)) return { status: "claimed", txHash: t.txHash, shannons: back.capacity };
+    left ??= { status: "unsupported", reason: "it was collected to another address" };
+  }
+  return left ?? waiting;
 }

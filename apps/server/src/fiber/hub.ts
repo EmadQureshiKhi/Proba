@@ -70,6 +70,12 @@ export interface HubChannel {
   failureDetail: string | null;
   /** The transaction that closed the channel (a force-close's commitment transaction), once closing. */
   closeTxHash: string | null;
+  /**
+   * How it closed. "alone": one side published its last commitment (a force close), so the wallet's balance comes back
+   * through Fiber's delay and a claim. "agreed": both signed (a cash-out), which pays out at once. "published": the
+   * closing transaction is out, and fnn says which of the two it is only once it has confirmed. Null: still open.
+   */
+  close: "alone" | "agreed" | "published" | null;
 }
 
 export interface HubNodeInfo {
@@ -106,6 +112,8 @@ export interface HubFiber {
   /** What the network's public graph says about a node: announced, and how many public channels it has open. */
   graphNode(pubkey: string): Promise<{ announced: boolean; name: string | null; publicChannels: number }>;
   connectPeer(address: string): Promise<void>;
+  /** Hang up. What is under way with this peer waits until it connects again. */
+  disconnectPeer(pubkey: string): Promise<void>;
   openChannel(p: { pubkey: string; fundingAmount: bigint; isPublic: boolean }): Promise<string>;
   /** Close a channel; force when the peer cannot cooperate (its node lost the channel's state). */
   closeChannel(channelId: string, force: boolean): Promise<void>;
@@ -187,14 +195,25 @@ export function normalisePayment(raw: Record<string, unknown>): PaymentState {
   };
 }
 
+/** fnn writes a state's flags as "A|B". */
+export function closeOf(stateName: string, flags: unknown): HubChannel["close"] {
+  const has = new Set(String(flags ?? "").split("|"));
+  if (stateName === "ShuttingDown") return has.has("WAITING_COMMITMENT_CONFIRMATION") ? "published" : null;
+  if (stateName !== "Closed") return null;
+  return has.has("UNCOOPERATIVE_LOCAL") || has.has("UNCOOPERATIVE_REMOTE") ? "alone" : has.has("COOPERATIVE") ? "agreed" : null;
+}
+
 function normaliseChannel(c: Record<string, unknown>): HubChannel {
   const outpoint = c.channel_outpoint as string | { tx_hash: string; index: string } | null | undefined;
+  const state = c.state as { state_name?: string; state_flags?: unknown } | undefined;
+  const stateName = canonicalChannelState(String(state?.state_name ?? "Unknown"));
   return {
     channelId: String(c.channel_id),
     peerPubkey: String(c.pubkey ?? c.peer_id ?? ""),
     isPublic: Boolean(c.is_public),
     isAcceptor: Boolean(c.is_acceptor),
-    stateName: canonicalChannelState(String((c.state as { state_name?: string } | undefined)?.state_name ?? "Unknown")),
+    stateName,
+    close: closeOf(stateName, state?.state_flags),
     closeTxHash: (c.shutdown_transaction_hash as string | null | undefined) ?? null,
     localBalance: big(c.local_balance),
     remoteBalance: big(c.remote_balance),
@@ -334,6 +353,10 @@ export class RpcHub implements HubFiber {
 
   async connectPeer(address: string): Promise<void> {
     await this.rpc.call("connect_peer", [{ address }]);
+  }
+
+  async disconnectPeer(pubkey: string): Promise<void> {
+    await this.rpc.call("disconnect_peer", [{ pubkey: pubkey.replace(/^0x/, "") }]);
   }
 
   async abandonChannel(channelId: string): Promise<void> {

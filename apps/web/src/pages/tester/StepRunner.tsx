@@ -160,6 +160,8 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<SubmissionDto | null>(null);
   const pendingSubmit = useRef(false);
+  /** Proba refused the last try because it did not know this wallet yet. */
+  const unknownWallet = useRef(false);
   /** The app's message is all this step needs, so there is nothing to submit here. */
   const appAlone = appFinishes(step.proofs);
 
@@ -332,6 +334,9 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
     return upload ? { sha: upload.sha256, durationS: upload.durationS ?? undefined } : null;
   }
 
+  /** A wallet can sign as soon as it runs, but Proba may not know a brand-new one before it is registered. */
+  const walletCanSign = () => canIssueInvoices(wallet.phase) && !(unknownWallet.current && (wallet.phase === "connecting" || wallet.phase === "registering"));
+
   async function submit() {
     if (!claim || missing) return;
     setSubmitError(null);
@@ -345,7 +350,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
       setReproError("Say whether the bug happened for you.");
       return;
     }
-    if (!canIssueInvoices(wallet.phase)) {
+    if (!walletCanSign()) {
       // The node signs the payout invoice; wait for it to start, then continue on our own.
       pendingSubmit.current = true;
       setPhase("waiting_wallet");
@@ -381,7 +386,13 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
       setSubmitted(sub);
     } catch (err) {
       const code = errorCode(err);
-      if (code === "no_tries") {
+      const firstTime = code === "no_node" && !unknownWallet.current;
+      unknownWallet.current = firstTime;
+      if (firstTime) {
+        // Handed in within seconds of joining: it goes on by itself once the wallet is registered.
+        pendingSubmit.current = true;
+        setPhase("waiting_wallet");
+      } else if (code === "no_tries") {
         clearClaimDraft(claim.id);
         setNoTries(true);
         setClaim(null);
@@ -401,7 +412,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
   }
 
   useEffect(() => {
-    if (phase === "waiting_wallet" && pendingSubmit.current && canIssueInvoices(wallet.phase)) void submit();
+    if (phase === "waiting_wallet" && pendingSubmit.current && walletCanSign()) void submit();
   }, [wallet.phase, phase]);
 
   const index = all.findIndex((x) => x.step.id === step.id);
@@ -743,7 +754,7 @@ function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step
         : "Landed in your wallet."
       : sub.status === "approved"
         ? sub.payout
-          ? (payoutWaitText(sub.payout.status) ?? "Paying you now.")
+          ? (payoutWaitText(sub.payout) ?? "Paying you now.")
           : "Paying you now."
         : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(sub.rules.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
   return (

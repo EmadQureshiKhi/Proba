@@ -345,7 +345,7 @@ function Detail({ s, c, t, onTester, onBack, onDecided }: { s: SubmissionDto; c:
                       <PayoutStatus status={s.payout.status} />
                       {s.payout.paymentHash && s.payout.status === "paid" ? <Hash value={s.payout.paymentHash} label="payment hash" /> : null}
                     </span>
-                    {s.payout.status !== "paid" ? <span className="xsmall muted">{payoutWaitText(s.payout.status)}</span> : null}
+                    {s.payout.status !== "paid" ? <span className="xsmall muted">{payoutWaitText(s.payout)}</span> : null}
                   </dd>
                 </>
               ) : null}

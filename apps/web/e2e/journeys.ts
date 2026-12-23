@@ -12,7 +12,9 @@
  *           builder who takes no new steps from a tester and changes their mind
  *   market:  the public list filtered and shared by its address; a builder tags a funded campaign without touching the
  *            holds and takes one off the list; a report, an operator's decision and what everybody reads of it
- * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market]
+ *   wallet:  a channel closes with the page open: a new one opens by itself and its owner is told; the old balance is on
+ *            its way back, then back; a cash-out takes what lies at the wallet's address along
+ * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market|wallet]
  * PROBA_BROWSER=webkit|firefox walks them in another engine.
  */
 import { chromium, expect, firefox, webkit, type Page } from "@playwright/test";
@@ -526,12 +528,41 @@ async function market(page: Page) {
   console.log("market: tags merged and removed");
 }
 
+async function wallet(page: Page) {
+  await page.goto(`${BASE}/tasks?mock-as=tester&mock-wallet=reopening&mock-speed=fast`);
+  const chip = page.locator("a.wallet-chip");
+  await expect(page.getByText("Your payment channel closed.")).toBeVisible({ timeout: 20_000 });
+  await expect(chip).not.toHaveClass(/\bready\b/);
+  await expect(page.getByText("Your new payment channel is open.")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Your payment channel closed.")).toHaveCount(0);
+  await expect(chip).toHaveClass(/\bready\b/);
+  await chip.click();
+  await expect(page.getByText("Your old channel's balance is on its way back")).toBeVisible();
+  await expect(page.getByRole("link", { name: "view the close" })).toBeVisible();
+  console.log("wallet: a closed channel is replaced and said so, with nothing pressed");
+
+  await page.goto(`${BASE}/wallet?mock-as=tester&mock-wallet=came_back&mock-speed=fast`);
+  await expect(page.getByText("Your old channel's balance is back")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("link", { name: "view the claim" })).toBeVisible();
+  await expect(page.getByText(/at your wallet's address, to an exchange/)).toBeVisible();
+  await page.getByLabel("Your CKB address").fill("ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqtvant0fv0wm288n5hepa40d46ynmv6xtsynusny");
+  await page.getByRole("button", { name: "Cash out", exact: true }).click();
+  await page.getByRole("button", { name: "Close channel and send" }).click();
+  await expect(page.getByText(/^Cashed out/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Cash out" })).toHaveCount(0);
+  console.log("wallet: the old balance leaves with the next cash-out");
+
+  await page.goto(`${BASE}/wallet?mock-as=tester&mock-wallet=back_elsewhere&mock-speed=fast`);
+  await expect(page.getByText("Your old channel's balance waits in another browser")).toBeVisible({ timeout: 20_000 });
+  await page.goto(`${BASE}/?mock-clear=1`);
+}
+
 const browser = await { chromium, webkit, firefox }[(process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox"].launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
   const only = process.argv[2];
-  const parts = { review, custom, app, running, limits, market };
+  const parts = { review, custom, app, running, limits, market, wallet };
   if (!only) await tester(page, await builder(page));
   for (const [name, run] of Object.entries(parts)) if (!only || only === name) await run(page);
   console.log("journeys passed");

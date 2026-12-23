@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 602 server, 156 web" src="https://img.shields.io/badge/tests-602%20server%20%C2%B7%20156%20web-b33a08">
+  <img alt="Tests: 624 server, 190 web" src="https://img.shields.io/badge/tests-624%20server%20%C2%B7%20190%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -67,6 +67,8 @@ Mainnet rules protect real money:
 - **Channel balances come back too.** A Fiber channel signs with its own keys, which Fiber keeps in the node that opened it.
   As soon as a channel opens, the wallet encrypts those keys with a key only its passkey can derive, and Proba stores the ciphertext.
   If the browser's data is cleared, the user signs in and confirms; the hub closes the channel, and after Fiber's one-epoch safety delay (about four hours) the wallet claims its balance back with the restored key and opens a new channel from it.
+- **A closed channel** repairs itself: if a laptop falls asleep with a payment on its way, Fiber closes its channel.
+  The open page notices within seconds, says what happens to the money, opens the next channel by itself and collects the old balance on chain; approved steps wait for that channel, and a builder's locked budget keeps paying testers.
 - **Cash-out** closes the channel straight to an exchange or any CKB address. There is no custodial wallet on mainnet.
 
 The same rules run on testnet with `PROBA_POLICY=mainnet`, which is how each one is rehearsed before it handles real CKB.
@@ -244,6 +246,9 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/passkeys.ts`: what each kind of browser and passkey is offered, in Chromium, Firefox and WebKit.
 - `npx tsx tests/e2e/journey-real.ts reload-payout <app-node-pubkey>`: the tester's page leaves (`PROBA_RACE=goto`, `reload` or `freeze`) as the builder approves; the payout waits and lands when they are back, over the same channel.
 - `npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>`: a budget far beyond the builder's wallet fails to lock; the builder changes the tranches, goes back to the steps with everything kept, lowers the budget, funds and publishes, rewords the live campaign from the campaign list, deletes an unpublished campaign and closes.
+- `npx tsx tests/e2e/journey-real.ts closed-channel`: the hub closes a tester's channel while the page is open; the wallet says so, opens a new one, is paid over it, and with `PROBA_WAIT_CLAIM=1` collects the old balance after Fiber's delay.
+  With `frozen` the browser is put to sleep with a payout on its way, so that the hub closes the channel by itself.
+- `npx tsx tests/e2e/journey-real.ts closed-mainnet`: the same under mainnet rules, for the tester and for a builder with tranches locked in the closed channel.
 - `npx tsx tests/e2e/journey-real.ts operator-invite <invite-url>`: an operator invite creates an operator account once and refuses a second use.
 - `npx tsx tests/e2e/journey-real.ts mainnet-rules <app-node-pubkey>`: mainnet rules on testnet (API with `PROBA_POLICY=mainnet`, web with `VITE_PROBA_RULES=mainnet`): the builder deposits and tops up into a second channel; a tester earns with no deposit, the first approval brings the deposit and the channel, the payout lands, and the tester cashes out.
   With `PROBA_FINISH=recover` the tester instead clears site data, signs in, recovers the channel from the encrypted key backup and waits for the claim and a new channel (about four hours, Fiber's delay); run it against a built app (`vite build` and `vite preview`) so edits never reload it.
@@ -258,7 +263,7 @@ README figures: `tools/.venv/bin/python -m tools.make_readme_art` redraws them f
 - Dollar prices settled in a stablecoin once one is live on Fiber mainnet (prices are shown in dollars and paid in CKB at a frozen rate).
 - Play Integrity tokens from the builder's app for the daily-open step (on testnet it runs in a labelled demo mode, on mainnet testers hand in a screenshot a day).
 - Channel keys derived from the passkey itself once Fiber accepts externally derived channel keys, so recovery needs no backup.
-- Recovery for a channel with payments or campaign holds in flight, which today waits for them to settle.
+- Recovery after cleared browser data for a channel with payments or campaign holds in flight, which today waits for them to settle.
 - A hosted LSP once Fiber v0.11 is stable, so payouts reach testers while their browser is closed.
 - Stronger sybil checks for free testnet top-ups, on top of one per account, a per-network daily limit and an hourly cap.
 

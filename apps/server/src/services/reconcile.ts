@@ -43,6 +43,7 @@ async function noteMismatches(db: Db, mismatches: ReconcileReport["mismatches"])
 function mismatchMessage(m: ReconcileReport["mismatches"]): string {
   const waiting = m.every((x) => x.kind === "tranche_settling_long");
   if (waiting) return `${m.length === 1 ? "A builder's wallet has" : `${m.length} builders' wallets have`} not completed a settlement for 30 minutes. It completes when they open Proba.`;
+  if (m.every((x) => x.kind === "tranche_collecting_long")) return `${m.length === 1 ? "A settled hold" : `${m.length} settled holds`} of a closed channel still ${m.length === 1 ? "waits" : "wait"} for the hub to collect on chain after 6 hours.`;
   return `${m.length} mismatch(es) between the database and the hub`;
 }
 
@@ -89,12 +90,16 @@ export async function reconcile(db: Db, hub: HubFiber, payouts: PayoutService, o
     }
   }
   if (repair) payouts.kick();
-  const tranches = await db.selectFrom("tranche").select(["id", "payment_hash", "status", "settle_requested_at"]).where("status", "in", ["received", "settling", "settled"]).execute();
+  const tranches = await db.selectFrom("tranche").select(["id", "payment_hash", "status", "settle_requested_at", "channel_closed_at"]).where("status", "in", ["received", "settling", "settled"]).execute();
   for (const t of tranches) {
     const status = await hub.getInvoiceStatus(t.payment_hash);
     if (t.status === "received" && status !== "Received") mismatches.push({ kind: "tranche_not_received", ref: t.id, detail: `hub invoice ${status ?? "missing"}` });
     if (t.status === "settled" && status !== "Paid") mismatches.push({ kind: "tranche_settle_lost", ref: t.id, detail: `hub invoice ${status ?? "missing"}` });
-    if (t.status === "settling" && t.settle_requested_at && Date.now() - t.settle_requested_at.getTime() > 30 * 60_000) {
+    const settlingMs = t.status === "settling" && t.settle_requested_at ? Date.now() - t.settle_requested_at.getTime() : 0;
+    if (t.channel_closed_at) {
+      // The hub collects it on chain: a third of Fiber's delay after the close, then a transaction.
+      if (Math.min(settlingMs, Date.now() - t.channel_closed_at.getTime()) > 6 * 3_600_000) mismatches.push({ kind: "tranche_collecting_long", ref: t.id, detail: "the hub has not collected a settled hold of a closed channel for 6 hours" });
+    } else if (settlingMs > 30 * 60_000) {
       mismatches.push({ kind: "tranche_settling_long", ref: t.id, detail: "the builder's wallet has not completed a settlement for 30 minutes" });
     }
   }

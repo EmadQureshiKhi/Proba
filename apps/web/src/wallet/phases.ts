@@ -35,7 +35,7 @@ export function setupIndex(phase: WalletPhase): number {
 
 /** The node is running and can sign invoices (payout invoices can be issued before the channel is ready). */
 export function canIssueInvoices(phase: WalletPhase): boolean {
-  return phase === "connecting" || phase === "registering" || phase === "funding" || phase === "awaiting_approval" || phase === "awaiting_deposit" || phase === "opening_channel" || phase === "ready";
+  return phase === "connecting" || phase === "registering" || phase === "funding" || phase === "awaiting_approval" || phase === "awaiting_deposit" || phase === "restoring" || phase === "opening_channel" || phase === "ready";
 }
 
 export function isSettingUp(phase: WalletPhase): boolean {
@@ -60,13 +60,13 @@ export function chipFor(state: WalletState): { tone: ChipTone; short: string; lo
     case "awaiting_deposit":
       return { tone: "busy", short: "Deposit", long: "Waiting for your deposit" };
     case "opening_channel":
-      return { tone: "busy", short: "Wallet", long: "Opening channel" };
+      return { tone: "busy", short: "Wallet", long: state.reopening ? "Opening a new channel" : "Opening channel" };
     case "other_tab":
       return { tone: "problem", short: "Other tab", long: "Open in another tab" };
     case "other_device":
       return { tone: "problem", short: "Other device", long: "Open on another device" };
     case "restoring":
-      return { tone: "busy", short: "Recovering", long: "Channel balance on its way back" };
+      return { tone: "busy", short: "Wallet", long: "Balance on its way back" };
     case "lost_channel":
       return { tone: "problem", short: "Channel", long: "This browser has no data for your channel" };
     case "error":

@@ -173,7 +173,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
             </Banner>
           ) : funded && campaign ? (
             <Banner tone="info" icon="lock" title={`Your budget is locked in ${holdsOf(campaign).open === 1 ? "a hold" : `${holdsOf(campaign).open} holds`}`}>
-              Change a step, a price or a place and save, and Proba cancels those holds first; the money goes straight back to your wallet. Then you lock the new budget on the next screen. Who can find the campaign can change without that.
+              Change a step, a price or a place and save, and Proba cancels those holds first; {holdsOf(campaign).onChain ? "their channel closed, so the money comes back to your wallet on chain when they run out" : "the money goes straight back to your wallet"}. Then you lock the new budget on the next screen. Who can find the campaign can change without that.
             </Banner>
           ) : null}
           {submitted && errorCount > 0 ? (

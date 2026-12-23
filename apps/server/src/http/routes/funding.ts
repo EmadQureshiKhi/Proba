@@ -19,6 +19,7 @@ export function trancheDto(t: Tranche): TrancheDto {
     paymentHash: t.payment_hash,
     tlcExpiryAt: t.tlc_expiry_at?.toISOString() ?? null,
     settleDeadlineAt: t.settle_deadline_at?.toISOString() ?? null,
+    channelClosed: t.channel_closed_at !== null,
     sendParams: t.invoice && t.status === "requested" ? { invoice: t.invoice, tlc_expiry_limit: `0x${t.tlc_expiry_limit_ms.toString(16)}` } : null,
   };
 }

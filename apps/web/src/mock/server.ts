@@ -437,7 +437,7 @@ route("GET", "/api/me/channel", () => ({
   online: true,
   channels: [{ channelId: `0x${"a41c".repeat(16)}`, state: "ChannelReady", receivableShannons: "590000000000", spendableShannons: "40000000000", pendingTlcs: 0 }],
 }));
-route("POST", "/api/me/presence", () => ({ woke: wakePayee(account().id) }));
+route("POST", "/api/me/presence", () => ({ woke: wakePayee(account().id), closedChannels: [], payoutsWaiting: false }));
 route("GET", "/api/me/payouts", () => {
   const a = account();
   const payouts = db()

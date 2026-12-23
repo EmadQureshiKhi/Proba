@@ -7,15 +7,13 @@ import { requireAccount } from "../session.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { AttachInvoiceBody, NETWORK_INFO, isAddressOn, type InvoiceRequestDto } from "@proba/shared";
 import { ccc } from "@ckb-ccc/core";
-import { ckbClient } from "../../ckb/l1.js";
+import { ckbClient, sentFrom } from "../../ckb/l1.js";
 import { appendLedger } from "../../services/ledger.js";
 import { sql } from "../../db/index.js";
 import { InvoiceRejected } from "../../services/payouts.js";
 import { isNegotiating } from "../../services/hub-openings.js";
 import { closeChannels } from "../../services/recovery.js";
-
-/** Each side of a Fiber channel keeps 100 CKB in reserve; a close returns it with the balance. */
-const CHANNEL_RESERVE_SHANNONS = 100n * 100_000_000n;
+import { CHANNEL_RESERVE_SHANNONS, ON_CLOSED_CHANNEL, comingBack, payoutOnItsWay, unclaimedChannels } from "../../services/closed-channels.js";
 
 export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
   const DeviceId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
@@ -105,8 +103,9 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
         .limit(20)
         .execute(),
     ]);
-    const restoring = await restoringInfo(ctx, node.id, node.pubkey);
-    // One cash-out closes every ready channel (one ledger event each, moments apart); each also returns its reserve.
+    const restoring = await comingBack(ctx.db, ctx.hub, node);
+    // One cash-out closes every ready channel, each of which also returns its reserve, and sends what lies at the
+    // wallet's address: one ledger event each, moments apart.
     const lastCashOut = cashOuts[0];
     const cashOutBatch = lastCashOut ? cashOuts.filter((e) => lastCashOut.created_at.getTime() - e.created_at.getTime() < 10 * 60_000) : [];
     return {
@@ -119,7 +118,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
         ? {
             at: lastCashOut.created_at.toISOString(),
             to: String((lastCashOut.data as { to?: string }).to ?? ""),
-            shannons: cashOutBatch.reduce((a, e) => a + BigInt(String((e.data as { shannons?: string }).shannons ?? "0")) + CHANNEL_RESERVE_SHANNONS, 0n).toString(),
+            shannons: cashOutBatch.reduce((a, e) => a + BigInt(String((e.data as { shannons?: string }).shannons ?? "0")) + ((e.data as { onChain?: boolean }).onChain ? 0n : CHANNEL_RESERVE_SHANNONS), 0n).toString(),
           }
         : null,
       channels: channels.map((c) => ({
@@ -156,7 +155,8 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
         version: z.literal(1),
       })
       .parse(req.body);
-    const channel = (await ctx.hub.listChannels({ pubkey: node.pubkey })).find((c) => c.channelId === body.channelId);
+    // Also one that has just closed: its balance can only be claimed with these keys.
+    const channel = (await ctx.hub.listChannels({ pubkey: node.pubkey, includeClosed: true })).find((c) => c.channelId === body.channelId);
     if (!channel) throw notFound("Channel not found");
     await ctx.db
       .insertInto("channel_backup")
@@ -174,14 +174,24 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     return { backups: rows.map((r) => ({ channelId: r.channel_id, ciphertext: r.ciphertext, iv: r.iv, version: r.version, createdAt: r.created_at.toISOString() })) };
   });
 
-  /** The wallet claimed its side of a restored channel on chain. */
+  /** The wallet claimed its side of a closed channel on chain. */
   app.post("/api/me/channel-restored", async (req) => {
     const account = await requireAccount(ctx, req);
     const node = await activeNode(ctx.db, account.id);
     if (!node || node.custodial) throw conflict("no_wallet", "This is for a wallet that runs in your browser.");
-    const body = z.object({ channelId: z.string().regex(/^0x[0-9a-f]{64}$/), txHash: z.string().regex(/^0x[0-9a-f]{64}$/) }).parse(req.body);
-    const seen = await ctx.db.selectFrom("ledger_event").select("id").where("type", "=", "wallet.channel_restored").where("ref_id", "=", node.id).where(sql<boolean>`data->>'channelId' = ${body.channelId}`).executeTakeFirst();
-    if (!seen) await ctx.db.transaction().execute((tx) => appendLedger(tx, { campaignId: null, type: "wallet.channel_restored", refId: node.id, data: { node: node.pubkey, channelId: body.channelId, txHash: body.txHash } }));
+    const body = z.object({ channelId: z.string().regex(/^0x[0-9a-f]{64}$/), txHash: z.string().regex(/^0x[0-9a-f]{64}$/), shannons: z.string().regex(/^\d{1,19}$/).optional() }).parse(req.body);
+    await ctx.db.transaction().execute(async (tx) => {
+      const first = await tx
+        .updateTable("closed_channel")
+        // What came back, as its owner reads it: at most what was theirs when the channel closed.
+        .set({ claim_tx_hash: body.txHash, claimed_at: new Date(), ...(body.shannons ? { shannons: sql<bigint>`least(${body.shannons}::int8, shannons + held_shannons)` } : {}) })
+        .where("channel_id", "=", body.channelId)
+        .where("node_id", "=", node.id)
+        .where("claim_tx_hash", "is", null)
+        .executeTakeFirst();
+      if (first.numUpdatedRows !== 1n) return;
+      await appendLedger(tx, { campaignId: null, type: "wallet.channel_restored", refId: node.id, data: { node: node.pubkey, channelId: body.channelId, txHash: body.txHash } });
+    });
     return { ok: true };
   });
 
@@ -213,8 +223,7 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     }
     const live = await ctx.db.selectFrom("campaign").select("id").where("builder_id", "=", account.id).where("status", "in", ["live", "funding", "closing"]).executeTakeFirst();
     if (live) throw conflict("campaigns_live", "Close your campaigns from the browser that funded them first.");
-    const sending = await ctx.db.selectFrom("payout").select("id").where("payee_pubkey", "=", node.pubkey).where("status", "=", "sending").executeTakeFirst();
-    if (sending) throw conflict("payment_in_flight", "A payout to you is being sent right now. Try again in a minute.");
+    if (await payoutOnItsWay(ctx.db, node.pubkey)) throw conflict("payment_in_flight", "A payout to you is being sent right now. Try again in a minute.");
     const now = new Date();
     // The wallet's side, reserve included: claimed back from the backup, or left locked with the old channel.
     const side = open.reduce((a, c) => a + c.remoteBalance + CHANNEL_RESERVE_SHANNONS, 0n);
@@ -236,6 +245,11 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
           ? { node: node.pubkey, channels: open.map((c) => ({ channelId: c.channelId, shannons: (c.remoteBalance + CHANNEL_RESERVE_SHANNONS).toString() })), shannons: side.toString() }
           : { node: node.pubkey, channels: open.map((c) => c.channelId), strandedShannons: side.toString() },
       });
+      await tx
+        .insertInto("closed_channel")
+        .values(open.map((c) => ({ channel_id: c.channelId, node_id: node.id, shannons: c.remoteBalance + CHANNEL_RESERVE_SHANNONS, reason: restore ? ("restore" as const) : ("forfeit" as const) })))
+        .onConflict((oc) => oc.column("channel_id").doNothing())
+        .execute();
       await closeSponsorships(tx, account.id);
     });
     await closeChannels(ctx.hub, open.map((c) => c.channelId), (msg, err) => req.log.error({ err }, msg));
@@ -249,7 +263,13 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
    */
   app.post("/api/me/cashout", async (req) => {
     const account = await requireAccount(ctx, req);
-    const body = z.object({ address: z.string().trim().min(10).max(200), channelId: z.string().regex(/^0x[0-9a-f]{64}$/) }).parse(req.body);
+    // `channelId`: one channel. `onChain`: what lies at the wallet's own address (a closed channel's balance, a deposit
+    // not used yet), first to learn the script to pay, then with the transaction the wallet sent and when it asked first.
+    const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
+    const body = z
+      .object({ address: z.string().trim().min(10).max(200) })
+      .and(z.union([z.object({ channelId: hash }), z.object({ onChain: z.literal(true), txHash: hash.optional(), askedAt: z.iso.datetime().optional() })]))
+      .parse(req.body);
     const node = await activeNode(ctx.db, account.id);
     if (!node || node.custodial) throw conflict("no_wallet", "Cash-out is for a wallet that runs in your browser.");
     if (!isAddressOn(ctx.env.PROBA_NETWORK, body.address)) throw badRequest("bad_address", `Enter a CKB ${ctx.env.PROBA_NETWORK} address (it starts with ${NETWORK_INFO[ctx.env.PROBA_NETWORK].addressPrefix}1).`);
@@ -260,17 +280,34 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     } catch {
       throw badRequest("bad_address", "This address is not valid: check it was copied in full.");
     }
+    const record = async (data: Record<string, unknown> & { txHash?: string }, sentAt?: Date) =>
+      ctx.db.transaction().execute(async (tx) => {
+        if (data.txHash) {
+          // One transaction counts once, however often it is reported.
+          await sql`SELECT pg_advisory_xact_lock(hashtext(${`cash-out:${node.id}`}))`.execute(tx);
+          const known = await tx.selectFrom("ledger_event").select("id").where("type", "=", "wallet.cash_out").where("ref_id", "=", node.id).where(sql<string>`data->>'txHash'`, "=", data.txHash).executeTakeFirst();
+          if (known) return;
+        }
+        await appendLedger(tx, { campaignId: null, type: "wallet.cash_out", refId: node.id, data: { node: node.pubkey, ...data, to: body.address } });
+        // The deposit leaves with it; the next channel may get a new one (from earnings, on mainnet rules).
+        await closeSponsorships(tx, account.id, sentAt);
+      });
+    if ("onChain" in body) {
+      if (body.txHash) {
+        // The network's word, not the page's: it also frees the deposit for the wallet's next channel.
+        const sent = await sentFrom(ctx.ckb ?? ckbClient(ctx.env.PROBA_NETWORK), body.txHash, node.ckb_address, script);
+        if (sent === null) throw conflict("not_on_chain", "The network does not show this transaction yet.");
+        // By now the wallet may have the deposit for its next channel: only what was there when it asked has left.
+        await record({ onChain: true, txHash: body.txHash, shannons: sent.toString() }, body.askedAt ? new Date(body.askedAt) : undefined);
+      }
+      return { script, askedAt: new Date().toISOString() };
+    }
     const channel = (await ctx.hub.listChannels({ pubkey: node.pubkey })).find((c) => c.channelId === body.channelId);
     if (!channel) throw notFound("Channel not found");
     if (channel.stateName !== "ChannelReady") throw conflict("channel_not_ready", "This channel is not open.");
     if (channel.pendingTlcs.length) throw conflict("payment_in_flight", "A payment is still moving on this channel. Try again in a few seconds.");
-    const sending = await ctx.db.selectFrom("payout").select("id").where("payee_pubkey", "=", node.pubkey).where("status", "=", "sending").executeTakeFirst();
-    if (sending) throw conflict("payment_in_flight", "A payout to you is being sent right now. Try again in a few seconds.");
-    await ctx.db.transaction().execute(async (tx) => {
-      await appendLedger(tx, { campaignId: null, type: "wallet.cash_out", refId: node.id, data: { node: node.pubkey, channelId: body.channelId, to: body.address, shannons: channel.remoteBalance.toString() } });
-      // The deposit leaves with the channel; the next channel may get a new one (from earnings, on mainnet rules).
-      await closeSponsorships(tx, account.id);
-    });
+    if (await payoutOnItsWay(ctx.db, node.pubkey)) throw conflict("payment_in_flight", "A payout to you is being sent right now. Try again in a few seconds.");
+    await record({ channelId: body.channelId, shannons: channel.remoteBalance.toString() });
     return { script };
   });
 
@@ -290,7 +327,13 @@ export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
     }
     if (!node.custodial) await holdDevice(node.id, body.deviceId);
     await ctx.db.updateTable("fiber_node").set({ last_seen_online: new Date() }).where("id", "=", node.id).execute();
-    return { woke: await ctx.payouts.wakePayee(node.pubkey) };
+    const [woke, closedChannels, waiting] = await Promise.all([
+      ctx.payouts.wakePayee(node.pubkey),
+      node.custodial ? [] : unclaimedChannels(ctx.db, node.id),
+      ctx.db.selectFrom("payout").select("id").where("payee_account_id", "=", account.id).where("status", "in", ["needs_invoice", "superseded", "ready", "waiting_payee", "needs_capacity"]).limit(1).executeTakeFirst(),
+    ]);
+    // What an open page must not miss when its live updates were down: a channel that closed, and pay that needs one.
+    return { woke, closedChannels, payoutsWaiting: waiting !== undefined };
   });
 
   /** Payouts approved for this account that still need an invoice from its node. */
@@ -371,38 +414,10 @@ export function payoutDto(p: {
     paidAt: p.paid_at?.toISOString() ?? null,
     attempts: p.attempts,
     lastError: p.last_error,
+    onClosedChannel: p.status === "sending" && p.last_error === ON_CLOSED_CHANNEL,
     feeShannons: p.fee_shannons?.toString() ?? null,
     depositShannons: (p.deposit_shannons ?? 0n).toString(),
     depositTxHash: p.deposit_tx_hash ?? null,
     ckbUsdRate: p.ckb_usd_rate === null || p.ckb_usd_rate === undefined ? null : Number(p.ckb_usd_rate),
-  };
-}
-
-/**
- * A restore in progress (past 30 days): each force-closed channel, its close transaction (the commitment the
- * wallet claims from) and, once claimed, the wallet's claim transaction.
- */
-async function restoringInfo(ctx: Ctx, nodeId: string, pubkey: string) {
-  const ev = await ctx.db
-    .selectFrom("ledger_event")
-    .select(["data", "created_at"])
-    .where("type", "=", "wallet.channel_restoring")
-    .where("ref_id", "=", nodeId)
-    .where("created_at", ">", new Date(Date.now() - 30 * 86_400_000))
-    .orderBy("id", "desc")
-    .executeTakeFirst();
-  if (!ev) return null;
-  const data = ev.data as { channels?: Array<{ channelId: string; shannons: string }> };
-  const done = await ctx.db.selectFrom("ledger_event").select("data").where("type", "=", "wallet.channel_restored").where("ref_id", "=", nodeId).where("created_at", ">=", ev.created_at).execute();
-  const claimed = new Map(done.map((d) => [(d.data as { channelId: string }).channelId, (d.data as { txHash: string }).txHash]));
-  const hubChannels = await ctx.hub.listChannels({ pubkey, includeClosed: true });
-  return {
-    since: ev.created_at.toISOString(),
-    channels: (data.channels ?? []).map((c) => ({
-      channelId: c.channelId,
-      shannons: c.shannons,
-      closeTxHash: hubChannels.find((h) => h.channelId === c.channelId)?.closeTxHash ?? null,
-      claimTxHash: claimed.get(c.channelId) ?? null,
-    })),
   };
 }

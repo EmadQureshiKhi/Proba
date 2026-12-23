@@ -211,8 +211,9 @@ export function TrancheList({ tranches, rate, progress, onRetry }: { tranches: T
                 ) : (
                   <TrancheStatus status={t.status} />
                 )}
-                {t.status === "received" && t.settleDeadlineAt ? <span className="xsmall muted">Settle or cancel by {fmtDateTime(t.settleDeadlineAt)}</span> : null}
+                {t.status === "received" && t.settleDeadlineAt && !t.channelClosed ? <span className="xsmall muted">Settle or cancel by {fmtDateTime(t.settleDeadlineAt)}</span> : null}
               </div>
+              {t.channelClosed && CLOSED_CHANNEL[t.status] ? <p className="xsmall muted mb-0">{CLOSED_CHANNEL[t.status]!(t.tlcExpiryAt ? fmtDateTime(t.tlcExpiryAt) : "the end of its hold")}</p> : null}
             </div>
           </li>
         );
@@ -221,13 +222,29 @@ export function TrancheList({ tranches, rate, progress, onRetry }: { tranches: T
   );
 }
 
+/** What becomes of a tranche whose channel closed: it stays good, on chain. */
+const CLOSED_CHANNEL: Partial<Record<TrancheDto["status"], (until: string) => string>> = {
+  received: (until) => `Its channel closed. Testers are still paid from it, and what they do not use comes back to your wallet on chain after ${until}.`,
+  settling: () => "Its channel closed, so Proba collects it on chain. You have nothing to do.",
+  cancelled: (until) => `Its channel closed, so it comes back to your wallet on chain after ${until}.`,
+};
+
 /**
  * A tranche is "settling": Proba settled it to cover payouts, but the builder's wallet was offline, so the
  * transfer has not completed. Payouts pause at one tranche of exposure until this browser's wallet is back.
  */
-export function SettlingBanner({ walletReady }: { walletReady: boolean }) {
+export function SettlingBanner({ tranches, walletReady }: { tranches: TrancheDto[]; walletReady: boolean }) {
   const { unlockWallet } = useAuth();
   const { state } = useWallet();
+  const settling = tranches.filter((t) => t.status === "settling");
+  if (settling.length === 0) return null;
+  if (settling.every((t) => t.channelClosed)) {
+    return (
+      <Banner tone="info" icon="refresh" title="Collecting a tranche on chain">
+        The payment channel this tranche was in has closed, so Proba collects it on chain. That can take an hour or two, and payouts beyond this tranche wait for it. You have nothing to do.
+      </Banner>
+    );
+  }
   if (walletReady) {
     return (
       <Banner tone="info" icon="refresh" title="Releasing the next tranche">
@@ -282,7 +299,7 @@ export function WalletGate({ action, children, depositTarget }: { action: string
       </Banner>
     );
   }
-  if (state.phase === "other_device" || state.phase === "awaiting_deposit" || state.phase === "lost_channel") {
+  if (state.phase === "other_device" || state.phase === "awaiting_deposit" || state.phase === "lost_channel" || state.phase === "restoring") {
     return <WalletSetup depositTarget={depositTarget} />;
   }
   if (state.phase === "error") {
@@ -298,7 +315,7 @@ export function WalletGate({ action, children, depositTarget }: { action: string
   const idx = setupIndex(state.phase);
   const row = SETUP_STEPS[Math.max(0, Math.min(idx, SETUP_STEPS.length - 1))]!;
   return (
-    <Banner tone="info" icon="wallet" title={`Your wallet is setting up: ${row.short}`}>
+    <Banner tone="info" icon="wallet" title={state.reopening ? "Your wallet is opening a new payment channel" : `Your wallet is setting up: ${row.short}`}>
       {sentence(state.detail ?? row.detail)} {action} unlocks when it is ready.
     </Banner>
   );

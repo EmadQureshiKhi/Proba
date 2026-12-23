@@ -22,6 +22,7 @@ export const STREAM_EVENT_TYPES = [
   "campaign.app_called",
   "campaign.problem",
   "node.presence",
+  "wallet.channel_closed",
 ] as const;
 export type StreamEventType = (typeof STREAM_EVENT_TYPES)[number];
 

@@ -17,6 +17,8 @@ export type ProbaEvent =
   /** A tester said the app does not work, or the builder answered them. */
   | { type: "campaign.problem"; campaignId: string; testerId: string }
   | { type: "node.presence"; accountId: string; online: boolean }
+  /** The channel of this account's wallet was closed on the hub's side; the wallet opens a new one. */
+  | { type: "wallet.channel_closed"; accountId: string }
   /** An account created or joined a campaign. For open streams only (`follow`), never sent to a browser. */
   | { type: "campaign.joined"; campaignId: string; accountId: string; as: "builder" | "tester" };
 
@@ -44,6 +46,7 @@ export function relevant(e: ProbaEvent, viewer: StreamViewer): boolean {
   const oversees = (campaignId: string | null) => viewer.role === "operator" || (campaignId !== null && viewer.builds.has(campaignId));
   switch (e.type) {
     case "node.presence":
+    case "wallet.channel_closed":
       return e.accountId === viewer.accountId;
     case "payout.paid":
     case "payout.waiting":

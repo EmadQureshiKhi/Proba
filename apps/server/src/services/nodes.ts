@@ -16,6 +16,27 @@ export function normalisePubkey(pubkey: string): string {
   return p;
 }
 
+/** An open wallet reports presence every 30 s (Chrome may slow a hidden tab to once a minute). */
+export const PRESENCE_FRESH_MS = 90_000;
+
+/**
+ * Why nobody may be behind this wallet right now, or null. Only browser wallets report presence: custodial and
+ * server-run nodes (custody, the demo builder) never do and are always reachable. Presence is a real-time signal,
+ * stamped by the request that reports it, so it is compared with the wall clock, not the campaign clock.
+ */
+export async function walletAway(db: Db | Tx, pubkey: string, freshMs = PRESENCE_FRESH_MS): Promise<string | null> {
+  const node = await db
+    .selectFrom("fiber_node")
+    .select(["custodial", "last_seen_online", "away_at"])
+    .where("pubkey", "=", pubkey)
+    .where("retired_at", "is", null)
+    .executeTakeFirst();
+  if (!node || node.custodial || node.last_seen_online === null) return null;
+  if (node.away_at !== null && node.away_at.getTime() >= node.last_seen_online.getTime()) return "payee's page went away";
+  if (Date.now() - node.last_seen_online.getTime() > freshMs) return "payee's wallet is not open";
+  return null;
+}
+
 export async function activeNode(db: Db, accountId: string): Promise<FiberNode | null> {
   return (await db.selectFrom("fiber_node").selectAll().where("account_id", "=", accountId).where("retired_at", "is", null).executeTakeFirst()) ?? null;
 }
@@ -85,7 +106,10 @@ export interface SponsorLimits {
   onDepositPaid?: (p: Payout) => Promise<void>;
 }
 
-/** Payouts a deposit may pay: approved, unpaid, never sent, not already covered. */
+/**
+ * Payouts a deposit may pay: approved, unpaid, not already covered, and never sent, or sent and known to have come
+ * back (its payee's channel closed under it), so that no Fiber payment can still arrive for it.
+ */
 function depositablePayouts(tx: Tx, accountId: string) {
   return tx
     .selectFrom("payout")
@@ -93,7 +117,24 @@ function depositablePayouts(tx: Tx, accountId: string) {
     .where("payee_account_id", "=", accountId)
     .where("kind", "in", ["base", "bonus", "repro_fee"])
     .where("status", "in", ["needs_invoice", "superseded", "ready", "waiting_payee", "needs_capacity"])
-    .where("attempts", "=", 0)
+    .where((eb) =>
+      eb.or([
+        eb("attempts", "=", 0),
+        eb.and([
+          eb("status", "=", "needs_invoice"),
+          eb("payment_hash", "is", null),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("payout_attempt as a")
+                .select("a.id")
+                .whereRef("a.payout_id", "=", "payout.id")
+                .where((e) => e.or([e("a.outcome", "is", null), e("a.outcome", "in", ["unknown", "success"])])),
+            ),
+          ),
+        ]),
+      ]),
+    )
     .where((eb) => eb("deposit_shannons", "<", eb.ref("amount_shannons")))
     .orderBy("approved_at")
     .orderBy("id");
@@ -315,7 +356,8 @@ export async function applyDeposit(tx: Tx, accountId: string, sponsorshipId: str
 /**
  * The account's wallet channel was closed (cash-out, or a new channel after this browser lost the old one's data):
  * its deposit went with it, so the next channel may get a new one (on mainnet rules, again from earnings).
+ * `before`: one made later is for that next channel already.
  */
-export async function closeSponsorships(db: Db | Tx, accountId: string): Promise<void> {
-  await db.updateTable("sponsorship").set({ status: "closed" }).where("account_id", "=", accountId).where("status", "in", ["sent", "committed"]).execute();
+export async function closeSponsorships(db: Db | Tx, accountId: string, before?: Date): Promise<void> {
+  await db.updateTable("sponsorship").set({ status: "closed" }).where("account_id", "=", accountId).where("status", "in", ["sent", "committed"]).$if(before !== undefined, (q) => q.where("created_at", "<=", before!)).execute();
 }

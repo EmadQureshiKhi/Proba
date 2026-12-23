@@ -51,7 +51,8 @@ export async function setup(opts: { routes?: RouteModule[]; env?: Record<string,
   const uploadDir = mkdtempSync(path.join(tmpdir(), "proba-uploads-"));
   const h = await createHarness({
     routes: opts.routes ?? ALL_ROUTES,
-    env: { PROBA_UPLOAD_DIR: uploadDir, ...opts.env },
+    // Whatever room this machine's disk has is no matter of these tests.
+    env: { PROBA_UPLOAD_DIR: uploadDir, PROBA_DISK_RESERVE_GB: "0", ...opts.env },
     paymentSteps: opts.paymentSteps,
     media: opts.media,
     push: opts.push,

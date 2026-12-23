@@ -6,7 +6,7 @@ import { campaigns as campaignsApi } from "../api/endpoints";
 import { useResource } from "../api/useResource";
 import { useAuth } from "../auth/AuthProvider";
 import { fmtUsdFromShannons, initials } from "../lib/format";
-import { chipFor } from "../wallet/phases";
+import { chipFor, isSettingUp } from "../wallet/phases";
 import { useWallet } from "../wallet/WalletProvider";
 import { Icon, type IconName } from "../ui/Icon";
 import { Logo } from "../ui/Logo";
@@ -514,6 +514,11 @@ function GlobalStrips() {
           <strong>Your wallet is open on another device.</strong> Close Proba there; this device takes over by itself about 90 seconds later.
         </Strip>
       ) : null}
+      {usesWallet && state.reopening && isSettingUp(state.phase) ? (
+        <Strip tone="info" icon="refresh">
+          <strong>Your payment channel closed.</strong> A new one is opening by itself, in about 2 minutes. Nothing is lost: approved steps wait for it, and your old balance comes back to your wallet.
+        </Strip>
+      ) : null}
       {usesWallet && state.phase === "error" ? (
         <Strip
           tone="danger"
@@ -550,6 +555,14 @@ function WalletEffects() {
   const { me } = useAuth();
   const toast = useToast();
   const ready = state.phase === "ready";
+  const reopened = useRef(false);
+  useEffect(() => {
+    if (state.reopening) reopened.current = true;
+    else if (ready && reopened.current) {
+      reopened.current = false;
+      toast("Your new payment channel is open. Payouts land in it from now on.", "checkCircle");
+    }
+  }, [state.reopening, ready, toast]);
   useEffect(() => {
     if (!ready) return;
     void controller.fulfilInvoiceRequests().catch(() => undefined);

@@ -13,6 +13,7 @@ import { HubFunds } from "./services/hub-funds.js";
 import { HubCoins, dropStaleOpenings } from "./services/hub-openings.js";
 import { splitHubCells } from "./ckb/hub-cells.js";
 import { settleSponsorships } from "./services/nodes.js";
+import { ClosedChannels } from "./services/closed-channels.js";
 import { retryChannelCloses } from "./services/recovery.js";
 import { buildApp } from "./http/app.js";
 import { JobRunner } from "./workers/runner.js";
@@ -115,6 +116,8 @@ const ctx: Ctx = {
   paymentSteps: new SampleMerchant(hub, merchantPubkey ? { rpc: merchantRpc, pubkey: merchantPubkey } : null),
 };
 
+const closedChannels = new ClosedChannels(db, hub, bus);
+
 const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, marketRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
 if (!ctx.media) app.log.warn("ffmpeg is not installed: recording lengths come from the browser and iPhone recordings are not converted");
@@ -129,6 +132,7 @@ if (env.PROBA_WORKERS === "1") {
     { name: "late-settlements", everyMs: 5 * 60_000, run: () => tranches.recoverLate() },
     { name: "reconcile", everyMs: 5 * 60_000, run: () => reconcile(db, hub, payouts) },
     { name: "sponsorships", everyMs: 15_000, run: () => settleSponsorships(db, ckb, { onDepositPaid: (p) => payouts.paidByDeposit(p) }) },
+    { name: "closed-channels", everyMs: 5000, run: () => closedChannels.run() },
     { name: "channel-closes", everyMs: 60_000, run: () => retryChannelCloses(db, hub, (msg, err) => app.log.error({ err }, msg)) },
     reviewTimeoutsJob(ctx),
     claimExpiryJob(ctx),

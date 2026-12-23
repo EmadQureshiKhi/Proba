@@ -14,6 +14,9 @@
  *   media: npx tsx tests/e2e/journey-real.ts media   (an iPhone recording with a broken upload, pictures, deletion; needs ffmpeg; local stack)
  *   running: npx tsx tests/e2e/journey-real.ts running   (pause, a broken app, late work, the end by itself, and real notifications in Google Chrome; local stack)
  *   limits: npx tsx tests/e2e/journey-real.ts limits   (unused places, three steps at a time, two accounts in one browser, a block list; local stack)
+ *   closed-channel: npx tsx tests/e2e/journey-real.ts closed-channel   (the hub closes a wallet's channel while its page is open: a new one opens by itself, the waiting payout lands, and with PROBA_WAIT_CLAIM=1 the old balance comes back hours later; local stack)
+ *   closed-mainnet: the same for both sides under mainnet's rules (nobody gets free CKB): a tester's next channel opens from their next approved step, a builder's with the balance that comes back, also with tranches locked in it (local stack with PROBA_POLICY=mainnet, API, site and hub; PROBA_WAIT_CLAIM=1 waits for the balances and cashes out)
+ *   closed-channel frozen: the same as it happens to people: their browser is put to sleep with a payout on its way, so the hub closes the channel by itself; that payout is paid again once Fiber gave it back (hours, PROBA_WAIT_CLAIM=1)
  *   market: npx tsx tests/e2e/journey-real.ts market   (listed and tagged with the budget locked, found and joined from the public list, paid, taken off it, reported, stopped by an operator, and the unused budget back; local stack)
  *
  * PROBA_DEVICE="Pixel 7" (or any Playwright device name, such as "iPhone 14") runs the journey with that phone's
@@ -24,7 +27,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom, rpc } from "./lab.js";
+import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom, rpc, sleep } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -236,7 +239,7 @@ async function recoverAfterClearedData(page: Page, who: "tester" | "builder") {
   }
   await page.getByRole("button", { name: "Recover my channel" }).first().click();
   await page.getByRole("button", { name: "Close and recover" }).click();
-  await expect(page.getByText("Your channel's balance is on its way back").first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Your old channel's balance is on its way back").first()).toBeVisible({ timeout: 60_000 });
   await snap(page, "t-restoring");
   const closedAt = Date.now();
   console.log(`  recovery started: ${before} CKB at ${address}; waiting for Fiber's delay (one epoch) and the claim`);
@@ -246,7 +249,7 @@ async function recoverAfterClearedData(page: Page, who: "tester" | "builder") {
   while (Date.now() < deadline) {
     await page.waitForTimeout(60_000);
     const text = await page.locator("main").innerText().catch(() => "");
-    if (/Claimed .* view the claim/.test(text) || (await page.locator("a.wallet-chip.ready").isVisible().catch(() => false))) {
+    if (/collected: view the claim/.test(text) || (await page.locator("a.wallet-chip.ready").isVisible().catch(() => false))) {
       claimed = true;
       break;
     }
@@ -556,14 +559,14 @@ async function budgetChange(appPubkey: string) {
 }
 
 /** A new tester joins a campaign with a passkey and waits until their wallet can be paid. */
-async function joinCampaign(slug: string, profileName: string, displayName: string) {
+async function joinCampaign(slug: string, profileName: string, displayName: string, walletFirst = true) {
   const { ctx, page } = await profile(profileName);
   await page.goto(`${BASE}/c/${slug}`);
   await page.getByRole("link", { name: "Join with a passkey" }).click();
   await page.getByLabel("Display name").fill(displayName);
   await page.getByRole("button", { name: "Create passkey and continue" }).click();
   await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
-  await waitWalletReady(page);
+  if (walletFirst) await waitWalletReady(page);
   return { ctx, page };
 }
 
@@ -1010,6 +1013,314 @@ async function reloadDuringPayout(appPubkey: string) {
   console.log(`  paid after the tester came back; hub channels ${JSON.stringify(await hubChannelStates(pubkey))}`);
   await snap(t.page, "rp-paid");
   await Promise.all([t.ctx.close(), b.ctx.close()]);
+}
+
+/** The hub closes a wallet's channel alone, as fnn does to one whose peer went silent with a payment in flight. */
+async function hubForceCloses(pubkey: string): Promise<string[]> {
+  const { channels } = await rpc<{ channels: Array<{ channel_id: string; state: { state_name: string } }> }>("hub", "list_channels", { pubkey });
+  const ids = channels.filter((x) => /^channel_?ready$/i.test(x.state.state_name)).map((x) => x.channel_id);
+  if (ids.length === 0) throw new Error("the hub has no ready channel with this wallet");
+  for (const channel_id of ids) await rpc("hub", "shutdown_channel", { channel_id, force: true });
+  return ids;
+}
+
+/**
+ * Puts a journey's own browser to sleep, every process of it, as a closed laptop lid does: its connections stay open
+ * and nobody answers. Gives the function that wakes it up again.
+ */
+function sleepBrowser(profileName: string): () => void {
+  const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").flatMap((l) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l);
+    return m ? [{ pid: Number(m[1]), parent: Number(m[2]), command: m[3]! }] : [];
+  });
+  const mine = new Set(rows.filter((r) => r.command.includes(`--user-data-dir=${path.join(OUT, `profile-${profileName}`)}`)).map((r) => r.pid));
+  if (mine.size === 0) throw new Error(`no browser runs the profile ${profileName}`);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of rows) if (mine.has(r.parent) && !mine.has(r.pid)) grew = !!mine.add(r.pid);
+  }
+  for (const pid of mine) process.kill(pid, "SIGSTOP");
+  const wake = () => {
+    for (const pid of mine) {
+      try {
+        process.kill(pid, "SIGCONT");
+      } catch {
+        // A helper that ended meanwhile.
+      }
+    }
+  };
+  process.once("exit", wake);
+  return wake;
+}
+
+/** Wait until the hub has closed this wallet's channel by itself; gives the closed channels' ids. */
+async function hubGivesUp(pubkey: string, waitMs: number): Promise<string[]> {
+  for (const until = Date.now() + waitMs; Date.now() < until; ) {
+    const { channels } = await rpc<{ channels: Array<{ channel_id: string }> }>("hub", "list_channels", { pubkey });
+    if (channels.length === 0) {
+      const all = await rpc<{ channels: Array<{ channel_id: string }> }>("hub", "list_channels", { pubkey, include_closed: true });
+      return all.channels.map((x) => x.channel_id);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("the hub kept the channel open");
+}
+
+/** This wallet's public key, from its Wallet page. */
+async function walletPubkey(page: Page): Promise<string> {
+  await nav(page, "Wallet");
+  return (await page.locator("dd").filter({ hasText: /^0[23][0-9a-f]{20}/ }).first().innerText()).replace(/\s+/g, "");
+}
+
+/**
+ * The hub closes a tester's channel while their page is open. The page has to say so, open a new channel by itself
+ * (nothing to press), and be paid for a step approved meanwhile; the old channel's balance comes back when Fiber's delay
+ * of one epoch is over (about four hours; PROBA_WAIT_CLAIM=1 waits for it).
+ */
+async function closedChannel(frozen: boolean) {
+  const who = frozen ? "closed-channel-frozen" : "closed-channel";
+  const step = (title: string) => ({
+    kind: "custom",
+    title,
+    instructions: "Open the shop and look around.",
+    priceUsd: 0.1,
+    maxPerTester: 1,
+    custom: { doneRule: "The answer names one thing on the first screen.", proofs: [{ id: "p1", type: "text", label: "What did you see first?", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false },
+  });
+  const c = await labCampaign({ template: "custom", title: "Journey: a closed channel", durationDays: 3, demoClock: false, testers: 1, steps: ["First shelf", "Second shelf"].map(step) });
+  const { ctx, page } = await joinCampaign(c.slug, who, "Closed Channel Cleo");
+  const handIn = async (title: string) => {
+    await nav(page, "Tasks");
+    await page.getByRole("link", { name: `Start: ${title}` }).click();
+    await page.getByRole("button", { name: "Start this step" }).click();
+    await page.getByRole("textbox", { name: "Your answer" }).fill(`${title}: three candles and a plate.`);
+    await page.getByRole("button", { name: "Submit step" }).click();
+    await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  };
+  const approve = async () => {
+    const { submissions } = await c.builder.call<{ submissions: Array<{ id: string; status: string }> }>("GET", `/api/campaigns/${c.id}/review-queue`);
+    for (const s of submissions.filter((x) => x.status === "pending_review")) await c.builder.call("POST", `/api/submissions/${s.id}/approve`, {});
+  };
+  const receipt = (title: string) => page.locator("article.receipt-card").filter({ hasText: title });
+  await handIn("First shelf");
+  await approve();
+  await nav(page, "My payouts");
+  await expect(receipt("First shelf")).toBeVisible({ timeout: 60_000 });
+  const pubkey = await walletPubkey(page);
+  await handIn("Second shelf");
+  await nav(page, "Wallet");
+  await snap(page, "cc-before");
+
+  let closed: string | undefined;
+  if (frozen) {
+    const wake = sleepBrowser(who);
+    const asleep = Date.now();
+    await approve();
+    try {
+      [closed] = await hubGivesUp(pubkey, 180_000);
+    } finally {
+      wake();
+    }
+    console.log(`  the browser slept; the hub closed channel ${closed!.slice(0, 14)}... by itself after ${Math.round((Date.now() - asleep) / 1000)} s, then the browser woke up`);
+  } else {
+    [closed] = await hubForceCloses(pubkey);
+    console.log(`  the hub closed channel ${closed!.slice(0, 14)}... with the page open`);
+  }
+  const t0 = Date.now();
+  const at = () => `${Math.round((Date.now() - t0) / 1000)} s`;
+  if (!frozen) await approve();
+  const chip = page.locator("a.wallet-chip");
+  await expect(chip).not.toHaveClass(/\bready\b/, { timeout: Number(process.env.PROBA_NOTICE_MS ?? 45_000) });
+  console.log(`  ${at()}: the page says "${(await chip.innerText()).replace(/\s+/g, " ")}"`);
+  await expect(page.getByText("Your payment channel closed").first()).toBeVisible();
+  await snap(page, "cc-noticed");
+  await expect(chip).toHaveClass(/\bready\b/, { timeout: 480_000 });
+  console.log(`  ${at()}: a new channel is ready, nothing was pressed`);
+  await expect(page.getByText(/on its way back/).first()).toBeVisible({ timeout: 15_000 });
+  await snap(page, "cc-ready-again");
+  await nav(page, "My payouts");
+  if (frozen) {
+    await expect(page.getByText(/This was on its way when the payment channel closed/)).toBeVisible({ timeout: 30_000 });
+    await expect(receipt("Second shelf")).toHaveCount(0);
+    console.log(`  ${at()}: the payout caught in the old channel says so`);
+    await snap(page, "cc-caught");
+  } else {
+    await expect(receipt("Second shelf")).toBeVisible({ timeout: 90_000 });
+    console.log(`  ${at()}: the step approved meanwhile is paid over the new channel`);
+    await snap(page, "cc-paid");
+  }
+  // Reloading must not forget the balance that is still on its way.
+  await page.reload();
+  await waitWalletReady(page);
+  await nav(page, "Wallet");
+  await expect(page.getByText(/on its way back/).first()).toBeVisible({ timeout: 60_000 });
+  if (!frozen) await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+  if (process.env.PROBA_WAIT_CLAIM === "1") {
+    const address = await walletAddress(page);
+    const before = await onChainCkb(address);
+    await expect(page.getByRole("link", { name: /view the claim/ })).toBeVisible({ timeout: 10 * 3600_000 });
+    await expect.poll(() => onChainCkb(address), { timeout: 300_000, intervals: [10_000] }).toBeGreaterThan(before);
+    console.log(`  ${at()}: the old balance came back by itself: ${before} CKB on chain before, ${await onChainCkb(address)} CKB after`);
+    await snap(page, "cc-claimed");
+    if (frozen) {
+      await nav(page, "My payouts");
+      await expect(receipt("Second shelf")).toBeVisible({ timeout: 3600_000 });
+      console.log(`  ${at()}: the caught payout is paid again over the new channel`);
+      await snap(page, "cc-paid-again");
+      await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+    }
+  }
+  await ctx.close();
+}
+
+/** Hand in a step that asks for one line of text. */
+async function answerStep(page: Page, title: string) {
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: `Start: ${title}` }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("textbox", { name: "Your answer" }).fill(`${title}: three candles and a plate.`);
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+}
+
+/**
+ * Mainnet's rules, where nobody gets free CKB. A builder's own deposit funds three tranches; a tester's first approved
+ * step brings their deposit and channel. Then the hub closes the tester's channel, and the next approved step opens a
+ * new one; then the builder's, with tranches locked in it, and the builder's wallet waits for its own balance.
+ */
+async function closedMainnet() {
+  const from = process.env.PROBA_DEPOSIT_FROM ?? "merchant";
+  const titles = ["First shelf", "Second shelf", "Third shelf"];
+  const b = await profile("closed-builder");
+  await b.page.goto(`${BASE}/signup?role=builder`);
+  await b.page.getByLabel("Display name").fill("Closed Channel Bo");
+  await b.page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(b.page.getByRole("heading", { name: "Pick a template" })).toBeVisible({ timeout: 60_000 });
+  const call = async <T>(method: string, url: string, data?: unknown): Promise<T> => {
+    const r = await b.page.request.fetch(`${BASE}${url}`, { method, headers: { origin: new URL(BASE).origin }, ...(data === undefined ? {} : { data }) });
+    if (!r.ok()) throw new Error(`${method} ${url}: ${r.status()} ${await r.text()}`);
+    return (await r.json()) as T;
+  };
+  const c = await call<{ id: string }>("POST", "/api/campaigns", {
+    template: "custom",
+    title: "Journey: a closed channel, real money rules",
+    appUrl: `${BASE}/sample-shop.html`,
+    durationDays: 3,
+    demoClock: false,
+    testers: 1,
+    // About 326 CKB each at the reference rate: one approved step covers a tester's 262 CKB deposit.
+    steps: titles.map((title) => ({
+      kind: "custom",
+      title,
+      instructions: "Open the shop and look around.",
+      priceUsd: 0.4,
+      maxPerTester: 1,
+      custom: { doneRule: "The answer names one thing on the first screen.", proofs: [{ id: "p1", type: "text", label: "What did you see first?", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false },
+    })),
+  });
+  await call("POST", `/api/campaigns/${c.id}/tranches`, {});
+  await b.page.goto(`${BASE}/build/${c.id}/fund`);
+  const locked = b.page.locator("button.wallet-chip.locked");
+  if (await locked.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false)) await locked.click();
+  await expect(b.page.getByText("Send CKB to your wallet to open its channel")).toBeVisible({ timeout: 300_000 });
+  const asked = await askedCkb(b.page);
+  sendCkb(from, await walletAddress(b.page), asked);
+  console.log(`  builder: ${asked} CKB asked for and sent`);
+  const fund = b.page.getByRole("button", { name: "Fund with my wallet" });
+  await expect(fund).toBeEnabled({ timeout: 480_000 });
+  await fund.click();
+  await expect(b.page.getByText("Locked, not sent").first()).toBeVisible({ timeout: 120_000 });
+  let tranches: Array<{ status: string }> = [];
+  for (let i = 0; i < 60 && (tranches.length === 0 || tranches.some((t) => t.status !== "received")); i++) {
+    await sleep(2000);
+    ({ tranches } = await call<{ tranches: Array<{ status: string }> }>("POST", `/api/campaigns/${c.id}/tranches/check`, {}));
+  }
+  const { slug } = await call<{ slug: string }>("POST", `/api/campaigns/${c.id}/publish`, { policyAttested: true });
+  console.log(`  builder: live at /c/${slug} with ${tranches.map((t) => t.status).join(", ")}`);
+
+  const approve = async () => {
+    const { submissions } = await call<{ submissions: Array<{ id: string; status: string }> }>("GET", `/api/campaigns/${c.id}/review-queue`);
+    for (const s of submissions.filter((x) => x.status === "pending_review")) await call("POST", `/api/submissions/${s.id}/approve`, {});
+  };
+  const { ctx, page } = await joinCampaign(slug, "closed-tester", "Closed Channel Cleo", false);
+  const receipt = (title: string) => page.locator("article.receipt-card").filter({ hasText: title });
+  const chip = page.locator("a.wallet-chip");
+  await answerStep(page, titles[0]!);
+  await approve();
+  await nav(page, "My payouts");
+  await expect(receipt(titles[0]!)).toBeVisible({ timeout: 480_000 });
+  const pubkey = await walletPubkey(page);
+  const builderPubkey = await walletPubkey(b.page);
+  let t0 = Date.now();
+  const at = () => `${Math.round((Date.now() - t0) / 1000)} s`;
+
+  await hubForceCloses(pubkey);
+  console.log("  the hub closed the tester's channel with the page open");
+  await expect(chip).toContainText("Balance on its way back", { timeout: 45_000 });
+  await nav(page, "Wallet");
+  await expect(page.getByText(/it opens without waiting/)).toBeVisible({ timeout: 15_000 });
+  console.log(`  ${at()}: the tester reads that the balance comes back, and how to go on sooner`);
+  await snap(page, "cm-tester-restoring");
+  await answerStep(page, titles[1]!);
+  t0 = Date.now();
+  await approve();
+  await expect(chip).toHaveClass(/\bready\b/, { timeout: 480_000 });
+  await nav(page, "My payouts");
+  await expect(receipt(titles[1]!)).toBeVisible({ timeout: 120_000 });
+  console.log(`  ${at()} after the next approval: a deposit from those earnings, a new channel, and the rest paid over it`);
+  await snap(page, "cm-tester-paid");
+
+  await answerStep(page, titles[2]!);
+  t0 = Date.now();
+  await hubForceCloses(builderPubkey);
+  console.log("  the hub closed the builder's channel with the page open and tranches locked in it");
+  const builderChip = b.page.locator("a.wallet-chip");
+  await expect(builderChip).toContainText("Balance on its way back", { timeout: 45_000 });
+  await nav(b.page, "Wallet");
+  await expect(b.page.getByText(/send at least 1,000 CKB to your wallet's address/)).toBeVisible({ timeout: 15_000 });
+  await expect(b.page.getByText(/326(\.\d+)? (testnet )?CKB locked in tranches\. Testers are still paid from those/)).toBeVisible();
+  await snap(b.page, "cm-builder-restoring");
+  await b.page.goto(`${BASE}/build/${c.id}/fund`);
+  if (await locked.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false)) await locked.click();
+  await expect(builderChip).toContainText("Balance on its way back", { timeout: 120_000 });
+  await expect(b.page.getByText(/Its channel closed\. Testers are still paid from it/)).toBeVisible();
+  await snap(b.page, "cm-builder-budget");
+  console.log(`  ${at()}: the builder's wallet waits for its balance, also after a reload`);
+  await approve();
+  await nav(page, "My payouts");
+  await expect(receipt(titles[2]!)).toBeVisible({ timeout: 120_000 });
+  console.log(`  ${at()}: a step approved after that is still paid, from the tranches the hub holds`);
+  await expect(b.page.getByText("Collecting a tranche on chain")).toBeVisible({ timeout: 60_000 });
+  await snap(b.page, "cm-builder-collecting");
+  await call("POST", `/api/campaigns/${c.id}/close`, {});
+
+  if (process.env.PROBA_WAIT_CLAIM === "1") {
+    await expect.poll(async () => (await call<{ tranches: Array<{ status: string }> }>("POST", `/api/campaigns/${c.id}/tranches/check`, {})).tranches.map((t) => t.status).join(), { timeout: 4 * 3600_000, intervals: [60_000] }).toBe("settled,settled,settled");
+    console.log(`  ${at()}: the hub has collected the last tranche on chain`);
+    await nav(page, "Wallet");
+    await expect(page.getByRole("link", { name: /view the claim/ })).toBeVisible({ timeout: 10 * 3600_000 });
+    const claimTx = async (p: Page) => ((await p.getByRole("link", { name: /view the claim/ }).first().getAttribute("href")) ?? "").split("/").pop();
+    console.log(`  ${at()}: the tester's old balance is back: ${await claimTx(page)}`);
+    // Not the hub's: its own balance moves all the time.
+    const outside = roleAddress("custody");
+    const before = await onChainCkb(outside);
+    await page.getByLabel("Your CKB address").fill(outside);
+    await expect(page.getByText(/at your wallet's address, to an exchange/)).toBeVisible({ timeout: 60_000 });
+    await snap(page, "cm-tester-back");
+    await page.getByRole("button", { name: "Cash out", exact: true }).click();
+    await page.getByRole("button", { name: "Close channel and send" }).click();
+    await expect(page.getByText(/^Cashed out/).first()).toBeVisible({ timeout: 120_000 });
+    await expect.poll(() => onChainCkb(outside), { timeout: 300_000, intervals: [10_000] }).toBeGreaterThan(before + 400);
+    console.log(`  ${at()}: cashed out, channel and old balance: ${before} CKB outside before, ${await onChainCkb(outside)} CKB after`);
+    await snap(page, "cm-tester-cashed-out");
+
+    await nav(b.page, "Wallet");
+    await expect(b.page.getByRole("link", { name: /view the claim/ }).first()).toBeVisible({ timeout: 10 * 3600_000 });
+    console.log(`  ${at()}: the builder's old balance is back (${await claimTx(b.page)}); the wallet says "${(await b.page.locator(".wallet-chip").first().innerText()).replace(/\s+/g, " ")}"`);
+    await snap(b.page, "cm-builder-back");
+  }
+  await ctx.close();
+  await b.ctx.close();
 }
 
 const [mode, arg] = process.argv.slice(2);
@@ -2133,6 +2444,8 @@ else if (mode === "running") await running();
 else if (mode === "limits") await limits();
 else if (mode === "market") await market();
 else if (mode === "crowd") await crowd();
+else if (mode === "closed-mainnet") await closedMainnet();
+else if (mode === "closed-channel") await closedChannel(arg === "frozen");
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);
 else if (mode === "bugbash") await bugBash(arg!);

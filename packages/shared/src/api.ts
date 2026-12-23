@@ -39,10 +39,21 @@ export interface ChannelDto {
   channels: Array<{ channelId: string; state: string; receivableShannons: string; spendableShannons: string; pendingTlcs: number }>;
   /** The last channel closed because this browser lost its data (past 30 days), and the wallet's side left in it. */
   abandoned?: { since: string; strandedShannons: string } | null;
-  /** A restore from the channel-key backup: each closed channel, its close transaction, and the wallet's claim once sent. */
-  restoring?: { since: string; channels: Array<{ channelId: string; shannons: string; closeTxHash: string | null; claimTxHash: string | null }> } | null;
+  /** Closed channels whose balance the wallet collects on chain. */
+  restoring?: { since: string; channels: ClosedChannelDto[] } | null;
   /** The last cash-out in the past 30 days: the channel balance sent, reserve included, and the address. */
   cashOut?: { at: string; to: string; shannons: string } | null;
+}
+export interface ClosedChannelDto {
+  channelId: string;
+  /** The wallet's side, reserve included; what really came back once it is claimed. */
+  shannons: string;
+  /** Also this wallet's, but locked in payments when it closed (a builder's tranches): what is not spent comes back too. */
+  heldShannons: string;
+  /** When the last payment that was under way ends. Fiber keeps the balance until then; null when there was none. */
+  heldUntil: string | null;
+  closeTxHash: string | null;
+  claimTxHash: string | null;
 }
 export interface PayoutDto {
   id: string;
@@ -59,6 +70,8 @@ export interface PayoutDto {
   paidAt: string | null;
   attempts: number;
   lastError: string | null;
+  /** It was on its way when the payee's channel closed: the hub takes it back after Fiber's delay and pays it again. */
+  onClosedChannel?: boolean;
   feeShannons: string | null;
   /** Mainnet rules: the part paid on chain as the payee's wallet deposit (the rest goes over Fiber). */
   depositShannons?: string;
@@ -155,6 +168,8 @@ export interface TrancheDto {
   paymentHash: string;
   tlcExpiryAt: string | null;
   settleDeadlineAt: string | null;
+  /** The builder's channel closed with this hold in it. Testers are paid from it all the same; the rest comes back on chain. */
+  channelClosed?: boolean;
   /** Exact parameters the builder's browser node must pass to send_payment for this tranche. */
   sendParams: { invoice: string; tlc_expiry_limit: string } | null;
 }

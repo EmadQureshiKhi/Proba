@@ -49,6 +49,36 @@ describe("reconciliation", () => {
   });
 });
 
+describe("a settled hold that is not in yet", () => {
+  it("is the wallet's to complete after 30 minutes, and in a closed channel the hub's to collect on chain, for 6 hours", async () => {
+    const builder = (await h.login("builder")).accountId;
+    const c = await h.db
+      .insertInto("campaign")
+      .values({ slug: `c-${randomUUID().slice(0, 8)}`, builder_id: builder, template: "validation_pack", title: "Test", app_url: "https://example.com", ckb_usd_rate: "0.001", tester_cap: 1, status: "live" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const { paymentHash } = newPreimage();
+    const invoice = await h.hub.newHoldInvoice({ amount: 1n, paymentHash, description: "hold", finalExpiryDeltaMs: 280n * 60_000n, expirySeconds: 3600 });
+    h.hub.receiveHold(paymentHash, PAYEE, 520 * 60_000);
+    const ago = (min: number) => new Date(Date.now() - min * 60_000);
+    const t = await h.db
+      .insertInto("tranche")
+      .values({ campaign_id: c.id, idx: 0, amount_shannons: 1n, payment_hash: paymentHash, preimage_enc: Buffer.alloc(32), invoice, final_expiry_delta_ms: 1n, tlc_expiry_limit_ms: 1n, hold_ms: 1n, status: "settling", settle_requested_at: ago(40) })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const kinds = async () => (await reconcile(h.db, h.hub, h.payouts)).mismatches.filter((m) => m.ref === t.id).map((m) => m.kind);
+    expect(await kinds()).toEqual(["tranche_settling_long"]);
+    await h.db.updateTable("tranche").set({ channel_closed_at: ago(45) }).where("id", "=", t.id).execute();
+    expect(await kinds()).toEqual([]);
+    // Settled long before the channel closed: the hub's time to collect it starts with the close.
+    await h.db.updateTable("tranche").set({ settle_requested_at: ago(600) }).where("id", "=", t.id).execute();
+    expect(await kinds()).toEqual([]);
+    await h.db.updateTable("tranche").set({ channel_closed_at: ago(361) }).where("id", "=", t.id).execute();
+    expect(await kinds()).toEqual(["tranche_collecting_long"]);
+    await h.db.deleteFrom("tranche").where("id", "=", t.id).execute();
+  });
+});
+
 describe("reconciliation alerts", () => {
   it("are written once per finding, replaced by a new one, and closed when all is well", async () => {
     await h.db.deleteFrom("ops_alert").execute();

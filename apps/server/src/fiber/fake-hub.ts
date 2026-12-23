@@ -38,7 +38,9 @@ export class FakeHub implements HubFiber {
   constructor(readonly network: Network = "testnet") {}
   readonly pubkey = "02".padEnd(66, "a");
   readonly onlinePeers = new Set<string>();
+  /** Each peer's current channel; earlier ones, closed or closing, are in `oldChannels`. */
   readonly channels = new Map<string, HubChannel>();
+  readonly oldChannels: HubChannel[] = [];
   readonly holdInvoices = new Map<string, { status: InvoiceStatus; amount: bigint; description: string; preimage?: string }>();
   /** Payers (by hold payment hash) whose node is offline: a settle is accepted but only completes on reconnect. */
   readonly offlinePayers = new Set<string>();
@@ -65,7 +67,10 @@ export class FakeHub implements HubFiber {
     if (!inv) throw new Error("unknown hold invoice");
     inv.status = "Received";
     if (!this.channels.has(payerPubkey)) this.addPayee(payerPubkey, 6000n * 100_000_000n);
-    this.channels.get(payerPubkey)!.pendingTlcs.push({ id: BigInt(this.channels.get(payerPubkey)!.pendingTlcs.length), amount: inv.amount, paymentHash, expiry: new Date(this.now().getTime() + expiresInMs), status: "received" });
+    const channel = this.channels.get(payerPubkey)!;
+    channel.pendingTlcs.push({ id: BigInt(channel.pendingTlcs.length), amount: inv.amount, paymentHash, expiry: new Date(this.now().getTime() + expiresInMs), status: "received" });
+    channel.receivedTlcBalance += inv.amount;
+    channel.remoteBalance += inv.amount;
   }
 
   async getInvoiceStatus(paymentHash: string): Promise<InvoiceStatus | null> {
@@ -93,7 +98,7 @@ export class FakeHub implements HubFiber {
     if (!inv?.preimage) return;
     inv.status = "Paid";
     this.offlinePayers.delete(paymentHash);
-    for (const c of this.channels.values()) c.pendingTlcs = c.pendingTlcs.filter((t) => t.paymentHash !== paymentHash);
+    for (const c of [...this.channels.values(), ...this.oldChannels]) c.pendingTlcs = c.pendingTlcs.filter((t) => t.paymentHash !== paymentHash);
   }
 
   /** Test helper: a held TLC disappears (failed back, or the payer's channel closed). */
@@ -184,7 +189,8 @@ export class FakeHub implements HubFiber {
   }
 
   async listChannels(p: { pubkey?: string; includeClosed?: boolean } = {}): Promise<HubChannel[]> {
-    return [...this.channels.values()].filter((c) => !p.pubkey || c.peerPubkey === p.pubkey);
+    // Like fnn: closed channels, and those whose closing transaction is out, only when asked for.
+    return [...this.channels.values(), ...this.oldChannels].filter((c) => (!p.pubkey || c.peerPubkey === p.pubkey) && (p.includeClosed || (c.stateName !== "Closed" && c.close !== "published")));
   }
 
   async listPeers(): Promise<Array<{ pubkey: string; address: string }>> {
@@ -201,10 +207,23 @@ export class FakeHub implements HubFiber {
   readonly closed: Array<{ channelId: string; force: boolean }> = [];
   async closeChannel(channelId: string, force: boolean): Promise<void> {
     this.closed.push({ channelId, force });
-    for (const c of this.channels.values()) if (c.channelId === channelId) Object.assign(c, { stateName: "Closed", closeTxHash: `0x${"cc".repeat(32)}` });
+    for (const c of this.channels.values()) if (c.channelId === channelId) Object.assign(c, { stateName: "Closed", close: force ? "alone" : "agreed", closeTxHash: `0x${"cc".repeat(32)}` });
+  }
+
+  /** Test helper: the hub closes this peer's channel alone, as fnn does when a payment stays unanswered. */
+  forceClose(pubkey: string, stateName: "ShuttingDown" | "Closed" = "ShuttingDown"): HubChannel {
+    const c = this.channels.get(pubkey)!;
+    Object.assign(c, { stateName, close: stateName === "Closed" ? "alone" : "published", closeTxHash: `0x${"cc".repeat(32)}` });
+    this.channels.delete(pubkey);
+    this.oldChannels.push(c);
+    return c;
   }
 
   async connectPeer(): Promise<void> {}
+
+  async disconnectPeer(pubkey: string): Promise<void> {
+    this.onlinePeers.delete(pubkey);
+  }
 
   async openChannel(): Promise<string> {
     return `0x${randomBytes(32).toString("hex")}`;
@@ -229,6 +248,7 @@ export class FakeHub implements HubFiber {
       outpoint: null,
       failureDetail: null,
       closeTxHash: null,
+      close: null,
     });
   }
 }

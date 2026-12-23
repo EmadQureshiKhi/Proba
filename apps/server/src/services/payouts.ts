@@ -19,6 +19,7 @@ import { issuedBy, type HubFiber, type ParsedInvoice, type PaymentState } from "
 import { RpcRemoteError, RpcTransportError } from "../fiber/rpc.js";
 import type { EventBus } from "./events.js";
 import { appendLedger } from "./ledger.js";
+import { activeNode, PRESENCE_FRESH_MS, walletAway } from "./nodes.js";
 
 export class InvoiceRejected extends Error {
   constructor(readonly code: string, message: string) {
@@ -96,8 +97,7 @@ export class PayoutService {
       waitingPayeeRetryMs: opts.waitingPayeeRetryMs ?? 5 * 60_000,
       pollWindowMs: opts.pollWindowMs ?? 15_000,
       maxFeeShannons: opts.maxFeeShannons ?? 0n,
-      // The wallet reports presence every 30 s while it runs (Chrome may slow a hidden tab to once a minute).
-      presenceFreshMs: opts.presenceFreshMs ?? 90_000,
+      presenceFreshMs: opts.presenceFreshMs ?? PRESENCE_FRESH_MS,
       now: opts.now ?? (() => new Date()),
     };
   }
@@ -352,6 +352,20 @@ export class PayoutService {
         await this.fail(p, `gave up after ${p.attempts} attempts: ${known?.failedError ?? p.last_error ?? "unknown"}`);
         return;
       }
+      // It was on its way when the payee's channel closed, and the hub has taken it back. The payee's node counts that
+      // invoice as used and would turn it down again.
+      if (known?.status === "Failed" && (await this.closedOnTheWay(p))) {
+        await this.supersede(p, "the payee's channel closed while this was on its way; new invoice requested");
+        return;
+      }
+      // The wallet was replaced while this was on its way to the old one: the new one has to ask for it.
+      if (known?.status === "Failed" && p.payee_account_id) {
+        const current = await activeNode(this.db, p.payee_account_id);
+        if (current && current.pubkey !== p.payee_pubkey) {
+          await this.supersede(p, "wallet replaced; new invoice needed", current.pubkey);
+          return;
+        }
+      }
       // 2. Pre-send checks.
       const expiresAt = p.invoice_expires_at ?? (await this.hub.parseInvoice(p.invoice)).expiresAt;
       const remainingS = expiresAt ? (expiresAt.getTime() - this.opts.now().getTime()) / 1000 : Infinity;
@@ -369,7 +383,7 @@ export class PayoutService {
       // fnn force-closes a channel whose peer leaves a payment unacknowledged for 30 s (PEER_CHANNEL_RESPONSE_TIMEOUT,
       // counting while the peer is away), and the hub can list a peer for a moment after its page has gone. So never
       // start a payment to a browser wallet that said goodbye since its last presence, or that has gone quiet.
-      const away = await this.payeeAway(this.db, p.payee_pubkey);
+      const away = await walletAway(this.db, p.payee_pubkey, this.opts.presenceFreshMs);
       if (away) {
         await this.update(p, { status: "waiting_payee", last_error: away, next_attempt_at: this.later(this.opts.waitingPayeeRetryMs) });
         this.publish(p, "payout.waiting", "waiting_payee");
@@ -397,7 +411,7 @@ export class PayoutService {
           return { abort: true as const };
         }
         // Again at the last moment, so a goodbye that lands during the checks above still stops the send.
-        const away = await this.payeeAway(tx, p.payee_pubkey);
+        const away = await walletAway(tx, p.payee_pubkey, this.opts.presenceFreshMs);
         if (away) return { wait: { status: "waiting_payee" as PayoutStatus, reason: away, retryInMs: this.opts.waitingPayeeRetryMs } };
         if (this.guard && p.campaign_id) {
           const wait = await this.guard.beforeSend(p, tx);
@@ -453,24 +467,6 @@ export class PayoutService {
     } finally {
       this.inProgress.delete(p.id);
     }
-  }
-
-  /**
-   * Why a payment must not start to this payee now, or null. Only browser wallets report presence: custodial and
-   * server-run nodes (custody, the demo builder) never do and are always reachable. Presence is a real-time signal,
-   * stamped by the request that reports it, so it is compared with the wall clock, not the campaign clock.
-   */
-  private async payeeAway(db: Db | Tx, pubkey: string): Promise<string | null> {
-    const node = await db
-      .selectFrom("fiber_node")
-      .select(["custodial", "last_seen_online", "away_at"])
-      .where("pubkey", "=", pubkey)
-      .where("retired_at", "is", null)
-      .executeTakeFirst();
-    if (!node || node.custodial || node.last_seen_online === null) return null;
-    if (node.away_at !== null && node.away_at.getTime() >= node.last_seen_online.getTime()) return "payee's page went away";
-    if (Date.now() - node.last_seen_online.getTime() > this.opts.presenceFreshMs) return "payee's wallet is not open";
-    return null;
   }
 
   private async pollUntilTerminal(hash: string, state: PaymentState): Promise<PaymentState> {
@@ -550,12 +546,26 @@ export class PayoutService {
     if (this.guard && p.campaign_id) await this.guard.afterPaid(p);
   }
 
-  private async supersede(p: Payout): Promise<void> {
+  /** The payee's channel closed after this invoice was last sent. */
+  private async closedOnTheWay(p: Payout): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("closed_channel as c")
+      .innerJoin("fiber_node as n", "n.id", "c.node_id")
+      .innerJoin("payout_attempt as a", (j) => j.on("a.payout_id", "=", p.id).on("a.payment_hash", "=", p.payment_hash!))
+      .select("c.channel_id")
+      .where("n.pubkey", "=", p.payee_pubkey)
+      .whereRef("c.created_at", ">", "a.started_at")
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  private async supersede(p: Payout, reason = "invoice expired or expiring; new invoice requested", payee = p.payee_pubkey): Promise<void> {
     // Only reached after get_payment showed no live session for this hash, so the old invoice can be dropped.
     await this.db.transaction().execute(async (tx) => {
       await tx
         .updateTable("payout")
-        .set({ status: "needs_invoice", invoice: null, payment_hash: null, last_error: "invoice expired or expiring; new invoice requested", updated_at: new Date() })
+        .set({ status: "needs_invoice", invoice: null, payment_hash: null, payee_pubkey: payee, last_error: reason, updated_at: new Date() })
         .where("id", "=", p.id)
         .execute();
       await appendLedger(tx, { campaignId: p.campaign_id, type: "payout.invoice_superseded", refId: p.id, data: { paymentHash: p.payment_hash } });
