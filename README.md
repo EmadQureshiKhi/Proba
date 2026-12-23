@@ -11,7 +11,7 @@
   <a href="https://testnet.proba.fyi"><img alt="CKB testnet: live" src="https://img.shields.io/badge/CKB%20testnet-live-b33a08"></a>
   <img alt="fnn and fiber-js v0.10.1" src="https://img.shields.io/badge/fnn%20%7C%20fiber--js-v0.10.1-121110">
   <img alt="pnpm verify: 15 of 15" src="https://img.shields.io/badge/pnpm%20verify-15%2F15-b33a08">
-  <img alt="Tests: 635 server, 198 web" src="https://img.shields.io/badge/tests-635%20server%20%C2%B7%20198%20web-b33a08">
+  <img alt="Tests: 635 server, 199 web" src="https://img.shields.io/badge/tests-635%20server%20%C2%B7%20199%20web-b33a08">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6.0-121110">
 </p>
 
@@ -248,6 +248,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts budget-change <app-node-pubkey>`: a budget far beyond the builder's wallet fails to lock; the builder changes the tranches, goes back to the steps with everything kept, lowers the budget, funds and publishes, rewords the live campaign from the campaign list, deletes an unpublished campaign and closes.
 - `npx tsx tests/e2e/journey-real.ts closed-channel`: the hub closes a tester's channel while the page is open; the wallet says so, opens a new one, is paid over it, and with `PROBA_WAIT_CLAIM=1` collects the old balance after Fiber's delay.
   With `frozen` the browser is put to sleep with a payout on its way, so that the hub closes the channel by itself.
+- `npx tsx tests/e2e/journey-real.ts cash-out`: CKB at a wallet's own address, where a closed channel's balance lands, goes out to another address (same stack as the next one).
 - `npx tsx tests/e2e/journey-real.ts closed-mainnet`: the same under mainnet rules, for the tester and for a builder with tranches locked in the closed channel.
 - `npx tsx tests/e2e/journey-real.ts operator-invite <invite-url>`: an operator invite creates an operator account once and refuses a second use.
 - `npx tsx tests/e2e/journey-real.ts mainnet-rules <app-node-pubkey>`: mainnet rules on testnet (API with `PROBA_POLICY=mainnet`, web with `VITE_PROBA_RULES=mainnet`): the builder deposits and tops up into a second channel; a tester earns with no deposit, the first approval brings the deposit and the channel, the payout lands, and the tester cashes out.

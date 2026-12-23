@@ -15,6 +15,7 @@
  *   running: npx tsx tests/e2e/journey-real.ts running   (pause, a broken app, late work, the end by itself, and real notifications in Google Chrome; local stack)
  *   limits: npx tsx tests/e2e/journey-real.ts limits   (unused places, three steps at a time, two accounts in one browser, a block list; local stack)
  *   closed-channel: npx tsx tests/e2e/journey-real.ts closed-channel   (the hub closes a wallet's channel while its page is open: a new one opens by itself, the waiting payout lands, and with PROBA_WAIT_CLAIM=1 the old balance comes back hours later; local stack)
+ *   cash-out: CKB that lies at a wallet's own address, as a closed channel's balance does once it is back, goes out to another one (same stack as closed-mainnet; no channel needed, about 2 minutes)
  *   closed-mainnet: the same for both sides under mainnet's rules (nobody gets free CKB): a tester's next channel opens from their next approved step, a builder's with the balance that comes back, also with tranches locked in it (local stack with PROBA_POLICY=mainnet, API, site and hub; PROBA_WAIT_CLAIM=1 waits for the balances and cashes out)
  *   closed-channel frozen: the same as it happens to people: their browser is put to sleep with a payout on its way, so the hub closes the channel by itself; that payout is paid again once Fiber gave it back (hours, PROBA_WAIT_CLAIM=1)
  *   market: npx tsx tests/e2e/journey-real.ts market   (listed and tagged with the budget locked, found and joined from the public list, paid, taken off it, reported, stopped by an operator, and the unused budget back; local stack)
@@ -1324,6 +1325,36 @@ async function closedMainnet() {
   await b.ctx.close();
 }
 
+/** What lies at a wallet's own address goes out to another one, with no channel: all of it but the network fee, and no more. */
+async function cashOutOnChain() {
+  const outside = roleAddress("merchant");
+  const { ctx, page } = await profile("tester-cash-out");
+  await page.goto(`${BASE}/signup?role=tester`);
+  await page.getByLabel("Display name").fill("Cash Out Tester");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await waitWalletReady(page);
+  await nav(page, "Wallet");
+  const wallet = await walletAddress(page);
+  // Too little for a channel, so the wallet leaves it where it is.
+  sendCkb("merchant", wallet, 150);
+  await page.getByLabel("Your CKB address").fill(outside, { timeout: 180_000 });
+  await expect(page.getByText(/lies at your wallet's own address/)).toBeVisible();
+  const before = await onChainCkb(outside);
+  await snap(page, "co-before");
+  await page.getByRole("button", { name: "Cash out", exact: true }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText(/^Cashed out/).first()).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => onChainCkb(outside), { timeout: 300_000, intervals: [5000] }).toBeGreaterThan(before + 149);
+  const [there, left] = [await onChainCkb(outside), await onChainCkb(wallet)];
+  console.log(`  cashed out: ${before} CKB outside before, ${there} CKB after, ${left} CKB left at the wallet's address`);
+  if (there > before + 150 || left !== 0) throw new Error("the cash-out did not send exactly what was there");
+  // The network's index needs a moment: the page must not offer the same CKB again meanwhile.
+  await page.waitForTimeout(45_000);
+  await expect(page.getByText(/lies at your wallet's own address/)).toHaveCount(0);
+  await snap(page, "co-after");
+  await ctx.close();
+}
+
 const [mode, arg] = process.argv.slice(2);
 /**
  * An app that sells through its own Fiber node: the tester pastes the app's invoice, sees what is wrong with a bad
@@ -2446,6 +2477,7 @@ else if (mode === "limits") await limits();
 else if (mode === "market") await market();
 else if (mode === "crowd") await crowd();
 else if (mode === "closed-mainnet") await closedMainnet();
+else if (mode === "cash-out") await cashOutOnChain();
 else if (mode === "closed-channel") await closedChannel(arg === "frozen");
 else if (mode === "app-confirm") await appConfirms();
 else if (mode === "failures") await failures(arg!);

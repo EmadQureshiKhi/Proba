@@ -7,7 +7,7 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
 ## Automated suites
 
 - Server: 635 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 198 unit tests (including the channel-key backup, the choice of a public CKB node that answers, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Web: 199 unit tests (including the channel-key backup, the choice of a public CKB node that answers, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -167,7 +167,10 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
   With the same node still failing 4 requests in 10, `journey-real.ts signin` then passed twice in a row, the wallet ready 15 s after sign-up.
 - `journey-real.ts closed-mainnet`, the same under mainnet rules, where nobody gets a free deposit: the tester read within 1 s that the balance comes back and how to go on sooner, and the next approved step paid for the deposit of a new channel, 147 s after its approval.
   The old balance was back 243 minutes after the close, 264 CKB in [0xaadca24a…48c9](https://testnet.explorer.nervos.org/transaction/0xaadca24a437782376eebf3c98c29da470586ecf695cf0ee0f1388f0b4df848c9).
-- The same run closes a builder's channel with three tranches locked in it: 6 s later the wallet says what comes back and until when the tranches are locked, also after a reload, and a step approved after that was still paid, 7 s after the close, because the hub can still collect those tranches on chain.
+- `journey-real.ts cash-out`, mainnet rules: CKB at the wallet's own address, where a returned balance lands, went out to another address: 150 CKB less a fee of 533 shannons, nothing left behind.
+  Finding: for some seconds after it the page offered the same 150 CKB again, because the chain's index still showed them.
+  Fix: the wallet leaves out what it has just sent until the chain shows that it has gone.
+- `closed-mainnet` also closes a builder's channel with three tranches locked in it: 6 s later the wallet says what comes back and until when the tranches are locked, also after a reload, and a step approved after that was still paid, 7 s after the close, because the hub can still collect those tranches on chain.
   It really does: 75 minutes after such a close the hub collected a tranche that had been settled only afterwards, 326 CKB in [0x20081a3b…b674](https://testnet.explorer.nervos.org/transaction/0x20081a3b960e5de1f26639bbd7446d6a6aaf834b84e34372de9905839d48b674), and the campaign counted it as received within half a minute.
   Two more tranches in the closed channels of two other builders were collected the same way.
   With the last of its tranches spent, one of those wallets collected its own 104 CKB 88 minutes after the close, in [0xfbd3429b…7067](https://testnet.explorer.nervos.org/transaction/0xfbd3429bc902f749ca5558407a444d7238c22877b1034e09b1a280983bd67067).

@@ -45,6 +45,8 @@ const FEES_SHORT = (9n * CKB) / 10n;
 const NO_DEPOSIT_NOW: ReadonlySet<string> = new Set(["deposit_after_earnings", "deposit_after_first_approval", "limit_reached", "sponsor_pool_empty", "hub_out_of_funds"]);
 /** How often the wallet looks whether a closed channel's balance can be collected. */
 const COLLECT_MS = 60_000;
+/** A cash-out is in a block after half a minute; one that is not there after this long was dropped by the network. */
+const SWEEP_MS = 10 * 60_000;
 /** Openings the hub turned down before the wallet stops and says so: about three and a half minutes of trying. */
 const OPEN_ATTEMPTS = 8;
 /** Starts of the wallet's node, each on a public CKB node that answers, before the wallet says that none does. */
@@ -92,6 +94,8 @@ class Session {
   /** What a closed channel's balance waits for, and why it cannot be collected, by channel. */
   readonly waits = new Map<string, Pick<ComingBack, "waiting" | "problem">>();
   readonly failures = new Map<string, number>();
+  /** The last cash-out from the wallet's own address, until the network shows that it has gone. */
+  swept: { before: bigint; sent: bigint; until: number } | null = null;
 }
 
 async function fingerprint(keys: NodeKeys): Promise<string> {
@@ -132,6 +136,16 @@ export class BrowserWalletController implements WalletController {
   /** From something that takes a while for `node`: it has nothing more to say once that wallet was stopped. */
   private say(node: WalletNode, patch: Partial<WalletState>): void {
     if (this.node === node) this.set(patch);
+  }
+
+  /** CKB at the wallet's own address. What was just sent away still counts there until it is in a block: not to be offered, or put into a channel, twice. */
+  private async atAddress(node: WalletNode): Promise<bigint> {
+    const seen = await node.onChainShannons();
+    const { swept } = this.session;
+    if (!swept) return seen;
+    if (seen >= swept.before && Date.now() < swept.until) return seen - swept.sent;
+    this.session.swept = null;
+    return seen;
   }
 
   private starting: Promise<void> | null = null;
@@ -390,14 +404,14 @@ export class BrowserWalletController implements WalletController {
       const wanted = this.channelFunding();
       // A mainnet-rules builder brings their own CKB; everybody else gets a deposit.
       const needed = wanted === null ? MIN_BUILDER_DEPOSIT : wanted + KEEP_ON_CHAIN;
-      let onChain = await node.onChainShannons().catch(() => 0n);
+      let onChain = await this.atAddress(node).catch(() => 0n);
       this.say(node, { onChainShannons: onChain });
       const enough = needed - FEES_SHORT;
       if (wanted !== null && onChain < enough) {
         if ((await this.askForDeposit(node)) === "later") return "waiting";
         // The deposit may already have been used (a cash-out took it): then the wallet needs CKB of its own.
         for (let i = 0; i < 10 && onChain < enough && this.node === node; i++) {
-          onChain = await node.onChainShannons().catch(() => onChain);
+          onChain = await this.atAddress(node).catch(() => onChain);
           if (onChain < enough) await sleep(3000);
         }
         this.say(node, { onChainShannons: onChain });
@@ -433,7 +447,7 @@ export class BrowserWalletController implements WalletController {
       return this.openOrWait(node, attempt + 1);
     }
     // The deposit now sits in the channel; what stays at the address is the leftover cell.
-    this.say(node, { onChainShannons: await node.onChainShannons().catch(() => null) });
+    this.say(node, { onChainShannons: await this.atAddress(node).catch(() => null) });
     return "ready";
   }
 
@@ -530,7 +544,7 @@ export class BrowserWalletController implements WalletController {
     if (!force && Date.now() - this.lastRetry < (phase === "restoring" ? COLLECT_MS : 20_000)) return;
     this.lastRetry = Date.now();
     if (phase === "awaiting_deposit") {
-      const onChain = await node.onChainShannons().catch(() => null);
+      const onChain = await this.atAddress(node).catch(() => null);
       if (onChain === null) return;
       this.set({ onChainShannons: onChain });
       if (onChain < (this.state.depositNeededShannons ?? 0n) - FEES_SHORT) return;
@@ -683,7 +697,7 @@ export class BrowserWalletController implements WalletController {
       if (claimed > 0n) {
         // What counts the wallet's CKB can be a block behind; asking for the next channel before that would find nothing.
         for (let i = 0; i < 20 && this.session === session; i++) {
-          const onChain = await node.onChainShannons().catch(() => null);
+          const onChain = await this.atAddress(node).catch(() => null);
           if (onChain !== null) this.say(node, { onChainShannons: onChain });
           if (onChain !== null && onChain >= claimed) break;
           await sleep(3000);
@@ -733,7 +747,7 @@ export class BrowserWalletController implements WalletController {
     if (!node || !hub || !ckbKey) throw new Error("Unlock your wallet first.");
     if (session.ensuring) throw new Error("Your payment channel is still opening. Cash out once it is open.");
     const ready = this.usable(await node.channels()).filter((c) => c.stateName === "ChannelReady");
-    const onChain = await node.onChainShannons().catch(() => 0n);
+    const onChain = await this.atAddress(node).catch(() => 0n);
     if (ready.length === 0 && onChain < MIN_ON_CHAIN) throw new Error("This wallet has nothing to cash out.");
     const ask = (part: { channelId: string } | { onChain: true; txHash?: string; askedAt?: string }) =>
       api<{ script: { code_hash: string; hash_type: string; args: string }; askedAt?: string }>("/api/me/cashout", { body: { address, ...part } });
@@ -760,7 +774,10 @@ export class BrowserWalletController implements WalletController {
         const r = await sendAll({ network: NETWORK, rpcUrl: hub.ckbRpcUrl, ckbKey, from: node.fundingLock, to: script });
         if (r) {
           sent += r.shannons;
-          this.say(node, { onChainShannons: onChain - r.shannons >= CKB ? onChain - r.shannons : 0n });
+          // The network's fee, or more than fits into one transaction.
+          const left = onChain - r.shannons >= CKB ? onChain - r.shannons : 0n;
+          session.swept = { before: onChain, sent: onChain - left, until: Date.now() + SWEEP_MS };
+          this.say(node, { onChainShannons: left });
           void this.reportSent(() => ask({ onChain: true, txHash: r.txHash, askedAt }));
         } else if (ready.length === 0) throw new Error("What lies at your wallet's address is not enough to send to that address.");
       } catch (err) {
@@ -884,7 +901,7 @@ export class BrowserWalletController implements WalletController {
     if (session.ensuring || this.usable(all).some((c) => c.stateName !== "ChannelReady")) return;
     if (Date.now() - this.lastTopUpCheck < 20_000) return;
     this.lastTopUpCheck = Date.now();
-    const onChain = await node.onChainShannons().catch(() => null);
+    const onChain = await this.atAddress(node).catch(() => null);
     if (onChain === null) return;
     this.say(node, { onChainShannons: onChain });
     if (onChain < MIN_BUILDER_TOP_UP + KEEP_ON_CHAIN) return;
@@ -895,7 +912,7 @@ export class BrowserWalletController implements WalletController {
       await node.openChannelToHub(funding);
       // The first channel is already ready: this waits for the new one.
       await node.waitChannelReady(6 * 60_000, undefined, { before, askHub });
-      this.say(node, { onChainShannons: await node.onChainShannons().catch(() => null) });
+      this.say(node, { onChainShannons: await this.atAddress(node).catch(() => null) });
       this.lastTopUpCheck = 0;
       await this.refreshChannel();
     } catch (err) {

@@ -30,6 +30,8 @@ const world = vi.hoisted(() => ({
   backups: new Set<string>(),
   sweeps: 0,
   sweep: "ok" as "ok" | "nothing" | "throws",
+  /** How long the chain goes on showing CKB that was sent away. */
+  slowIndex: 0,
   /** The server still counts an earlier deposit as in use, and gives no new one. */
   depositInUse: false,
   /** How long this node takes to close a channel for a cash-out. */
@@ -97,8 +99,10 @@ vi.mock("./send-all", () => ({
     if (world.sweep === "throws") throw new Error("rpc down");
     if (world.sweep === "nothing") return null;
     world.sweeps++;
-    const shannons = world.onChain - 1000n;
-    world.onChain = 0n;
+    const had = world.onChain;
+    const shannons = had - 1000n;
+    if (world.slowIndex) setTimeout(() => (world.onChain -= had), world.slowIndex);
+    else world.onChain = 0n;
     return { txHash: "0xsweep", shannons };
   },
 }));
@@ -211,7 +215,7 @@ const state = () => wallet.getState();
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-  Object.assign(world, { rules: "testnet", funding: { tester: "50000000000", builder: "480000000000" }, channels: [ready("old")], onChain: 0n, opened: [], sentPayments: 0, closed: [], hubChannels: [], payoutsWaiting: false, topUps: 0, refuse: null, calls: [], cashOuts: [], offline: false, claim: "waiting_delay", backups: new Set(), sweeps: 0, sweep: "ok", depositInUse: false, elsewhere: false, unseen: 0, slowClose: 0, listeners: new Map() });
+  Object.assign(world, { rules: "testnet", funding: { tester: "50000000000", builder: "480000000000" }, channels: [ready("old")], onChain: 0n, opened: [], sentPayments: 0, closed: [], hubChannels: [], payoutsWaiting: false, topUps: 0, refuse: null, calls: [], cashOuts: [], offline: false, claim: "waiting_delay", backups: new Set(), sweeps: 0, sweep: "ok", slowIndex: 0, depositInUse: false, elsewhere: false, unseen: 0, slowClose: 0, listeners: new Map() });
   vi.stubGlobal("document", { addEventListener: () => undefined, removeEventListener: () => undefined });
   vi.stubGlobal("window", { addEventListener: () => undefined, removeEventListener: () => undefined });
   vi.stubGlobal(
@@ -585,6 +589,24 @@ describe("cashing out", () => {
     await minutes(5);
     expect(state()).toMatchObject({ phase: "ready", reopening: false });
     expect(topUps()).toBe(0);
+    expect(world.opened).toEqual([]);
+  });
+
+  it("does not offer what it just sent away while the chain still shows it", async () => {
+    Object.assign(world, { rules: "mainnet", funding: { tester: "20000000000", builder: null }, channels: [], refuse: "deposit_after_earnings", onChain: 150n * CKB, slowIndex: 90_000 });
+    await start();
+    expect(state()).toMatchObject({ phase: "awaiting_approval", onChainShannons: 150n * CKB });
+    const seen: bigint[] = [];
+    await finished(wallet.cashOut("ckt1someone"));
+    wallet.subscribe((s) => seen.push(s.onChainShannons ?? 0n));
+    await minutes(1);
+    // More arrives meanwhile: that much is there.
+    world.onChain += 70n * CKB;
+    await seconds(25);
+    expect(new Set(seen)).toEqual(new Set([0n, 70n * CKB]));
+    await minutes(2);
+    expect(world.onChain).toBe(70n * CKB);
+    expect(state()).toMatchObject({ phase: "awaiting_approval", onChainShannons: 70n * CKB });
     expect(world.opened).toEqual([]);
   });
 
