@@ -6,12 +6,10 @@
  * and tells the open page at once. The wallet then opens a new channel by itself and later claims the old balance.
  */
 import type { Db } from "../db/index.js";
-import type { HubChannel, HubFiber } from "../fiber/hub.js";
+import { CHANNEL_RESERVE_SHANNONS, type HubChannel, type HubFiber } from "../fiber/hub.js";
 import type { EventBus } from "./events.js";
 import { appendLedger } from "./ledger.js";
 
-/** Each side of a Fiber channel keeps 100 CKB in reserve; a close returns it with the balance. */
-export const CHANNEL_RESERVE_SHANNONS = 100n * 100_000_000n;
 /** Besides whenever an open channel is gone from the hub's list, the closed ones are read this often. */
 const FULL_SCAN_MS = 5 * 60_000;
 /** A claimed balance stays on the wallet's screen this long. */

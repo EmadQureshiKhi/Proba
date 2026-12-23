@@ -484,7 +484,8 @@ export interface PayoutAttemptTable {
   payout_id: string;
   payment_hash: string;
   started_at: Generated<Date>;
-  outcome: "success" | "failed" | "unknown" | "refused" | null;
+  /** lost: the hub still calls it under way, but the closing transaction of its channel left it out, so it can never arrive. */
+  outcome: "success" | "failed" | "unknown" | "refused" | "lost" | null;
   error: string | null;
   finished_at: NullableTimestamp;
 }

@@ -53,6 +53,9 @@ export interface PendingTlc {
   status: unknown;
 }
 
+/** Each side of a Fiber channel keeps 100 CKB in reserve; a close returns it with the balance. */
+export const CHANNEL_RESERVE_SHANNONS = 100n * 100_000_000n;
+
 export interface HubChannel {
   channelId: string;
   peerPubkey: string;
@@ -76,6 +79,8 @@ export interface HubChannel {
    * closing transaction is out, and fnn says which of the two it is only once it has confirmed. Null: still open.
    */
   close: "alone" | "agreed" | "published" | null;
+  /** Closed alone, and everything in it has been paid out on chain: fnn is done with it and looks at it no more. */
+  settled: boolean;
 }
 
 export interface HubNodeInfo {
@@ -203,6 +208,9 @@ export function closeOf(stateName: string, flags: unknown): HubChannel["close"] 
   return has.has("UNCOOPERATIVE_LOCAL") || has.has("UNCOOPERATIVE_REMOTE") ? "alone" : has.has("COOPERATIVE") ? "agreed" : null;
 }
 
+/** After a one-sided close fnn waits until every part of the channel's cell is taken. */
+export const settledOf = (stateName: string, flags: unknown): boolean => closeOf(stateName, flags) === "alone" && !String(flags ?? "").split("|").includes("WAITING_ONCHAIN_SETTLEMENT");
+
 function normaliseChannel(c: Record<string, unknown>): HubChannel {
   const outpoint = c.channel_outpoint as string | { tx_hash: string; index: string } | null | undefined;
   const state = c.state as { state_name?: string; state_flags?: unknown } | undefined;
@@ -214,6 +222,7 @@ function normaliseChannel(c: Record<string, unknown>): HubChannel {
     isAcceptor: Boolean(c.is_acceptor),
     stateName,
     close: closeOf(stateName, state?.state_flags),
+    settled: settledOf(stateName, state?.state_flags),
     closeTxHash: (c.shutdown_transaction_hash as string | null | undefined) ?? null,
     localBalance: big(c.local_balance),
     remoteBalance: big(c.remote_balance),

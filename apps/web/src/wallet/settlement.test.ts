@@ -115,6 +115,9 @@ describe("claiming the balance of a closed channel", () => {
         live = null;
         history = [{ txHash: h, cells: [{ isInput: true }] }];
       },
+      lists: (order: typeof history) => {
+        history = order;
+      },
       collectedBy: (lock: ccc.Script) => {
         const other = ccc.Transaction.from({ outputs: [{ lock, capacity: 1n }], outputsData: ["0x"] });
         txs.set("0xother", { transaction: other, status: "committed" });
@@ -183,6 +186,19 @@ describe("claiming the balance of a closed channel", () => {
     c.mine(first.txHash);
     expect(await c.run()).toEqual({ status: "claimed", txHash: first.txHash, shannons: 50_000_000_000n - 100_000n });
     expect((await (await chain({ strangers: true, hubSettled: false })).run()).status).toBe("waiting_delay");
+  });
+
+  it("finds its claim in whatever order the index lists the channel's transactions", async () => {
+    const c = await chain();
+    const { txHash } = (await c.run()) as { txHash: string };
+    c.mine(txHash);
+    // The index sorts by lock args, which are hashes. The hub's own settlement is listed twice, once for each end.
+    const settle = { txHash: `0x${"5e".repeat(32)}`, cells: [{ isInput: true }] };
+    const listed = [settle, { txHash: CLOSE, cells: [{ isInput: false }] }, { txHash, cells: [{ isInput: true }] }, { ...settle, cells: [{ isInput: false }] }];
+    for (const order of [listed, [...listed].reverse()]) {
+      c.lists(order);
+      expect(await c.run()).toMatchObject({ status: "claimed", txHash });
+    }
   });
 
   it("finds a claim made elsewhere, and says so when the money went somewhere else", async () => {

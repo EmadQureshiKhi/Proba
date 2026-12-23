@@ -9,13 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { ccc } from "@ckb-ccc/core";
 import { sql } from "../src/db/index.js";
-import { closeOf } from "../src/fiber/hub.js";
+import { closeOf, settledOf } from "../src/fiber/hub.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
 import { ckbClient } from "../src/ckb/l1.js";
 import type { SponsorPool } from "../src/ckb/sponsor-pool.js";
 import type { ProbaEvent } from "../src/services/events.js";
-import { ClosedChannels } from "../src/services/closed-channels.js";
+import { ClosedChannels, ON_CLOSED_CHANNEL } from "../src/services/closed-channels.js";
 import { retireNode } from "../src/services/nodes.js";
+import { FROZEN_FLAG, reconcile } from "../src/services/reconcile.js";
 import { CKB, call, makeTester, setup, type TestEnv, type Tester } from "./fixtures.js";
 
 let env: TestEnv;
@@ -24,6 +25,7 @@ const events: ProbaEvent[] = [];
 
 beforeAll(async () => {
   env = await setup();
+  env.h.ctx.env.PROBA_SPONSOR_PER_HOUR = 1000;
   env.h.ctx.sponsor = {
     amount: 600n * CKB,
     sponsor: async () => ({ txHash: `0x${randomBytes(32).toString("hex")}`, outPoint: "x:0" }),
@@ -63,6 +65,10 @@ describe("how a channel closed", () => {
     expect(closeOf("Closed", "UNCOOPERATIVE_REMOTE")).toBe("alone");
     expect(closeOf("Closed", "COOPERATIVE")).toBe("agreed");
     expect(closeOf("Closed", "FUNDING_ABORTED")).toBeNull();
+    expect(settledOf("Closed", "UNCOOPERATIVE_LOCAL|WAITING_ONCHAIN_SETTLEMENT")).toBe(false);
+    expect(settledOf("Closed", "UNCOOPERATIVE_LOCAL")).toBe(true);
+    expect(settledOf("Closed", "COOPERATIVE")).toBe(false);
+    expect(settledOf("ChannelReady", undefined)).toBe(false);
   });
 });
 
@@ -289,6 +295,133 @@ describe("a payout caught in a closing channel", () => {
     expect(sends(p.paymentHash)).toBe(1);
     expect(sends(again.paymentHash)).toBe(1);
     expect((await presence(t)).payoutsWaiting).toBe(false);
+  });
+
+  describe("that the hub calls under way for good", () => {
+    const RESERVE = 100n * CKB;
+    /** The payment was still being signed in when the channel closed: fnn is done with the channel and says nothing more about it. */
+    async function forgotten() {
+      const t = await wallet();
+      await presence(t);
+      const p = await sent(t, "inflight");
+      const c = env.h.hub.channels.get(t.pubkey)!;
+      c.pendingTlcs = [{ id: 1n, amount: AMOUNT, paymentHash: p.paymentHash, expiry: new Date(), status: { Outbound: "Committed" } }];
+      env.h.hub.forceClose(t.pubkey, "Closed");
+      await watch.run(later());
+      env.h.hub.addPayee(t.pubkey);
+      const terms = { payments: [] as string[], sides: [c.localBalance + RESERVE, c.remoteBalance + RESERVE] as [bigint, bigint] };
+      env.h.payouts.opts.closeTerms = async (tx) => (tx === c.closeTxHash ? terms : null);
+      const look = async () => {
+        await due(p.id);
+        await env.h.payouts.settle();
+        return (await row(p.id)).status;
+      };
+      return { t, p, c, terms, look };
+    }
+
+    it("is sent again, once, when the closing transaction proves that it never arrived", async () => {
+      const { t, p, c, look } = await forgotten();
+      expect(await look()).toBe("sending");
+      expect((await row(p.id)).last_error).toBe(ON_CLOSED_CHANNEL);
+      c.settled = true;
+      expect(await look()).toBe("needs_invoice");
+      expect(await row(p.id)).toMatchObject({ invoice: null, payment_hash: null });
+      expect(await env.h.db.selectFrom("payout_attempt").select(["payment_hash", "outcome"]).where("payout_id", "=", p.id).execute()).toEqual([{ payment_hash: p.paymentHash, outcome: "lost" }]);
+      const again = newPreimage();
+      const invoice = fakeInvoice({ amount: AMOUNT, paymentHash: again.paymentHash, description: p.description, payeePubkey: t.pubkey, preimage: again.preimage });
+      expect((await call(env.h, "POST", `/api/payouts/${p.id}/invoice`, { user: t, body: { invoice } })).status).toBe(200);
+      await env.h.payouts.settle();
+      expect(await row(p.id)).toMatchObject({ status: "paid", payment_hash: again.paymentHash });
+      expect(sends(p.paymentHash)).toBe(1);
+      expect(sends(again.paymentHash)).toBe(1);
+      // Watched for ever: should the hub pay the old one after all, everything stops.
+      await env.h.db.updateTable("payout_attempt").set({ started_at: new Date(Date.now() - 120_000) }).where("payment_hash", "=", p.paymentHash).execute();
+      expect((await reconcile(env.h.db, env.h.hub, env.h.payouts)).mismatches.filter((m) => m.ref === p.id)).toEqual([]);
+      env.h.hub.payments.set(p.paymentHash, { ...env.h.hub.payments.get(p.paymentHash)!, status: "Success" });
+      const r = await reconcile(env.h.db, env.h.hub, env.h.payouts);
+      expect(r.mismatches.filter((m) => m.ref === p.id).map((m) => m.kind)).toEqual(["unrecorded_success"]);
+      expect(r.frozen).toBe(true);
+      await env.h.db.deleteFrom("payout_attempt").where("payout_id", "=", p.id).execute();
+      await env.h.db.deleteFrom("system_flag").where("key", "=", FROZEN_FLAG).execute();
+    });
+
+    it("waits as long as anything is open about it", async () => {
+      const { t, p, c, terms, look } = await forgotten();
+      c.settled = true;
+      // Its money is in the payee's share, or the hub had the receipt, or it can still be claimed.
+      const kept = terms.sides;
+      terms.sides = [kept[0] - AMOUNT, kept[1] + AMOUNT];
+      expect(await look()).toBe("sending");
+      terms.sides = kept;
+      c.pendingTlcs[0]!.status = { Outbound: "RemoteRemoved" };
+      expect(await look()).toBe("sending");
+      c.pendingTlcs[0]!.status = { Outbound: "Committed" };
+      terms.payments.push(p.paymentHash.slice(2, 42));
+      expect(await look()).toBe("sending");
+      terms.payments.length = 0;
+      // The hub took another way: the same payment is under way in the new channel.
+      const now = env.h.hub.channels.get(t.pubkey)!;
+      now.pendingTlcs = [{ id: 1n, amount: AMOUNT, paymentHash: p.paymentHash, expiry: new Date(), status: { Outbound: "Committed" } }];
+      expect(await look()).toBe("sending");
+      now.pendingTlcs = [];
+      // Only a part of the amount was in that channel (an invoice may be paid in parts), so the rest may still go out.
+      c.pendingTlcs[0]!.amount = AMOUNT - 1n;
+      expect(await look()).toBe("sending");
+      c.pendingTlcs[0]!.amount = AMOUNT;
+      // The chain does not answer, or not yet.
+      const { closeTerms } = env.h.payouts.opts;
+      env.h.payouts.opts.closeTerms = async () => Promise.reject(new Error("502"));
+      expect(await look()).toBe("sending");
+      expect((await row(p.id)).last_error).toBe(ON_CLOSED_CHANNEL);
+      env.h.payouts.opts.closeTerms = async () => null;
+      expect(await look()).toBe("sending");
+      env.h.payouts.opts.closeTerms = closeTerms;
+      // It arrived while the chain was asked.
+      const payment = env.h.hub.payments.get(p.paymentHash)!;
+      env.h.payouts.opts.closeTerms = async () => {
+        env.h.hub.payments.set(p.paymentHash, { ...payment, status: "Success" });
+        return terms;
+      };
+      expect(await look()).toBe("sending");
+      expect(await look()).toBe("paid");
+      expect(sends(p.paymentHash)).toBe(1);
+    });
+
+    it("keeps its hands off a payout that somebody else has moved on meanwhile", async () => {
+      const { p, c, terms, look } = await forgotten();
+      c.settled = true;
+      const other = newPreimage().paymentHash;
+      env.h.payouts.opts.closeTerms = async () => {
+        await env.h.db.updateTable("payout").set({ payment_hash: other }).where("id", "=", p.id).execute();
+        return terms;
+      };
+      await look();
+      expect((await row(p.id)).payment_hash).toBe(other);
+      expect(await env.h.db.selectFrom("payout_attempt").select("outcome").where("payout_id", "=", p.id).where("outcome", "=", "lost").execute()).toEqual([]);
+    });
+
+    it("is an operator's business when it is still open an hour after the wallet has its balance back", async () => {
+      const { t, p } = await forgotten();
+      const kinds = async () => (await reconcile(env.h.db, env.h.hub, env.h.payouts)).mismatches.filter((m) => m.ref === p.id).map((m) => m.kind);
+      const node = await env.h.db.selectFrom("fiber_node").select("id").where("pubkey", "=", t.pubkey).executeTakeFirstOrThrow();
+      const claimed = (minutesAgo: number) => env.h.db.updateTable("closed_channel").set({ claim_tx_hash: `0x${"0c".repeat(32)}`, claimed_at: new Date(Date.now() - minutesAgo * 60_000) }).where("node_id", "=", node.id).execute();
+      expect(await kinds()).toEqual([]);
+      await claimed(10);
+      expect(await kinds()).toEqual([]);
+      await claimed(61);
+      expect(await kinds()).toEqual(["payout_caught_long"]);
+      // Sent again since then: that close is no longer what it waits for.
+      const started = (at: Date) => env.h.db.updateTable("payout_attempt").set({ started_at: at }).where("payout_id", "=", p.id).execute();
+      await started(later());
+      expect(await kinds()).toEqual([]);
+      // A wallet that never comes for its balance: after a day somebody has to look.
+      await env.h.db.updateTable("closed_channel").set({ claim_tx_hash: null, claimed_at: null, created_at: new Date(Date.now() - 23 * 3_600_000) }).where("node_id", "=", node.id).execute();
+      await started(new Date(Date.now() - 30 * 3_600_000));
+      expect(await kinds()).toEqual([]);
+      await env.h.db.updateTable("closed_channel").set({ created_at: new Date(Date.now() - 25 * 3_600_000) }).where("node_id", "=", node.id).execute();
+      expect(await kinds()).toEqual(["payout_caught_long"]);
+      expect((await env.h.db.selectFrom("ops_alert").select("message").where("kind", "=", "reconciliation").orderBy("created_at", "desc").executeTakeFirstOrThrow()).message).toContain("caught in a closed channel");
+    });
   });
 
   it("follows its tester to the wallet that replaced the one it was sent to", async () => {

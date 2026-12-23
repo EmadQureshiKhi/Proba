@@ -249,6 +249,7 @@ export class FakeHub implements HubFiber {
       failureDetail: null,
       closeTxHash: null,
       close: null,
+      settled: false,
     });
   }
 }

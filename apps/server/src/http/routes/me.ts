@@ -13,7 +13,8 @@ import { sql } from "../../db/index.js";
 import { InvoiceRejected } from "../../services/payouts.js";
 import { isNegotiating } from "../../services/hub-openings.js";
 import { closeChannels } from "../../services/recovery.js";
-import { CHANNEL_RESERVE_SHANNONS, ON_CLOSED_CHANNEL, comingBack, payoutOnItsWay, unclaimedChannels } from "../../services/closed-channels.js";
+import { CHANNEL_RESERVE_SHANNONS } from "../../fiber/hub.js";
+import { ON_CLOSED_CHANNEL, comingBack, payoutOnItsWay, unclaimedChannels } from "../../services/closed-channels.js";
 
 export function meRoutes(app: FastifyInstance, ctx: Ctx): void {
   const DeviceId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);

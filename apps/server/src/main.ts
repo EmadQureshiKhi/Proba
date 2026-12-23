@@ -8,6 +8,7 @@ import { PayoutService } from "./services/payouts.js";
 import { BUILDER_SPONSOR_SHANNONS, SponsorPool, testerDepositShannons } from "./ckb/sponsor-pool.js";
 import { existsSync } from "node:fs";
 import { CKB, addressOf, balanceShannons, ckbClient, signerFor } from "./ckb/l1.js";
+import { closeTerms } from "./ckb/settlement.js";
 import { keyPath, loadOrCreateKey, readKey } from "./ckb/keys.js";
 import { HubFunds } from "./services/hub-funds.js";
 import { HubCoins, dropStaleOpenings } from "./services/hub-openings.js";
@@ -90,7 +91,7 @@ const builderPubkey = await builderRpc
   .call<{ pubkey: string }>("node_info")
   .then((r) => r.pubkey.replace(/^0x/, "").toLowerCase())
   .catch(() => null);
-const payouts = new PayoutService(db, hub, bus);
+const payouts = new PayoutService(db, hub, bus, { closeTerms: (closeTxHash) => closeTerms(ckb, closeTxHash) });
 const demoFunder = builderPubkey ? new DemoFunder(db, builderRpc, builderPubkey, payouts, env.PROBA_NETWORK) : null;
 const box = SecretBox.fromEnvOrFile();
 const tranches = new TrancheService(db, hub, bus, box, payouts);

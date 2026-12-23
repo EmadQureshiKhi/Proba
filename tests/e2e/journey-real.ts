@@ -193,7 +193,8 @@ function sendCkb(from: string, address: string, ckb: number): string {
 function roleAddress(role: string): string {
   const out = execFileSync("npx", ["tsx", "apps/server/src/cli/wallets.ts"], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: "--no-deprecation" } }).toString();
   const line = out.split("\n").find((l) => l.startsWith(`${role} `));
-  return line!.split(/\s+/)[1]!;
+  if (!line) throw new Error(`this stack has no ${role} wallet`);
+  return line.split(/\s+/)[1]!;
 }
 
 /** On-chain CKB at an address (CKB RPC get_cells_capacity). */
@@ -1191,6 +1192,8 @@ async function answerStep(page: Page, title: string) {
 async function closedMainnet() {
   const from = process.env.PROBA_DEPOSIT_FROM ?? "merchant";
   const titles = ["First shelf", "Second shelf", "Third shelf"];
+  // Where the tester cashes out to at the end. Not the hub's address: its own balance moves all the time.
+  const outside = roleAddress("merchant");
   const b = await profile("closed-builder");
   await b.page.goto(`${BASE}/signup?role=builder`);
   await b.page.getByLabel("Display name").fill("Closed Channel Bo");
@@ -1301,8 +1304,6 @@ async function closedMainnet() {
     await expect(page.getByRole("link", { name: /view the claim/ })).toBeVisible({ timeout: 10 * 3600_000 });
     const claimTx = async (p: Page) => ((await p.getByRole("link", { name: /view the claim/ }).first().getAttribute("href")) ?? "").split("/").pop();
     console.log(`  ${at()}: the tester's old balance is back: ${await claimTx(page)}`);
-    // Not the hub's: its own balance moves all the time.
-    const outside = roleAddress("custody");
     const before = await onChainCkb(outside);
     await page.getByLabel("Your CKB address").fill(outside);
     await expect(page.getByText(/at your wallet's address, to an exchange/)).toBeVisible({ timeout: 60_000 });

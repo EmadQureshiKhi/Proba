@@ -5,13 +5,16 @@
  * - One payout row per (submission, kind); its payment hash is unique platform-wide.
  * - get_payment is called before every send. A hash is only (re)sent when fnn has no session for it
  *   or reports the last attempt Failed. A timeout or 429 on send_payment is "outcome unknown" and is
- *   resolved by polling get_payment, never by sending again.
+ *   resolved by polling get_payment, never by sending again. The one exception is a payment that a closed channel
+ *   provably left out (see leftOut): nobody can claim it, so the payout gets a new invoice. Reconciliation keeps
+ *   watching the old hash and freezes every payout if it ever succeeds.
  * - Each send is recorded in payout_attempt before the RPC, so a crash between send and record is visible.
  * - A worker leases a row by pushing next_attempt_at forward inside the same statement that selects it
  *   (FOR UPDATE SKIP LOCKED), so two workers never handle one payout at the same time.
  */
 import { NETWORK_INFO } from "@proba/shared";
 import { createHash } from "node:crypto";
+import { neverArrived, type CloseTerms } from "../ckb/settlement.js";
 import type { Db, Tx } from "../db/index.js";
 import { sql } from "../db/index.js";
 import type { Payout, PayoutStatus } from "../db/types.js";
@@ -19,6 +22,7 @@ import { issuedBy, type HubFiber, type ParsedInvoice, type PaymentState } from "
 import { RpcRemoteError, RpcTransportError } from "../fiber/rpc.js";
 import type { EventBus } from "./events.js";
 import { appendLedger } from "./ledger.js";
+import { ON_CLOSED_CHANNEL } from "./closed-channels.js";
 import { activeNode, PRESENCE_FRESH_MS, walletAway } from "./nodes.js";
 
 export class InvoiceRejected extends Error {
@@ -63,10 +67,14 @@ export interface PayoutServiceOptions {
   maxFeeShannons?: bigint;
   /** A browser wallet whose last presence is older than this (real time) gets no new payment started. */
   presenceFreshMs?: number;
+  /** What a channel's closing transaction settles on, read from the chain (ckb/settlement.ts). */
+  closeTerms?: (closeTxHash: string) => Promise<CloseTerms | null>;
   now?: () => Date;
 }
 
 const LEASE_MS = 90_000;
+/** A payout caught in a closed channel takes hours, so it is looked at once a minute. */
+const CAUGHT_POLL_MS = 60_000;
 /** Longest final TLC delta Proba accepts on a payee invoice (fnn's default is 160 minutes). */
 export const MAX_FINAL_DELTA_MS = 24n * 3_600_000n;
 const FOUR_HOURS_MS = 4n * 3_600_000n;
@@ -82,7 +90,7 @@ function normPubkey(p: string): string {
 export class PayoutService {
   private readonly inProgress = new Set<string>();
   private guard: PayoutGuard | null = null;
-  readonly opts: Required<Omit<PayoutServiceOptions, "now">> & { now: () => Date };
+  readonly opts: Required<Omit<PayoutServiceOptions, "now" | "closeTerms">> & Pick<PayoutServiceOptions, "closeTerms"> & { now: () => Date };
 
   constructor(
     private readonly db: Db,
@@ -98,6 +106,7 @@ export class PayoutService {
       pollWindowMs: opts.pollWindowMs ?? 15_000,
       maxFeeShannons: opts.maxFeeShannons ?? 0n,
       presenceFreshMs: opts.presenceFreshMs ?? PRESENCE_FRESH_MS,
+      closeTerms: opts.closeTerms,
       now: opts.now ?? (() => new Date()),
     };
   }
@@ -342,7 +351,10 @@ export class PayoutService {
       const known = await this.hub.getPayment(p.payment_hash);
       if (known?.status === "Success") return void (await this.markPaid(p, known));
       if (known && (known.status === "Inflight" || known.status === "Created")) {
-        return void (await this.update(p, { status: "sending", next_attempt_at: this.later(this.pollDelay(p)) }));
+        if (!(await this.closedOnTheWay(p))) return void (await this.update(p, { status: "sending", next_attempt_at: this.later(this.pollDelay(p)) }));
+        if (!(await this.leftOut(p, p.payment_hash))) return void (await this.update(p, { status: "sending", last_error: ON_CLOSED_CHANNEL, next_attempt_at: this.later(CAUGHT_POLL_MS) }));
+        await this.supersede(p, "the payee's channel closed without this payment; new invoice requested", await this.currentPubkey(p), "left out of the closing transaction of the payee's channel");
+        return;
       }
       // known is null (never sent) or Failed: a send is allowed.
       if (known?.status === "Failed") {
@@ -355,14 +367,14 @@ export class PayoutService {
       // It was on its way when the payee's channel closed, and the hub has taken it back. The payee's node counts that
       // invoice as used and would turn it down again.
       if (known?.status === "Failed" && (await this.closedOnTheWay(p))) {
-        await this.supersede(p, "the payee's channel closed while this was on its way; new invoice requested");
+        await this.supersede(p, "the payee's channel closed while this was on its way; new invoice requested", await this.currentPubkey(p));
         return;
       }
       // The wallet was replaced while this was on its way to the old one: the new one has to ask for it.
-      if (known?.status === "Failed" && p.payee_account_id) {
-        const current = await activeNode(this.db, p.payee_account_id);
-        if (current && current.pubkey !== p.payee_pubkey) {
-          await this.supersede(p, "wallet replaced; new invoice needed", current.pubkey);
+      if (known?.status === "Failed") {
+        const current = await this.currentPubkey(p);
+        if (current !== p.payee_pubkey) {
+          await this.supersede(p, "wallet replaced; new invoice needed", current);
           return;
         }
       }
@@ -560,17 +572,54 @@ export class PayoutService {
     return row !== undefined;
   }
 
-  private async supersede(p: Payout, reason = "invoice expired or expiring; new invoice requested", payee = p.payee_pubkey): Promise<void> {
-    // Only reached after get_payment showed no live session for this hash, so the old invoice can be dropped.
-    await this.db.transaction().execute(async (tx) => {
-      await tx
+  /** The payee's wallet now: another one than the payout was meant for, once they replaced it. */
+  private async currentPubkey(p: Payout): Promise<string> {
+    return (p.payee_account_id && (await activeNode(this.db, p.payee_account_id))?.pubkey) || p.payee_pubkey;
+  }
+
+  /**
+   * The hub calls a payment under way for good when its channel closed at one exact moment: after the payee's node had
+   * taken note of it, but before both sides had signed it in. The closing transaction then leaves it out, nobody can ever
+   * claim it, and fnn (0.10.1) does not notice. Sending it again is safe only once all of this is certain: the hub is
+   * done with every channel that carries it, each closing transaction proves that the hub kept the money, and nothing of
+   * the amount is missing there (an invoice may be paid in parts, and fnn tries a part that failed again).
+   */
+  private async leftOut(p: Payout, paymentHash: string): Promise<boolean> {
+    if (!this.opts.closeTerms) return false;
+    const carrying = (await this.hub.listChannels({ includeClosed: true })).filter((c) => c.pendingTlcs.some((t) => t.paymentHash === paymentHash));
+    if (carrying.length === 0 || !carrying.every((c) => c.settled && c.closeTxHash)) return false;
+    const sent = carrying.flatMap((c) => c.pendingTlcs).filter((t) => t.paymentHash === paymentHash);
+    if (sent.reduce((sum, t) => sum + t.amount, 0n) < p.amount_shannons - p.deposit_shannons) return false;
+    try {
+      for (const c of carrying) {
+        const terms = await this.opts.closeTerms(c.closeTxHash!);
+        if (!terms || !neverArrived(c, terms, paymentHash)) return false;
+      }
+    } catch {
+      // The chain's public node says no now and then: the next look will tell.
+      return false;
+    }
+    const now = await this.hub.getPayment(paymentHash);
+    return now?.status === "Inflight" || now?.status === "Created";
+  }
+
+  private async supersede(p: Payout, reason = "invoice expired or expiring; new invoice requested", payee = p.payee_pubkey, lost: string | null = null): Promise<void> {
+    // Only reached when nothing can come of this hash any more (no live session, or see leftOut), so the old invoice can be dropped.
+    const dropped = await this.db.transaction().execute(async (tx) => {
+      const { numUpdatedRows } = await tx
         .updateTable("payout")
         .set({ status: "needs_invoice", invoice: null, payment_hash: null, payee_pubkey: payee, last_error: reason, updated_at: new Date() })
         .where("id", "=", p.id)
-        .execute();
+        .where("payment_hash", "=", p.payment_hash)
+        .where("status", "!=", "paid")
+        .executeTakeFirst();
+      // Asking the hub and the chain took a moment: somebody else may have moved the payout on.
+      if (numUpdatedRows === 0n) return false;
+      if (lost) await this.closeOpenAttempts(p.id, "lost", lost, tx);
       await appendLedger(tx, { campaignId: p.campaign_id, type: "payout.invoice_superseded", refId: p.id, data: { paymentHash: p.payment_hash } });
+      return true;
     });
-    this.publish(p, "payout.invoice_needed", "needs_invoice");
+    if (dropped) this.publish(p, "payout.invoice_needed", "needs_invoice");
   }
 
   private async fail(p: Payout, reason: string): Promise<void> {
@@ -579,8 +628,8 @@ export class PayoutService {
     this.publish(p, "payout.updated", "failed_final");
   }
 
-  private async closeOpenAttempts(payoutId: string, outcome: "failed", error: string | null): Promise<void> {
-    await sql`UPDATE payout_attempt SET outcome = ${outcome}, error = ${error}, finished_at = now() WHERE payout_id = ${payoutId} AND (outcome IS NULL OR outcome = 'unknown')`.execute(this.db);
+  private async closeOpenAttempts(payoutId: string, outcome: "failed" | "lost", error: string | null, db: Db | Tx = this.db): Promise<void> {
+    await sql`UPDATE payout_attempt SET outcome = ${outcome}, error = ${error}, finished_at = now() WHERE payout_id = ${payoutId} AND (outcome IS NULL OR outcome = 'unknown')`.execute(db);
   }
 
   private async finishAttempt(id: string, outcome: "success" | "failed" | "unknown" | "refused", error: string | null): Promise<void> {

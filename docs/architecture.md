@@ -148,7 +148,11 @@ A job every 15 seconds finishes confirmed steps the server could not hand in at 
   Cash-outs, which both sides signed, are none of this.
 - The wallet stops using the closed channel, opens the next one by itself, and says what comes back and when.
   On testnet a new deposit pays for it; under mainnet rules it comes from the old balance, from the tester's next approved step, or from the owner's own CKB, whichever is there first.
-- A payout that was on its way is not sent again until the hub reports it failed, so it cannot arrive twice; everything approved meanwhile goes over the new channel.
+- A payout that was on its way is not sent again until it is certain that it never arrived, so it cannot arrive twice; everything approved meanwhile goes over the new channel.
+  Usually the hub reports it failed once Fiber's delay is over.
+  When the channel closed while the payment was still being signed in, fnn v0.10.1 calls it under way for good.
+  Proba then reads the closing transaction on chain (`ckb/settlement.ts`): the payment is sent again, on a new invoice, only if the hub never had a receipt for it, the closing transaction does not list it, and all of its money is in the hub's own share.
+  Reconciliation keeps watching the old payment and freezes all payouts should it ever succeed.
 - After Fiber's delay the hub takes its side, and the wallet claims the rest with the channel key from its backup, checking every minute while Proba is open and again on each start.
   It also reads the script of a channel that closed with payments in it, and claims once each of them is decided.
 - A builder's holds stay good: the hub can collect each one on chain with its preimage from a third of Fiber's delay on.

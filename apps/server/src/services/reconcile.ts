@@ -44,6 +44,7 @@ function mismatchMessage(m: ReconcileReport["mismatches"]): string {
   const waiting = m.every((x) => x.kind === "tranche_settling_long");
   if (waiting) return `${m.length === 1 ? "A builder's wallet has" : `${m.length} builders' wallets have`} not completed a settlement for 30 minutes. It completes when they open Proba.`;
   if (m.every((x) => x.kind === "tranche_collecting_long")) return `${m.length === 1 ? "A settled hold" : `${m.length} settled holds`} of a closed channel still ${m.length === 1 ? "waits" : "wait"} for the hub to collect on chain after 6 hours.`;
+  if (m.every((x) => x.kind === "payout_caught_long")) return `${m.length === 1 ? "A payout is" : `${m.length} payouts are`} still caught in a closed channel, longer than Fiber takes to settle one.`;
   return `${m.length} mismatch(es) between the database and the hub`;
 }
 
@@ -72,24 +73,45 @@ export async function reconcile(db: Db, hub: HubFiber, payouts: PayoutService, o
     await db.updateTable("payout").set({ next_attempt_at: new Date() }).where("status", "=", "sending").execute();
     payouts.kick();
   }
-  // A send whose outcome was never recorded: if it succeeded on a hash the payout no longer carries, the hub paid
-  // something the database does not account for.
+  // A send whose outcome was never recorded, or that was given up as lost: if it succeeded on a hash the payout no longer
+  // carries, the hub paid something the database does not account for.
   const unresolved = await db
     .selectFrom("payout_attempt")
     .innerJoin("payout", "payout.id", "payout_attempt.payout_id")
-    .select(["payout_attempt.id as attemptId", "payout_attempt.payment_hash as hash", "payout.id as payoutId", "payout.payment_hash as current", "payout.status as status"])
-    .where((eb) => eb.or([eb("payout_attempt.outcome", "is", null), eb("payout_attempt.outcome", "=", "unknown")]))
+    .select(["payout_attempt.id as attemptId", "payout_attempt.payment_hash as hash", "payout.id as payoutId", "payout.payment_hash as current", "payout.status as status", "payout_attempt.outcome as outcome"])
+    .where((eb) => eb.or([eb("payout_attempt.outcome", "is", null), eb("payout_attempt.outcome", "in", ["unknown", "lost"])]))
     .where("payout_attempt.started_at", "<", new Date(Date.now() - 60_000))
     .execute();
   for (const u of unresolved) {
     const state = await hub.getPayment(u.hash);
     if (state?.status === "Success" && u.current !== u.hash) {
       mismatches.push({ kind: "unrecorded_success", ref: u.payoutId, detail: `hub paid ${u.hash} which the payout no longer carries` });
-    } else if (state?.status === "Success" || state?.status === "Failed" || state === null) {
+    } else if (u.outcome !== "lost" && (state?.status === "Success" || state?.status === "Failed" || state === null)) {
       repair = true;
     }
   }
   if (repair) payouts.kick();
+  // Once a wallet has its old balance back, a payout caught in that channel is decided too: paid, or sent again. A wallet
+  // that never comes for its balance keeps the channel open for the hub, and the payout with it.
+  const caught = await db
+    .selectFrom("payout as p")
+    .select("p.id")
+    .where("p.status", "=", "sending")
+    .where((eb) => {
+      const closed = eb
+        .selectFrom("closed_channel as c")
+        .innerJoin("fiber_node as n", "n.id", "c.node_id")
+        .innerJoin("payout_attempt as a", (j) => j.onRef("a.payout_id", "=", "p.id").onRef("a.payment_hash", "=", "p.payment_hash"))
+        .select("c.channel_id")
+        .whereRef("n.pubkey", "=", "p.payee_pubkey")
+        .whereRef("c.created_at", ">", "a.started_at");
+      return eb.or([
+        eb.and([eb.exists(closed.where("c.claimed_at", "<", new Date(Date.now() - 3_600_000))), eb.not(eb.exists(closed.where("c.claimed_at", "is", null)))]),
+        eb.exists(closed.where("c.created_at", "<", new Date(Date.now() - 86_400_000))),
+      ]);
+    })
+    .execute();
+  for (const p of caught) mismatches.push({ kind: "payout_caught_long", ref: p.id, detail: "on its way when the payee's channel closed, and still not decided" });
   const tranches = await db.selectFrom("tranche").select(["id", "payment_hash", "status", "settle_requested_at", "channel_closed_at"]).where("status", "in", ["received", "settling", "settled"]).execute();
   for (const t of tranches) {
     const status = await hub.getInvoiceStatus(t.payment_hash);
