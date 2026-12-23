@@ -64,7 +64,8 @@ const ckb = ckbClient(env.PROBA_NETWORK, env.CKB_RPC_URL);
 const hubAddress = existsSync(keyPath("hub")) ? await addressOf(ckb, readKey("hub")) : null;
 const hubFunds = hubAddress ? new HubFunds(() => balanceShannons(ckb, hubAddress), (BigInt(env.PROBA_HUB_AUTO_ACCEPT_CKB) + 100n) * CKB) : null;
 const hubCoins = hubFunds && env.PROBA_HUB_CELLS > 0 ? new HubCoins(db, hub, () => splitHubCells(signerFor(ckb, readKey("hub")), hubFunds.perChannel, env.PROBA_HUB_CELLS)) : null;
-await hubFunds?.refresh().catch(() => undefined);
+// Not waited for: a public CKB node that hangs must not keep Proba from starting. The job below reads it every minute.
+void hubFunds?.refresh().catch(() => undefined);
 // The labelled sample merchant (our own fnn) is optional: without it, make_payment steps need a partner node.
 const merchantRpc = new FiberRpc(process.env.MERCHANT_RPC_URL ?? `http://127.0.0.1:${PORTS.merchantRpc}`);
 const merchantPubkey = await merchantRpc
