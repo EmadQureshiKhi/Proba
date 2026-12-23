@@ -54,7 +54,7 @@ export function chipFor(state: WalletState): { tone: ChipTone; short: string; lo
     case "registering":
       return { tone: "busy", short: "Wallet", long: "Connecting" };
     case "funding":
-      return { tone: "busy", short: "Wallet", long: "Funding wallet" };
+      return { tone: "busy", short: "Wallet", long: state.reopening ? "Opening a new channel" : "Funding wallet" };
     case "awaiting_approval":
       return { tone: "ready", short: "Wallet", long: "Ready to earn" };
     case "awaiting_deposit":
