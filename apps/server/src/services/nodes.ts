@@ -194,7 +194,7 @@ export async function sponsorNode(
         .where("created_at", ">", new Date(Date.now() - 86_400_000))
         .where("status", "<>", "failed")
         .executeTakeFirstOrThrow();
-      if (Number(recent.n) >= limits.perIpPerDay) throw conflict("limit_reached", "Sponsorship limit reached for this network today.");
+      if (Number(recent.n) >= limits.perIpPerDay) throw conflict("limit_reached", "This network has used up today's wallet top-ups. Try again tomorrow, or from another network.");
     }
     const inserted = await tx
       .insertInto("sponsorship")

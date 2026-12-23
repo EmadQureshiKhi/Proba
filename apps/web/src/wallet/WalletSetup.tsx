@@ -171,7 +171,8 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
   }
 
   if (compact) {
-    if (done) return null;
+    // A setup that stopped is the app-wide strip's to tell, with its Retry button: nothing is in progress here.
+    if (done || failed) return null;
     const row = SETUP_STEPS[Math.max(0, idx)]!;
     return (
       <div className="wallet-compact" role="status" aria-live="polite">
@@ -200,7 +201,7 @@ export function WalletSetup({ compact = false, depositTarget }: { compact?: bool
         <h2 className="h-card">{done ? "Your wallet is ready" : state.reopening ? "Opening a new payment channel" : "Setting up your wallet"}</h2>
         {done ? (
           <span className="badge badge-paid badge-dot">Ready</span>
-        ) : (
+        ) : failed ? null : (
           <span className="small muted">About 2 minutes</span>
         )}
       </div>
