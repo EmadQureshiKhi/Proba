@@ -172,11 +172,11 @@ export function WalletPage() {
                   <dd>
                     {state.sponsorTxHash ? (
                       <a href={explorerTxUrl(NETWORK, state.sponsorTxHash)} target="_blank" rel="noreferrer" className="row row-nowrap small">
-                        {RULES === "mainnet" ? "Paid from your earnings" : `600 ${UNIT} from Proba`}
+                        {RULES === "mainnet" ? "Paid from your earnings" : `Free ${UNIT} from Proba`}
                         <Icon name="external" size={14} />
                       </a>
                     ) : (
-                      <span className="small muted">Not needed yet</span>
+                      <span className="small muted">{state.phase === "funding" ? "On its way" : "Not needed yet"}</span>
                     )}
                   </dd>
                 </div>

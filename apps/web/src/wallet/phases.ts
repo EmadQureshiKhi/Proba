@@ -7,7 +7,7 @@ export const SETUP_STEPS = [
   { key: "connect", title: "Connect to Proba", short: "connecting to Proba", detail: "Your node dials Proba's hub and registers its public key." },
   RULES === "mainnet"
     ? { key: "fund", title: "Receive your wallet deposit", short: "receiving your deposit", detail: "Your first 262 CKB of approved earnings are paid on chain as your deposit and open your channel." }
-    : { key: "fund", title: "Receive sponsored testnet CKB", short: "getting testnet CKB", detail: "Proba sends 600 testnet CKB so your node can open a channel." },
+    : { key: "fund", title: "Receive sponsored testnet CKB", short: "getting testnet CKB", detail: "Proba sends free testnet CKB so your node can open a channel." },
   { key: "channel", title: "Open a payment channel", short: "opening a payment channel", detail: `A private channel to Proba's hub confirms on ${NET.label.toLowerCase()}. About 2 minutes.` },
   { key: "ready", title: "Ready to receive payouts", short: "ready", detail: "Approved steps land here in about a second." },
 ] as const;
