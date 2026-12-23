@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Ctx } from "../../context.js";
+import { NETWORK_DEFAULTS } from "../../config/env.js";
 import { currentCkbUsdRate } from "../../services/rates.js";
 
 const CKB = 100_000_000n;
@@ -19,6 +20,8 @@ export async function hubInfo(ctx: Ctx) {
     wsAddr: ctx.hubIdentity.wsAddr,
     network: ctx.env.PROBA_NETWORK,
     ckbRpcUrl: ctx.env.CKB_RPC_URL,
+    /** Public CKB nodes a wallet can use, the preferred one first: it takes the first one that answers. */
+    ckbRpcUrls: [...new Set([ctx.env.CKB_RPC_URL, NETWORK_DEFAULTS[ctx.env.PROBA_NETWORK].ckbRpcBackup])],
     lab: ctx.env.PROBA_LAB,
     /** False once the hub's on-chain wallet cannot fund another channel; null where it is not watched. */
     fundsNewChannels: hubFundsNewChannels(ctx),

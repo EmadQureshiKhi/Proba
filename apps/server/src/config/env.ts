@@ -73,9 +73,9 @@ export type Env = Omit<Parsed, "CKB_RPC_URL" | "PROBA_HUB_AUTO_ACCEPT_CKB" | "PR
 };
 
 /** Per-network defaults. */
-export const NETWORK_DEFAULTS: Record<Network, { ckbRpcUrl: string; hubAutoAcceptCkb: number; hubCells: number }> = {
-  testnet: { ckbRpcUrl: "https://testnet.ckbapp.dev/", hubAutoAcceptCkb: 6000, hubCells: 8 },
-  mainnet: { ckbRpcUrl: "https://mainnet.ckbapp.dev/", hubAutoAcceptCkb: 500, hubCells: 0 },
+export const NETWORK_DEFAULTS: Record<Network, { ckbRpcUrl: string; ckbRpcBackup: string; hubAutoAcceptCkb: number; hubCells: number }> = {
+  testnet: { ckbRpcUrl: "https://testnet.ckbapp.dev/", ckbRpcBackup: "https://testnet.ckb.dev/", hubAutoAcceptCkb: 6000, hubCells: 8 },
+  mainnet: { ckbRpcUrl: "https://mainnet.ckbapp.dev/", ckbRpcBackup: "https://mainnet.ckb.dev/", hubAutoAcceptCkb: 500, hubCells: 0 },
 };
 
 /** True when the origin's host can only be this machine: localhost, 127.0.0.1, ::1 or a *.localhost name. */

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** One lock per wallet, as the browser keeps it for all its tabs. */
 const locks = vi.hoisted(() => ({ holder: null as object | null, waiting: [] as Array<() => void> }));
-const world = vi.hoisted(() => ({ hub: null as null | (() => Promise<unknown>), nodes: [] as Array<{ running: boolean }>, boot: null as null | Promise<void> }));
+const world = vi.hoisted(() => ({ startErrors: [] as Error[], startedOn: [] as string[], hub: null as null | (() => Promise<unknown>), nodes: [] as Array<{ running: boolean }>, boot: null as null | Promise<void> }));
 
 vi.mock("./leader", () => ({
   acquireNodeLock: async () => {
@@ -36,11 +36,14 @@ vi.mock("./node", () => {
     pubkey = "02aa";
     ckbAddress = "ckt1";
     running = false;
-    constructor() {
+    constructor(private readonly hub: { ckbRpcUrl: string }) {
       world.nodes.push(this);
     }
     async start() {
+      world.startedOn.push(this.hub.ckbRpcUrl);
       await world.boot;
+      const failed = world.startErrors.shift();
+      if (failed) throw failed;
       this.running = true;
     }
     async stop() {
@@ -60,6 +63,7 @@ vi.mock("./node", () => {
 });
 
 import { BrowserWalletController } from "./browser-controller";
+import { ChainAwayError } from "./chain-node";
 
 const keys = { fiberKey: new Uint8Array(32).fill(1), ckbKey: new Uint8Array(32).fill(2) };
 const wallet = () => new BrowserWalletController({ accountId: "ada", role: "tester" });
@@ -69,7 +73,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 beforeEach(() => {
   locks.holder = null;
   locks.waiting = [];
-  Object.assign(world, { hub: null, nodes: [], boot: null });
+  Object.assign(world, { hub: null, nodes: [], boot: null, startErrors: [], startedOn: [] });
   vi.stubGlobal("document", { addEventListener: () => undefined, removeEventListener: () => undefined });
   vi.stubGlobal("window", { addEventListener: () => undefined, removeEventListener: () => undefined });
   vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
@@ -121,6 +125,28 @@ describe("starting and stopping the wallet", () => {
     await w.start(keys);
     expect(w.getState().phase).toBe("ready");
     await w.stop();
+  });
+
+  it("starts on another public CKB node when the first one stops answering, and says so when none does", async () => {
+    world.hub = async () => ({ network: "testnet", rules: "testnet", ckbUsdRate: 0.001, ckbRpcUrl: "https://a/", ckbRpcUrls: ["https://a/", "https://b/"] });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ result: "0x1" })));
+    world.startErrors = [new ChainAwayError()];
+    const w = wallet();
+    await w.start(keys);
+    expect(w.getState().phase).toBe("ready");
+    expect(world.startedOn).toEqual(["https://a/", "https://b/"]);
+    await w.stop();
+
+    world.startErrors = [new ChainAwayError(), new ChainAwayError(), new ChainAwayError()];
+    await expect(w.start(keys)).rejects.toThrow(ChainAwayError);
+    expect(w.getState()).toMatchObject({ phase: "error", error: expect.stringContaining("not answering right now") });
+    expect(locks.holder).toBeNull();
+
+    // Anything else that goes wrong is not the chain's fault, and is said at once.
+    world.startedOn = [];
+    world.startErrors = [new Error("no room on this disk")];
+    await expect(w.start(keys)).rejects.toThrow("no room on this disk");
+    expect(world.startedOn).toHaveLength(1);
   });
 
   it("a second tab waits its turn and opens the wallet by itself when the first one is gone", async () => {

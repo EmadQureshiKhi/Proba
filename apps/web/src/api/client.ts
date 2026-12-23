@@ -39,7 +39,10 @@ export interface HubInfo {
   peerId: string;
   wsAddr: string;
   network: Network;
+  /** The public CKB node this wallet uses. */
   ckbRpcUrl: string;
+  /** Those it can choose from, the preferred one first. */
+  ckbRpcUrls?: string[];
   lab: boolean;
   /** False once the hub cannot fund another channel; null where the server does not watch it. */
   fundsNewChannels?: boolean | null;

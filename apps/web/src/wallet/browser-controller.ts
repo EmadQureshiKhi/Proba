@@ -16,6 +16,7 @@
  */
 import { ApiCallError, api, type HubInfo } from "../api/client";
 import { setDisplayRate } from "../lib/rate";
+import { ChainAwayError, pickChainNode } from "./chain-node";
 import { backUpChannels, listBackups, openChannelKeys } from "./channel-backup";
 import { claimChannel } from "./channel-restore";
 import { sendAll } from "./send-all";
@@ -46,6 +47,8 @@ const NO_DEPOSIT_NOW: ReadonlySet<string> = new Set(["deposit_after_earnings", "
 const COLLECT_MS = 60_000;
 /** Openings the hub turned down before the wallet stops and says so: about three and a half minutes of trying. */
 const OPEN_ATTEMPTS = 8;
+/** Starts of the wallet's node, each on a public CKB node that answers, before the wallet says that none does. */
+const START_ATTEMPTS = 3;
 
 export class WalletRetiredError extends Error {
   constructor() {
@@ -220,8 +223,7 @@ export class BrowserWalletController implements WalletController {
       // The channel's keys live only in this browser's storage: ask the browser not to evict it under pressure.
       void navigator.storage?.persist?.().catch(() => false);
       this.dbPrefix = `/proba-${await fingerprint(keys)}`;
-      const node = new WalletNode(hub, this.dbPrefix);
-      await node.start(keys);
+      const node = await this.startNode(hub, keys, left);
       if (left()) {
         await node.stop();
         return null;
@@ -231,6 +233,22 @@ export class BrowserWalletController implements WalletController {
       return node;
     } finally {
       if (this.release !== release) release();
+    }
+  }
+
+  /** Start the wallet's node on a public CKB node that answers, and on another one when it stops answering meanwhile. */
+  private async startNode(hub: HubInfo, keys: NodeKeys, left: () => boolean): Promise<WalletNode> {
+    const all = hub.ckbRpcUrls ?? [hub.ckbRpcUrl];
+    for (let attempt = 1; ; attempt++) {
+      const others = all.filter((url) => attempt === 1 || url !== hub.ckbRpcUrl);
+      hub.ckbRpcUrl = await pickChainNode(others.length ? others : all);
+      const node = new WalletNode(hub, this.dbPrefix);
+      try {
+        await node.start(keys);
+        return node;
+      } catch (err) {
+        if (!(err instanceof ChainAwayError) || attempt >= START_ATTEMPTS || left()) throw err;
+      }
     }
   }
 

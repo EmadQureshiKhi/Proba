@@ -6,6 +6,7 @@
 import { Fiber } from "@nervosnetwork/fiber-js";
 import { parseDocument } from "yaml";
 import { scriptToAddress } from "@fiber-pay/sdk/browser";
+import { askChain, ChainAwayError, type ChainNodes } from "./chain-node";
 import { bytesToHex, randomBytes, toHex } from "./hex";
 import { NETWORK_INFO } from "@proba/shared";
 import { NETWORK } from "../lib/network";
@@ -78,7 +79,7 @@ export class WalletNode {
   fundingLock: { code_hash: string; hash_type: string; args: string } | null = null;
 
   constructor(
-    private readonly hub: { pubkey: string; wsAddr: string; ckbRpcUrl: string },
+    private readonly hub: { pubkey: string; wsAddr: string } & ChainNodes,
     private readonly dbPrefix: string,
   ) {}
 
@@ -95,7 +96,14 @@ export class WalletNode {
     doc.setIn(["fiber", "bootnode_addrs"], [this.hub.wsAddr]);
     doc.setIn(["fiber", "announce_listening_addr"], "false");
     const yaml = doc.toString({ lineWidth: 0 }).replace(/announce_listening_addr: "?false"?/, "announce_listening_addr: false");
-    await fiber.start(yaml, keys.fiberKey, keys.ckbKey, undefined, logLevel, this.dbPrefix);
+    try {
+      await fiber.start(yaml, keys.fiberKey, keys.ckbKey, undefined, logLevel, this.dbPrefix);
+    } catch (err) {
+      // Its workers would live on, with this wallet's store open.
+      await fiber.stop().catch(() => undefined);
+      // The one thing a start asks the chain for: where Fiber's contracts are.
+      throw /contracts context/i.test(String((err as Error)?.message ?? err)) ? new ChainAwayError() : err;
+    }
     this.fiber = fiber;
     const info = (await fiber.nodeInfo()) as unknown as { pubkey: string; default_funding_lock_script: { code_hash: string; hash_type: string; args: string } };
     this.pubkey = info.pubkey.replace(/^0x/, "");
@@ -165,13 +173,8 @@ export class WalletNode {
   /** CKB this node holds on chain at its own address (deposits, and the balance of closed channels). */
   async onChainShannons(): Promise<bigint> {
     if (!this.fundingLock) return 0n;
-    const r = await fetch(this.hub.ckbRpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "get_cells_capacity", params: [{ script: this.fundingLock, script_type: "lock" }] }),
-    });
-    const j = (await r.json()) as { result?: { capacity: string } };
-    return j.result ? BigInt(j.result.capacity) : 0n;
+    const { capacity } = await askChain<{ capacity: string }>(this.hub, "get_cells_capacity", [{ script: this.fundingLock, script_type: "lock" }]);
+    return BigInt(capacity);
   }
 
   /**

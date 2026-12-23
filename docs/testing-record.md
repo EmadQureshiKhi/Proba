@@ -6,8 +6,8 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 624 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 190 unit tests (including the channel-key backup, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 635 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 198 unit tests (including the channel-key backup, the choice of a public CKB node that answers, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -156,10 +156,21 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
   The page stayed open, and 248 minutes after the close the wallet collected the old balance by itself, 581 CKB in [0x4903b2f3…0f19](https://testnet.explorer.nervos.org/transaction/0x4903b2f3d7f8490e6d54c570b54e9ea08c9f623ef7d8fd437fd5dba0520e0f19).
 - On the live testnet site after the release, with a new wallet and the live hub: noticed after 2 s, the next channel ready after 98 s, nothing pressed.
 - With `frozen` the browser really is put to sleep with a payout on its way: the hub closed the channel by itself after 31 s; on waking up the page said so at once and had a new channel after 157 s, and the payout caught in the old one says that it is not lost and is not sent twice.
+  The wallet had the old balance back 248 minutes after the close, 581 CKB in [0x1cad630c…28a5](https://testnet.explorer.nervos.org/transaction/0x1cad630cbad6786b16766bd9f57c106d2cb85003a9880bc02d9a73d8a60828a5).
+- Finding of that run: the caught payout stayed "on its way", because fnn v0.10.1 never gives up a payment that its closing transaction left out.
+  Fix: Proba reads the closing transaction on chain, and sends the payout again only when that proves the first one never arrived.
+  On the same open page, 14 s after the server had the fix, the payout was paid on a new invoice, once.
+  The rule was then checked against every closed channel of the test hub: two payments that never arrived pass it, one that had arrived just before its channel closed does not, and none of 85 budget holds does.
+  An independent review of the rule found one more case, an invoice paid in parts of which only one was left out, and the rule now asks for the whole amount.
+- Finding during these runs: the public CKB testnet node that wallets used turned down about half of all requests for hours, and a wallet whose start met that stopped with an error.
+  Fix: a wallet asks two public nodes first, starts on the one that answers, and moves to the other when it stops answering.
+  With the same node still failing 4 requests in 10, `journey-real.ts signin` then passed twice in a row, the wallet ready 15 s after sign-up.
 - `journey-real.ts closed-mainnet`, the same under mainnet rules, where nobody gets a free deposit: the tester read within 1 s that the balance comes back and how to go on sooner, and the next approved step paid for the deposit of a new channel, 147 s after its approval.
+  The old balance was back 243 minutes after the close, 264 CKB in [0xaadca24a…48c9](https://testnet.explorer.nervos.org/transaction/0xaadca24a437782376eebf3c98c29da470586ecf695cf0ee0f1388f0b4df848c9).
 - The same run closes a builder's channel with three tranches locked in it: 6 s later the wallet says what comes back and until when the tranches are locked, also after a reload, and a step approved after that was still paid, 7 s after the close, because the hub can still collect those tranches on chain.
   It really does: 75 minutes after such a close the hub collected a tranche that had been settled only afterwards, 326 CKB in [0x20081a3b…b674](https://testnet.explorer.nervos.org/transaction/0x20081a3b960e5de1f26639bbd7446d6a6aaf834b84e34372de9905839d48b674), and the campaign counted it as received within half a minute.
   Two more tranches in the closed channels of two other builders were collected the same way.
+  With the last of its tranches spent, one of those wallets collected its own 104 CKB 88 minutes after the close, in [0xfbd3429b…7067](https://testnet.explorer.nervos.org/transaction/0xfbd3429bc902f749ca5558407a444d7238c22877b1034e09b1a280983bd67067).
 - The release build then passed again on local testnet: `closed-channel` (noticed after 3 s, new channel after 81 s), `closed-channel frozen`, `builder`, `signin`, `failures`, `app-confirm`, `custom`, `running` and `crowd`.
 - Two independent reviews of the change led to 17 fixes, among them a wallet that stopped waiting when the network was away for a moment, a returned balance that was one network fee too small for the next channel, and a cash-out that was written down before anything had been sent.
 
