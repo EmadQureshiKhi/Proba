@@ -153,11 +153,14 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
 - Fix: the hub's channel list is compared every 5 s, the open page is told at once, and the wallet says what happens to the money, opens its next channel by itself and collects the old balance on chain after Fiber's delay.
 - `journey-real.ts closed-channel` on local testnet, before the fix: the page still said "Wallet ready" 8 minutes after the close, when the test gave up.
   After it: the page said "Opening a new channel" 5 s after the close, the new one was ready after 113 s with nothing pressed, and the step approved meanwhile was paid over it in the same second.
+  The page stayed open, and 248 minutes after the close the wallet collected the old balance by itself, 581 CKB in [0x4903b2f3…0f19](https://testnet.explorer.nervos.org/transaction/0x4903b2f3d7f8490e6d54c570b54e9ea08c9f623ef7d8fd437fd5dba0520e0f19).
 - On the live testnet site after the release, with a new wallet and the live hub: noticed after 2 s, the next channel ready after 98 s, nothing pressed.
 - With `frozen` the browser really is put to sleep with a payout on its way: the hub closed the channel by itself after 31 s; on waking up the page said so at once and had a new channel after 157 s, and the payout caught in the old one says that it is not lost and is not sent twice.
 - `journey-real.ts closed-mainnet`, the same under mainnet rules, where nobody gets a free deposit: the tester read within 1 s that the balance comes back and how to go on sooner, and the next approved step paid for the deposit of a new channel, 147 s after its approval.
 - The same run closes a builder's channel with three tranches locked in it: 6 s later the wallet says what comes back and until when the tranches are locked, also after a reload, and a step approved after that was still paid, 7 s after the close, because the hub can still collect those tranches on chain.
   It really does: 75 minutes after such a close the hub collected a tranche that had been settled only afterwards, 326 CKB in [0x20081a3b…b674](https://testnet.explorer.nervos.org/transaction/0x20081a3b960e5de1f26639bbd7446d6a6aaf834b84e34372de9905839d48b674), and the campaign counted it as received within half a minute.
+  Two more tranches in the closed channels of two other builders were collected the same way.
+- The release build then passed again on local testnet: `closed-channel` (noticed after 3 s, new channel after 81 s), `closed-channel frozen`, `builder`, `signin`, `failures`, `app-confirm`, `custom`, `running` and `crowd`.
 - Two independent reviews of the change led to 17 fixes, among them a wallet that stopped waiting when the network was away for a moment, a returned balance that was one network fee too small for the next channel, and a cash-out that was written down before anything had been sent.
 
 ## A page that leaves as a payout starts (17 Dec)
