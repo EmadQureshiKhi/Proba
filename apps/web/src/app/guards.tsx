@@ -6,7 +6,7 @@ import { EmptyState, PageLoading } from "../ui/States";
 type Role = "builder" | "tester" | "operator";
 
 /** Signed-in gate, optionally for one role. Signed-out visitors go to sign-in and come back. */
-export function RequireRole({ role, children }: { role?: Role; children: ReactNode }) {
+export function RequireRole({ role, operators = false, children }: { role?: Role; /** Operators may open it too. */ operators?: boolean; children: ReactNode }) {
   const { status, me } = useAuth();
   const loc = useLocation();
   if (status === "loading") {
@@ -20,7 +20,7 @@ export function RequireRole({ role, children }: { role?: Role; children: ReactNo
     const next = encodeURIComponent(loc.pathname + loc.search);
     return <Navigate to={`/signin?next=${next}`} replace />;
   }
-  if (role && me.account.role !== role) {
+  if (role && me.account.role !== role && !(operators && me.account.role === "operator")) {
     const home = homeFor(me.account.role);
     return (
       <div className="page page-narrow">

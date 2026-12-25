@@ -74,6 +74,14 @@ Runs happened between 13 and 25 December 2026, on a local stack and on the hoste
 - A second tab now opens the wallet by itself as soon as the first one closes; checked with real browser locks in Chromium, Firefox and WebKit.
 - `journey-real.ts signin` delays that download by 8 s, signs out and back in, and signs out three more times while the wallet is still starting: the same wallet was ready within 3 s each time.
 
+## Practice campaigns, and hearing about new ones (25 Dec)
+
+- `journey-real.ts practice` on local testnet, with Google Chrome: the server opened, funded and published the practice campaigns by itself, each with two holds from Proba's own node.
+- Somebody without an account found "Make your first Fiber payment" on the list, had a wallet after 134 s, paid the shop and was paid 0.3 s after approval. An answer nobody looked at was approved by its hour and paid.
+- They asked to hear about new campaigns with one tag. Two campaigns opened, one with the tag: Chrome showed that one, with Proba closed.
+- The third practice campaign did not open, because the paying node could then no longer have renewed a hold of the demo campaign, and the operators' overview said so.
+- Finding: that warning came only after a fix, because the job forgot the problem for a moment at the start of each run, which is when the watch looked.
+
 ## The public list (22 Dec)
 
 - `journey-real.ts market` on local testnet: a builder with a locked budget listed a campaign and tagged it, and all three holds stayed locked. A tag that promised a five-star rating was refused.

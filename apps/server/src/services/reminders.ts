@@ -5,7 +5,7 @@
  *
  * Only accounts with a browser that asked for reminders are looked at.
  */
-import { REJECT_REASONS, shannonsToUsd, type PushMessage, type RejectReason } from "@proba/shared";
+import { MarketFilters, MarketQuery, REJECT_REASONS, inMarket, shannonsToUsd, type PushMessage, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { sql } from "../db/index.js";
 import type { Job } from "../workers/runner.js";
@@ -13,6 +13,7 @@ import { campaignSteps } from "./campaigns.js";
 import { planOccurrence } from "./claims.js";
 import { systemNow, type Now } from "./clock.js";
 import { blockedFor } from "./devices.js";
+import { openCampaigns, seenBy, withTagsNow } from "./market.js";
 import { waitingForOperator } from "./moderation.js";
 import { pausesOf } from "./pause.js";
 import { placesOf } from "./places.js";
@@ -372,6 +373,43 @@ async function newDays(ctx: Ctx, now: Date): Promise<Candidate[]> {
   return out;
 }
 
+/** A campaign opened that a tester asked to hear about. Proba's own practice campaigns are always there, so they are no news. */
+async function newCampaigns(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const watches = await ctx.db
+    .selectFrom("market_watch as w")
+    .innerJoin("account as a", "a.id", "w.account_id")
+    .leftJoin("reminder as r", (j) => j.onRef("r.account_id", "=", "w.account_id").on("r.kind", "=", "market").on("r.ref", "=", "open"))
+    .select(["w.account_id", "w.filters", "w.created_at", "r.sent_at"])
+    .where(subscribed)
+    .execute();
+  if (!watches.length) return [];
+  const fresh = (await openCampaigns(ctx.db, now)).filter((c) => !c.practice && c.newsAt > ago(now, DAY));
+  const out: Candidate[] = [];
+  for (const w of watches) {
+    const heard = w.sent_at && w.sent_at > w.created_at ? w.sent_at : w.created_at;
+    const news = fresh.filter((c) => c.newsAt > heard);
+    if (!news.length) continue;
+    const q = MarketQuery.parse(await withTagsNow(ctx.db, MarketFilters.parse(w.filters)));
+    const mine = (await seenBy(ctx.db, news, w.account_id)).filter((c) => !c.joined && inMarket(c, q)).sort((a, b) => b.newsAt.getTime() - a.newsAt.getTime());
+    const [one] = mine;
+    if (!one) continue;
+    const pay = `up to $${one.perTesterUsd.toFixed(2)}`;
+    out.push({
+      accountId: w.account_id,
+      kind: "market",
+      ref: "open",
+      since: one.newsAt,
+      gapMs: 4 * HOUR,
+      ttlS: 86_400,
+      message:
+        mine.length === 1
+          ? { title: "A new campaign is open", body: `${one.title}: ${pay}, ${count(one.slotsLeft, "place")} free.`, url: `/c/${one.slug}` }
+          : { title: `${mine.length} new campaigns are open`, body: `${one.title}, ${pay}, and ${count(mine.length - 1, "more", "more")}.`, url: "/campaigns" },
+    });
+  }
+  return out;
+}
+
 /** An operator took the campaign off the list, or closed it. */
 async function takenDown(ctx: Ctx, now: Date): Promise<Candidate[]> {
   const rows = await ctx.db
@@ -433,7 +471,7 @@ export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
   for (const [id, at] of unreachable) if (at <= now.getTime()) unreachable.delete(id);
-  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), takenDown(ctx, now), operators(ctx, now)])).flat();
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), newCampaigns(ctx, now), takenDown(ctx, now), operators(ctx, now)])).flat();
   const sent = await sendAll(ctx, found, now);
   await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
   return sent;

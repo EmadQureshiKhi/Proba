@@ -10,6 +10,8 @@ import type {
   BuilderCampaignDto,
   CampaignTesterDto,
   MarketDto,
+  MarketFilters,
+  MarketWatchDto,
   OperatorCampaignBody,
   OperatorTagBody,
   OpsCampaignsDto,
@@ -106,6 +108,13 @@ export const hub = {
 /** The public list of open campaigns. `query` is the filters as they stand in the address. */
 export const market = {
   list: (query: string) => api<MarketDto>(`/api/market${query ? `?${query}` : ""}`),
+};
+
+/** A tester's wish to hear about new campaigns that match. */
+export const marketWatch = {
+  get: () => api<MarketWatchDto>("/api/me/market-watch"),
+  set: (filters: MarketFilters) => api<MarketWatchDto>("/api/me/market-watch", { method: "PUT", body: filters }),
+  stop: () => api<MarketWatchDto>("/api/me/market-watch", { method: "DELETE" }),
 };
 
 // ---------- Builder ----------

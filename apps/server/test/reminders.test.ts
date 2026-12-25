@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { BuilderCampaignDto, PushMessage } from "@proba/shared";
+import type { BuilderCampaignDto, MarketWatchDto, PushMessage } from "@proba/shared";
 import { ALL_ROUTES, call, claim, enroll, errorCode, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, type TestEnv, type Tester, type User } from "./fixtures.js";
 import { pushRoutes } from "../src/http/routes/push.js";
 import { isPushEndpoint, loadVapidKeys, type PushOutcome, type PushSender } from "../src/services/push.js";
@@ -364,5 +364,82 @@ describe("reminders about what Proba decided", () => {
     expect(await run(soon(2 * HOUR), at)).toEqual([]);
     await decide("stop", "It still pays for a follow.");
     expect(await run(soon(2 * MIN), at)).toEqual([expect.objectContaining({ title: "Proba stopped your campaign", body: "Harbor shop: It still pays for a follow." })]);
+  });
+});
+
+describe("a word when a campaign opens", () => {
+  const watch = (user: User, filters: object = {}) => call<MarketWatchDto>(env.h, "PUT", "/api/me/market-watch", { user, body: filters });
+  const open = (body: object = {}) => liveCampaign(env.h, builder, { listed: true, ...body });
+  /** Only what this test opened counts. */
+  beforeEach(async () => {
+    await db().updateTable("campaign").set({ listed: false }).execute();
+  });
+
+  it("is kept with the filters, for testers only, and can be stopped", async () => {
+    const t = await makeTester(env.h);
+    expect((await call(env.h, "GET", "/api/me/market-watch", { user: t })).body).toEqual({ watch: null });
+    const r = await watch(t, { tag: "ckb", device: "phone", sort: "pay", offset: 48, min: "2", proof: "dance", q: "" });
+    expect(r.body.watch?.filters).toEqual({ tag: "ckb", device: "phone", min: 2, q: "" });
+    expect((await call<MarketWatchDto>(env.h, "GET", "/api/me/market-watch", { user: t })).body).toEqual(r.body);
+    expect((await call(env.h, "DELETE", "/api/me/market-watch", { user: t })).body).toEqual({ watch: null });
+    expect((await watch(builder)).status).toBe(403);
+    expect((await call(env.h, "PUT", "/api/me/market-watch", { body: {} })).status).toBe(401);
+  });
+
+  it("comes once for a campaign that opened since, with what it pays and how many places it has", async () => {
+    const t = await makeTester(env.h);
+    const at = await on(t);
+    const old = await open({ title: "There before" });
+    await watch(t);
+    expect(await run(soon(MIN), at)).toEqual([]);
+    const c = await open({ title: "Brand new" });
+    const [m, ...rest] = await run(soon(MIN), at);
+    expect(rest).toEqual([]);
+    expect(m).toMatchObject({ title: "A new campaign is open", url: `/c/${c.slug}` });
+    expect(m!.body).toMatch(/^Brand new: up to \$\d+\.\d\d, 10 places free\.$/);
+    expect(await run(soon(5 * HOUR), at)).toEqual([]);
+    // Off the list and on it again is no news.
+    for (const listed of [false, true]) await call(env.h, "PATCH", `/api/campaigns/${c.id}`, { user: builder, body: { listed } });
+    await call(env.h, "PATCH", `/api/campaigns/${old.id}`, { user: builder, body: { listed: true } });
+    expect(await run(soon(6 * HOUR), at)).toEqual([]);
+  });
+
+  it("puts several into one, at most every four hours, and forgets nothing in between", async () => {
+    const t = await makeTester(env.h);
+    const at = await on(t);
+    await watch(t);
+    await open({ title: "One" });
+    await open({ title: "Two" });
+    expect(await run(soon(), at)).toMatchObject([{ title: "2 new campaigns are open", url: "/campaigns" }]);
+    const third = await open({ title: "Three" });
+    expect(await run(soon(3 * HOUR), at)).toEqual([]);
+    expect(await run(soon(4 * HOUR + MIN), at)).toMatchObject([{ url: `/c/${third.slug}` }]);
+  });
+
+  it("tells about a campaign that is listed later than it started", async () => {
+    const t = await makeTester(env.h);
+    const at = await on(t);
+    const c = await open({ listed: false });
+    await watch(t);
+    expect(await run(soon(MIN), at)).toEqual([]);
+    await call(env.h, "PATCH", `/api/campaigns/${c.id}`, { user: builder, body: { listed: true } });
+    expect(await run(soon(MIN), at)).toMatchObject([{ url: `/c/${c.slug}` }]);
+  });
+
+  it("leaves out what does not match, what one cannot join, and Proba's own practice campaigns", async () => {
+    const t = await makeTester(env.h);
+    const at = await on(t);
+    await watch(t, { tag: "defi", for: "me" });
+    await open({ tags: ["game"] });
+    await open({ tags: ["defi"], minApproved: 5 });
+    const own = await open({ tags: ["defi"] });
+    await db().updateTable("campaign").set({ standing_key: "first-payment" }).where("id", "=", own.id).execute();
+    const mine = await open({ tags: ["defi"] });
+    await enroll(env.h, t, mine.id);
+    const blocked = await open({ tags: ["defi"] });
+    await db().insertInto("tester_block").values({ builder_id: builder.accountId, tester_id: t.accountId, note: null } as never).execute();
+    expect(await run(soon(MIN), at)).toEqual([]);
+    await db().deleteFrom("tester_block").execute();
+    expect(await run(soon(MIN), at)).toMatchObject([{ url: `/c/${blocked.slug}` }]);
   });
 });

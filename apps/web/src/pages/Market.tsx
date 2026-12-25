@@ -8,8 +8,9 @@ import { useResource } from "../api/useResource";
 import { useTitle } from "../app/guards";
 import { useAuth } from "../auth/AuthProvider";
 import { fmtWhen, plural } from "../lib/format";
-import { UNIT_CAP } from "../lib/network";
+import { NETWORK, OTHER_NETWORK_URL, UNIT_CAP } from "../lib/network";
 import { Icon, type IconName } from "../ui/Icon";
+import { MarketWatch } from "../ui/MarketWatch";
 import { Money } from "../ui/Money";
 import { PageHead } from "../ui/PageHead";
 import { MockTag } from "../ui/Status";
@@ -23,6 +24,9 @@ const PROOF_SHORT: Record<ProofType, string> = { recording: "Screen recording", 
 const DEVICE_SHORT = { phone: "On a phone", desktop: "On a computer", both: "Phone and computer" } as const;
 const PAYS = ["0.5", "1", "2", "5", "10"];
 const FILTERS = ["q", "group", "tag", "proof", "device", "min", "for"] as const;
+
+/** Where practice campaigns are always open, on the site that has none. */
+const testnet = NETWORK === "mainnet" && OTHER_NETWORK_URL ? `${OTHER_NETWORK_URL.replace(/\/$/, "")}/campaigns` : null;
 
 /** The same list needs the same request, whatever order the address has its filters in. */
 function queryOf(params: URLSearchParams): string {
@@ -85,24 +89,42 @@ export function Market() {
                 Clear filters
               </button>
             ) : null}
+            {data.total ? <MarketWatch params={params} tags={data.tags} /> : null}
           </div>
           {data.total === 0 ? (
             <div className="card">
               {data.open === 0 ? (
-                <EmptyState icon="search" title="No open campaigns right now">
+                <EmptyState
+                  icon="search"
+                  title="No open campaigns right now"
+                  action={
+                    <div className="state-actions">
+                      <MarketWatch params={params} tags={data.tags} prominent />
+                      {testnet ? (
+                        <a className="btn" href={testnet}>
+                          Practise on testnet
+                        </a>
+                      ) : null}
+                    </div>
+                  }
+                >
                   A campaign is here while it has a place free. If a builder sent you a link, open it: it works whether or not the campaign is listed.
+                  {testnet ? " On testnet, Proba keeps practice campaigns open that pay testnet CKB." : ""}
                 </EmptyState>
               ) : (
                 <EmptyState
                   icon="search"
                   title="Nothing matches these filters"
                   action={
-                    <button type="button" className="btn" onClick={clear}>
-                      Clear filters
-                    </button>
+                    <div className="state-actions">
+                      <button type="button" className="btn" onClick={clear}>
+                        Clear filters
+                      </button>
+                      <MarketWatch params={params} tags={data.tags} prominent />
+                    </div>
                   }
                 >
-                  Try fewer words, another category or a lower pay.
+                  Try fewer words, another category or a lower pay, or hear about it when one opens.
                 </EmptyState>
               )}
             </div>
@@ -292,11 +314,12 @@ function Card({ c, onTag }: { c: MarketCampaignDto; onTag: (slug: string) => voi
           ) : null}
         </ul>
       ) : null}
-      {c.tags.length || c.demo || c.sampleMerchant ? (
+      {c.tags.length || c.demo || c.sampleMerchant || c.practice ? (
         <div className="market-tags">
           {c.tags.map((t: TagDto) => (
             <TagChip key={t.slug} tag={t} onPick={onTag} />
           ))}
+          {c.practice ? <MockTag kind="practice" /> : null}
           {c.demo ? <MockTag kind="demoClock" /> : null}
           {c.sampleMerchant ? <MockTag kind="sampleMerchant" /> : null}
         </div>

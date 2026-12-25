@@ -15,6 +15,8 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Campaigns end by themselves on their last day, and builders can pause them; reminders are real browser notifications ([running a campaign](builders.md#while-your-campaign-runs)).
 - Places, running steps and accounts per browser have limits, and builders see each tester's record and can stop taking steps from somebody ([your testers](builders.md#your-testers)).
 - Testers find open campaigns on a public list with filters and tags; builders choose who can find theirs and how many approved steps a new tester needs, and anybody can report one ([who can find and join it](builders.md#who-can-find-and-join-it)).
+- Testers can ask to hear about new campaigns that match their filters.
+- On testnet Proba keeps practice campaigns of its own open, marked "Practice": a server job funds them from Proba's node with real holds, and opens the next one when one is full or over.
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)

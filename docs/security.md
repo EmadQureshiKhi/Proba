@@ -96,6 +96,7 @@ What each side trusts Proba to do, and how it is checked:
 - One browser brings at most 3 accounts to a campaign on testnet and 1 on mainnet, and an account counts for every browser it was used in.
   Proba knows a browser by a random cookie that scripts cannot read and other sites never get; the server keeps only its hash, and deletes it when the browser has not been seen for 400 days.
 - Builders see hints that two testers share a browser or a network, never the address or the cookie. Addresses noted at joining are deleted 30 days after the campaign closes.
+- What a tester wants to hear about is one row of filters per account, seen by nobody else and gone when they press Stop.
 - Text from testers is made harmless before it goes into a GitHub issue: it notifies nobody, refers to no other issue and shows every address in full.
 - The builder's own accounts are counted too: the public report says how many testers used a browser the builder signed in from, and steps from such campaigns do not count towards a tester's record, which is also what a builder's minimum is checked against.
 - A builder can stop taking new steps from a tester, in all of their campaigns. Work already handed in is still decided and paid.

@@ -8,7 +8,7 @@ import { Icon } from "./Icon";
 import { Banner } from "./States";
 import { useToast } from "./Toast";
 
-function useReminders() {
+export function useReminders() {
   const { me } = useAuth();
   const id = me?.account.id;
   const [state, setState] = useState<ReminderState | null>(null);
@@ -56,7 +56,7 @@ function useReminders() {
 
 const WHAT = {
   builder: "When a step waits for your decision, testers say your app isn't working, your wallet is needed, or a campaign is about to end.",
-  tester: "When money waits for your wallet, the time of a step is nearly over, a step was not approved, or a new day opens.",
+  tester: "When money waits for your wallet, the time of a step is nearly over, a step was not approved, a new day opens, or a campaign opens that you asked to hear about.",
   operator: "When an appeal or an alert waits for you.",
 } as const;
 
@@ -103,7 +103,7 @@ export function RemindersCard() {
             </div>
           ) : null}
         </div>
-        {state && state !== "on" && state !== "off" ? <Help>{HELP[state]}</Help> : null}
+        {state && state !== "on" && state !== "off" ? <Help>{REMINDER_HELP[state]}</Help> : null}
         {error ? (
           <div className="form-error" role="alert">
             {error}
@@ -116,7 +116,7 @@ export function RemindersCard() {
 
 const Help = ({ children }: { children: ReactNode }) => <p className="small ink-2 reminder-help">{children}</p>;
 
-const HELP: Record<Exclude<ReminderState, "on" | "off" | "unavailable">, ReactNode> = {
+export const REMINDER_HELP: Record<Exclude<ReminderState, "on" | "off" | "unavailable">, ReactNode> = {
   denied: (
     <>
       <strong>Your browser blocks notifications from Proba.</strong> Click the icon beside the web address, set Notifications to Allow, then come back to this page.
@@ -157,7 +157,7 @@ export function OperatorAlerts({ browsers }: { browsers: number }) {
         ? "On this iPhone or iPad: open the Share menu, choose Add to Home Screen, open Proba from there, sign in, and turn alerts on."
         : state === "off"
           ? "Turn them on here, and in Chrome on your phone, to hear about a problem when it starts."
-          : HELP[state]}
+          : REMINDER_HELP[state]}
       {error ? <span className="form-error">{error}</span> : null}
     </Banner>
   );

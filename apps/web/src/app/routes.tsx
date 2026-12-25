@@ -39,6 +39,11 @@ const Ops = named(() => import("../pages/Ops"), "Ops");
 const LabPage = named(() => import("../lab/LabPage"), "LabPage");
 
 const builder = (el: ReactNode) => <RequireRole role="builder">{el}</RequireRole>;
+const builderOrOperator = (el: ReactNode) => (
+  <RequireRole role="builder" operators>
+    {el}
+  </RequireRole>
+);
 const testerOnly = (el: ReactNode) => <RequireRole role="tester">{el}</RequireRole>;
 
 export const routes: RouteObject[] = [
@@ -66,8 +71,8 @@ export const routes: RouteObject[] = [
       { path: "build/:id/edit", element: builder(<CampaignEditor />) },
       { path: "build/:id/fund", element: builder(<Funding />) },
       { path: "build/:id/connect", element: builder(<ConnectApp />) },
-      { path: "build/:id/review", element: builder(<ReviewQueue />) },
-      { path: "build/:id/findings", element: builder(<Findings />) },
+      { path: "build/:id/review", element: builderOrOperator(<ReviewQueue />) },
+      { path: "build/:id/findings", element: builderOrOperator(<Findings />) },
       { path: "build/:id/payouts", element: builder(<Payouts />) },
       { path: "build/:id/testers", element: builder(<Testers />) },
       { path: "build/:id", element: builder(<Dashboard />) },

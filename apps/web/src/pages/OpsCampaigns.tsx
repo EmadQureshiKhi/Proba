@@ -1,6 +1,7 @@
 /** Operators: campaigns somebody reported, ones that look odd, and everything on or taken off the public list. */
 import { CAMPAIGN_REPORT_REASONS, type OperatorAction, type OpsCampaignDto, type OpsCampaignsDto } from "@proba/shared";
 import { useState } from "react";
+import { Link } from "react-router";
 import { ops } from "../api/endpoints";
 import { errorMessage } from "../api/errors";
 import { useResource } from "../api/useResource";
@@ -20,6 +21,7 @@ const SECTIONS: Array<[keyof OpsCampaignsDto, string, string]> = [
   ["reported", "Reported", "The one waiting longest first."],
   ["worthALook", "Worth a look", "Approved steps came from the builder's own browser: the builder may be paying themself."],
   ["hidden", "Taken off the list", "Their links still work. A changed one waits for you to look again."],
+  ["practice", "Proba's practice campaigns", "Always open on testnet. An answer nobody decides is paid after an hour."],
   ["listed", "On the list", "Listed by their builders. Full and paused ones are not shown to testers."],
 ];
 const DONE: Record<OperatorAction, string> = { hide: "Taken off the list. The builder sees your note.", show: "Back on the list.", stop: "Stopped. The builder and testers see your note.", dismiss: "Reports closed." };
@@ -75,7 +77,7 @@ export function OpsCampaigns() {
                 {list.length ? (
                   <ul className="card tp-list">
                     {list.map((c) => (
-                      <Item key={c.id} c={c} busy={busy === c.id} onAsk={(action) => setAsked({ c, action })} onDecide={(action) => void decide(c, action)} />
+                      <Item key={c.id} c={c} practice={key === "practice"} busy={busy === c.id} onAsk={(action) => setAsked({ c, action })} onDecide={(action) => void decide(c, action)} />
                     ))}
                   </ul>
                 ) : (
@@ -95,7 +97,7 @@ export function OpsCampaigns() {
   );
 }
 
-function Item({ c, busy, onAsk, onDecide }: { c: OpsCampaignDto; busy: boolean; onAsk: (a: "hide" | "stop") => void; onDecide: (a: "show" | "dismiss") => void }) {
+function Item({ c, practice, busy, onAsk, onDecide }: { c: OpsCampaignDto; practice: boolean; busy: boolean; onAsk: (a: "hide" | "stop") => void; onDecide: (a: "show" | "dismiss") => void }) {
   const live = c.status === "live";
   return (
     <li className="ops-campaign">
@@ -151,6 +153,16 @@ function Item({ c, busy, onAsk, onDecide }: { c: OpsCampaignDto; busy: boolean; 
       ) : null}
       {c.hidden ? <p className="small ink-2">Told the builder {fmtRelative(c.hidden.at)}: "{c.hidden.note}"</p> : null}
       <div className="row row-2 ops-campaign-actions">
+        {practice ? (
+          <>
+            <Link to={`/build/${c.id}/findings`} className="btn btn-sm">
+              What testers answered
+            </Link>
+            <Link to={`/build/${c.id}/review`} className="btn btn-sm">
+              Review queue
+            </Link>
+          </>
+        ) : null}
         {c.reports.length ? (
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onDecide("dismiss")}>
             Nothing wrong

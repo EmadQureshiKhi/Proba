@@ -40,6 +40,7 @@ const OVERVIEW = `Proba pays real testers per verified step over Fiber Network (
 - At close, unused tranches are cancelled and the unused part of a settled tranche is refunded to the builder.
 - Policy enforced in code: no step may reward a rating, a review, a follow or a public install.
 - A builder can put a campaign on the public list of open campaigns, with up to 5 tags, or share it by link only, and can ask new testers for a number of approved steps (minApproved).
+- Campaigns marked practice are Proba's own, always open on testnet, so a new tester can learn the steps and be paid testnet CKB.
 Use find_campaigns for campaigns that take testers now, get_live_stats for live numbers, get_campaign and get_public_report for any public campaign by its slug, get_step_rules for the rules, and verify_preimage to check a receipt yourself.`;
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });

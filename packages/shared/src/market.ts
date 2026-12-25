@@ -8,6 +8,9 @@ import { DEVICES, PROOF_TYPES, type ProofConfig, type ProofType, type StepDevice
 import { STEP_RULES, type StepKind } from "./steps.js";
 import { TAG_GROUPS, TAG_GROUP_IDS, toTag, type TagDto, type TagGroup } from "./tags.js";
 
+/** Who testers read as the builder of a practice campaign. */
+export const PRACTICE_BUILDER = "Proba";
+
 /** GET /api/market, one campaign. */
 export interface MarketCampaignDto {
   id: string;
@@ -36,6 +39,8 @@ export interface MarketCampaignDto {
   demo: boolean;
   /** The app is Proba's own sample shop. */
   sampleMerchant: boolean;
+  /** One of Proba's own practice campaigns, which are always open on testnet. */
+  practice: boolean;
   /** The viewer has a place in it. */
   joined: boolean;
   /** Approved steps a new tester must have; 0 when everybody can join. */
@@ -66,6 +71,15 @@ export const MarketQuery = z.object({
   offset: z.coerce.number().int().min(0).max(10_000).catch(0).default(0),
 });
 export type MarketQuery = z.infer<typeof MarketQuery>;
+
+/** What a tester wants to hear about: the filters of the list, without its order or page. */
+export const MarketFilters = MarketQuery.pick({ q: true, group: true, tag: true, proof: true, device: true, min: true, for: true });
+export type MarketFilters = z.infer<typeof MarketFilters>;
+
+/** GET, PUT and DELETE /api/me/market-watch: a word when a campaign opens that matches. */
+export interface MarketWatchDto {
+  watch: { filters: MarketFilters; since: string } | null;
+}
 
 export interface MarketDto {
   campaigns: MarketCampaignDto[];
@@ -112,8 +126,10 @@ export function inMarket(c: MarketCampaignDto, q: MarketQuery): boolean {
 
 const newest = (a: MarketCampaignDto, b: MarketCampaignDto) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || a.id.localeCompare(b.id);
 const ends = (c: MarketCampaignDto) => (c.closesAt ? Date.parse(c.closesAt) : Number.POSITIVE_INFINITY);
+/** Builders' campaigns come before Proba's own. */
+const practiceLast = (a: MarketCampaignDto, b: MarketCampaignDto) => Number(a.practice) - Number(b.practice);
 const SORTS: Record<MarketSort, (a: MarketCampaignDto, b: MarketCampaignDto) => number> = {
-  newest,
+  newest: (a, b) => practiceLast(a, b) || newest(a, b),
   pay: (a, b) => b.perTesterUsd - a.perTesterUsd || newest(a, b),
   places: (a, b) => b.slotsLeft - a.slotsLeft || newest(a, b),
   ending: (a, b) => (ends(a) === ends(b) ? newest(a, b) : ends(a) - ends(b)),
@@ -200,6 +216,8 @@ export interface OpsCampaignDto {
   reports: CampaignReportDto[];
 }
 export interface OpsCampaignsDto {
+  /** Proba's own practice campaigns, also ones closed lately: an operator reads what testers answered. */
+  practice: OpsCampaignDto[];
   reported: OpsCampaignDto[];
   /** Approved steps by testers in the builder's own browser. */
   worthALook: OpsCampaignDto[];

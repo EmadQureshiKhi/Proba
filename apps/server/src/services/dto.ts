@@ -46,6 +46,7 @@ export function campaignDto(c: Campaign, steps: StepDef[], opts: { forBuilder?: 
     demo: c.demo,
     minApproved: c.min_approved,
     sampleMerchant: isSampleMerchant(c.app_node_pubkey),
+    practice: c.standing_key !== null,
     steps: [...steps].sort((a, b) => a.position - b.position).map((s) => stepDto(s, opts)),
     createdAt: c.created_at.toISOString(),
     publishedAt: c.published_at?.toISOString() ?? null,

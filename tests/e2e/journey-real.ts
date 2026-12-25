@@ -1897,6 +1897,25 @@ async function media() {
 /** Titles of the notifications this browser shows. */
 const shown = (page: Page) => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => n.title));
 
+/** The notification of this kind, once it has come while no Proba page was open in the browser. */
+async function arrivesClosed(page: Page, kind: string): Promise<{ title: string; body: string; url: string }> {
+  let last: { title: string; body: string; url: string; tag: string } | undefined;
+  await expect
+    .poll(
+      async () => {
+        // A picture is a page of this site without the app in it.
+        await page.goto(`${BASE}/favicon-32.png`);
+        const found = await page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration("/"))!.getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag, url: (n.data as { url: string }).url })));
+        await page.goto("about:blank");
+        last = found.find((n) => n.tag.startsWith(kind));
+        return last;
+      },
+      { timeout: 180_000, intervals: [10_000] },
+    )
+    .toBeTruthy();
+  return last!;
+}
+
 /**
  * Running a campaign on the real clock. The app breaks: the tester says so, the builder hears it from a notification
  * with Proba in the background, pauses, answers and goes on. A step whose time ran out is handed in late and paid. Then
@@ -1931,21 +1950,7 @@ async function running() {
   await expect.poll(() => shown(bp), { timeout: 60_000 }).toContain("Reminders are on");
   console.log(`  reminders on, the test arrived through Chrome's push service in ${((Date.now() - asked) / 1000).toFixed(1)} s`);
   await snap(bp, "ru-b-settings");
-  /** What came while no Proba page was open in this browser. */
-  const arrives = async (kind: string) => {
-    await expect
-      .poll(
-        async () => {
-          // A picture is a page of this site without the app in it.
-          await bp.goto(`${BASE}/favicon-32.png`);
-          const found = await bp.evaluate(async () => (await (await navigator.serviceWorker.getRegistration("/"))!.getNotifications()).map((n) => ({ title: n.title, tag: n.tag, url: (n.data as { url: string }).url })));
-          await bp.goto("about:blank");
-          return found.find((n) => n.tag.startsWith(kind));
-        },
-        { timeout: 180_000, intervals: [10_000] },
-      )
-      .toBeTruthy();
-  };
+  const arrives = (kind: string) => arrivesClosed(bp, kind);
   await bp.goto("about:blank");
 
   const { ctx, page } = await joinCampaign(c.slug, "running-tester", "Patient Tester");
@@ -2409,6 +2414,85 @@ async function market() {
 }
 
 /**
+ * Proba's practice campaigns (start the API with PROBA_STANDING=1): somebody new finds one on the list, pays the shop,
+ * is paid for it, and is paid for an answer nobody looked at. Then they ask to hear about new campaigns with a tag, and
+ * hear about the one that has it, with Proba closed.
+ */
+async function practice() {
+  const run = Date.now().toString(36);
+  const { ctx, page } = await profile("practice-tester", { push: true });
+  await page.goto(`${BASE}/campaigns?group=blockchain`);
+  const title = "Make your first Fiber payment";
+  const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: title }) });
+  await expect(card.getByText("Practice", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await snap(page, "pr-list");
+  await card.getByRole("link", { name: title }).click();
+  await page.getByRole("link", { name: "Join with a passkey" }).click();
+  await page.getByLabel("Display name").fill("First Timer");
+  await page.getByRole("button", { name: "Create passkey and continue" }).click();
+  await expect(page.getByRole("heading", { name: /You joined/ })).toBeVisible({ timeout: 60_000 });
+  await waitWalletReady(page);
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: Pay the sample shop" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("button", { name: "Get the app's invoice" }).click();
+  await page.getByRole("button", { name: "Pay with my wallet" }).click({ timeout: 30_000 });
+  await expect(page.getByText(/Paid\. The preimage proves the payment/)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pr-paid");
+  await nav(page, "Tasks");
+  await page.getByRole("link", { name: "Start: Say how it went" }).click();
+  await page.getByRole("button", { name: "Start this step" }).click();
+  await page.getByRole("textbox", { name: "Your answer" }).fill(`I did not expect it to be this fast (${run}).`);
+  await page.getByRole("button", { name: "Submit step" }).click();
+  await expect(page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pr-in-review");
+  // The hour nobody uses to look at it.
+  const due = moveTime(`update submission set review_due_at = now() where id = (select id from submission where proofs::text like '%${run}%') and review_due_at < now() + interval '61 minutes' returning id`);
+  expect(due).toMatch(/^[0-9a-f-]{36}/);
+  await nav(page, "My payouts");
+  await expect(page.locator("article.receipt-card").filter({ hasText: "Say how it went" })).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pr-paid-unseen");
+  console.log("  found, paid at once for the payment, and paid for the answer nobody looked at");
+
+  await nav(page, "Overview");
+  await expect(page.locator("dl").filter({ hasText: "Approved" }).first()).toContainText(/Approved\s*2/, { timeout: 15_000 });
+  await snap(page, "pr-record");
+  await nav(page, "Find campaigns");
+  const tag = `Heard ${run.slice(-5)}`;
+  // Filters are saved by what they say: a tag nobody has used yet comes from the address.
+  await page.goto(`${BASE}/campaigns?tag=${tag.toLowerCase().replace(" ", "-")}`);
+  await page.getByRole("button", { name: "Tell me about new ones" }).last().click();
+  await expect(page.getByText(/^You hear about/).first()).toBeVisible({ timeout: 60_000 });
+  await snap(page, "pr-watch");
+  await page.goto("about:blank");
+  const lab = (name: string, tags: string[]) =>
+    labCampaign({
+      template: "custom",
+      title: name,
+      durationDays: 3,
+      demoClock: false,
+      testers: 2,
+      listed: true,
+      tags,
+      steps: [{ kind: "custom", title: "Say hello", instructions: "Open the shop.", priceUsd: 0.1, maxPerTester: 1, custom: { doneRule: "One word.", proofs: [{ id: "p1", type: "text", label: "A word", format: "free" }], review: "builder", claimWindowS: 7200, reviewWindowS: 86_400, device: "any", daily: false } }],
+    });
+  const other = await lab(`Journey: not asked for ${run}`, ["shop"]);
+  const mine = await lab(`Journey: asked for ${run}`, [tag]);
+  const n = await arrivesClosed(page, "market");
+  expect(n.title).toBe("A new campaign is open");
+  expect(n.body).toContain(`Journey: asked for ${run}`);
+  expect(n.url).toContain(`/c/${mine.slug}`);
+  console.log(`  heard about the campaign with the tag, and not about the other: "${n.body}"`);
+  await page.goto(`${BASE}/campaigns`);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Tell me about new ones" }).first()).toBeVisible();
+  for (const c of [other, mine]) await c.builder.call("POST", `/api/campaigns/${c.id}/close`, {});
+  await ctx.close();
+}
+
+/**
  * Four people join at the same second, and one of them reloads the page while the hub and the wallet are still agreeing
  * on the channel. Every wallet has to get ready by itself: no error, no button to press, and nothing left behind on
  * the hub. Hardest with one coin in the hub's wallet and PROBA_HUB_CELLS=0 on the API (nobody splits it).
@@ -2475,6 +2559,7 @@ else if (mode === "media") await media();
 else if (mode === "running") await running();
 else if (mode === "limits") await limits();
 else if (mode === "market") await market();
+else if (mode === "practice") await practice();
 else if (mode === "crowd") await crowd();
 else if (mode === "closed-mainnet") await closedMainnet();
 else if (mode === "cash-out") await cashOutOnChain();

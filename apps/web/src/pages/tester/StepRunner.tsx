@@ -756,7 +756,7 @@ function Submitted({ c, step, sub: initial, next }: { c: PublicCampaignDto; step
         ? sub.payout
           ? (payoutWaitText(sub.payout) ?? "Paying you now.")
           : "Paying you now."
-        : `${c.builderName} reviews it. If they do not decide within ${hoursLabel(sub.rules.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
+        : `${c.builderName} reviews it. If nobody decides within ${hoursLabel(sub.rules.timeoutS ?? 172_800)}, it is approved and paid automatically.`;
   return (
     <div className="page page-narrow tp-page result-page">
       <Link to="/tasks" className="tp-back">

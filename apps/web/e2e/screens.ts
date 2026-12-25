@@ -72,6 +72,29 @@ const SHOTS: Shot[] = [
   { name: "card-needs-record", persona: "tester", path: "/c/coinflow-cashback-b2m9" },
   { name: "market-filtered", persona: "guest", path: "/campaigns?group=blockchain&tag=ckb&proof=link&device=phone&min=1&sort=pay" },
   { name: "market-nothing", persona: "guest", path: "/campaigns?q=submarine" },
+  { name: "market-nothing-tester", persona: "tester", path: "/campaigns?q=submarine", params: "mock-push=off" },
+  { name: "market-watch-off", persona: "tester", path: "/campaigns", params: "mock-push=off" },
+  {
+    name: "market-watch-on",
+    persona: "tester",
+    path: "/campaigns?group=games&device=phone",
+    params: "mock-push=on",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Tell me about new ones" }).or(p.getByRole("button", { name: "Turn on in this browser" })).first().click();
+      await p.getByText(/^You hear about/).waitFor();
+    },
+  },
+  {
+    name: "market-watch-iphone",
+    persona: "tester",
+    path: "/campaigns",
+    params: "mock-push=apple",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Tell me about new ones" }).click();
+      await p.getByText(/browsers do not take notifications/).waitFor();
+    },
+  },
+  { name: "card-practice", persona: "tester", path: "/c/make-your-first-fiber-c2v8" },
   {
     name: "market-empty",
     persona: "guest",

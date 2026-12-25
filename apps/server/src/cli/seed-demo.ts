@@ -72,9 +72,11 @@ if (fresh) {
 }
 
 // Closing cancels the stale holds; wait until the builder's channel has them back before funding a new campaign.
+// The practice campaigns (services/standing.ts) keep theirs.
+const kept = await db.selectFrom("tranche as t").innerJoin("campaign as c", "c.id", "t.campaign_id").select((eb) => eb.fn.sum<string>("t.amount_shannons").as("n")).where("c.builder_id", "=", account.id).where("c.standing_key", "is not", null).where("t.status", "in", ["received", "settling"]).executeTakeFirst();
 for (let i = 0; i < 120; i++) {
   const r = await builderRpc.call<{ channels: Array<{ offered_tlc_balance: string }> }>("list_channels", [{}]);
-  if (r.channels.every((c) => BigInt(c.offered_tlc_balance) === 0n)) break;
+  if (r.channels.reduce((n, c) => n + BigInt(c.offered_tlc_balance), 0n) <= BigInt(kept?.n ?? 0)) break;
   if (i === 0) console.log("waiting for cancelled holds to return to the demo builder");
   await sleep(2000);
 }

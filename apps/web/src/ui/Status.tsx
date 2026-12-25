@@ -94,13 +94,14 @@ export function payoutWaitText(p: Pick<PayoutDto, "status" | "onClosedChannel">)
   }
 }
 
-type MockKind = "testnet" | "demoClock" | "simulated" | "sampleMerchant" | "custodial";
+type MockKind = "testnet" | "demoClock" | "simulated" | "sampleMerchant" | "custodial" | "practice";
 
 const MOCK: Record<MockKind, { icon: IconName; text: string; title: string }> = {
   testnet: { icon: "info", text: `${UNIT_CAP}, shown in dollars at a frozen rate`, title: `Payouts move real ${UNIT}. Dollar figures use the campaign's frozen CKB/USD rate.` },
   demoClock: { icon: "clock", text: "Demo clock: 1 s = 1 h", title: "Timeouts on this campaign run fast so a demo fits in minutes." },
   simulated: { icon: "flask", text: "Demo mode", title: "The Google Play Integrity check runs in demo mode here." },
   sampleMerchant: { icon: "flask", text: "Sample merchant", title: "This app node is Proba's own sample merchant, not the builder's app." },
+  practice: { icon: "flask", text: "Practice", title: "One of Proba's own campaigns, always open on testnet. Each of its steps counts once in your record." },
   custodial: { icon: "flask", text: "Custodial wallet", title: "This wallet is held by Proba on its custody node." },
 };
 

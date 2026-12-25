@@ -7,6 +7,7 @@ import type { Insertable } from "kysely";
 import {
   DEMO_KINDS,
   MAX_HELD_DAYS,
+  PRACTICE_BUILDER,
   TEMPLATES,
   campaignEvents,
   checkEventPolicy,
@@ -218,7 +219,8 @@ function isUniqueViolation(err: unknown, constraint?: string): boolean {
 
 const normPubkey = (p: string | undefined | null) => (p ? p.replace(/^0x/, "").toLowerCase() : null);
 
-export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCampaignBody): Promise<Campaign> {
+/** `standingKey`: one of Proba's practice campaigns; the database allows one open campaign per key. */
+export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCampaignBody, standingKey: string | null = null): Promise<Campaign> {
   const appNodePubkey = normPubkey(body.appNodePubkey);
   const draft: CampaignDraft = {
     template: body.template,
@@ -253,6 +255,8 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
             clock_speed: clockSpeed,
             demo: draft.demo,
             listed: body.listed ?? false,
+            listed_at: body.listed ? new Date() : null,
+            standing_key: standingKey,
             min_approved: body.minApproved ?? 0,
           })
           .returningAll()
@@ -392,7 +396,7 @@ async function updateListing(tx: Tx, c: Campaign, body: UpdateCampaignInput): Pr
   const slugs = (list: TagDto[]) => list.map((t) => t.slug);
   if (listed === c.listed && minApproved === c.min_approved && slugs(tags).join() === slugs(before).join()) return c;
   if (c.status === "live") await appendLedger(tx, { campaignId: c.id, type: "campaign.listing", refId: c.id, data: { listed, tags: slugs(tags), minApproved } });
-  return tx.updateTable("campaign").set({ listed, min_approved: minApproved, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
+  return tx.updateTable("campaign").set({ listed, ...(listed && !c.listed_at ? { listed_at: new Date() } : {}), min_approved: minApproved, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
 }
 
 const words = (s: StepInput): string => [s.title, s.instructions, ...(s.custom ? [s.custom.doneRule, ...s.custom.proofs.map((p) => p.label)] : [])].join("\n");
@@ -611,7 +615,7 @@ export async function publicCampaignDto(db: Db, c: Campaign, viewer: Pick<Accoun
   return {
     ...campaignDto(c, steps),
     tags,
-    builderName: builder.display_name,
+    builderName: c.standing_key ? PRACTICE_BUILDER : builder.display_name,
     slotsLeft: freePlaces(c, places, now),
     fundedUsd: Math.round(shannonsToUsd(budget.funded, Number(c.ckb_usd_rate)) * 100) / 100,
     enrolled: Boolean(own),

@@ -390,13 +390,13 @@ async function market(page: Page) {
   await page.getByRole("button", { name: /^Blockchain/ }).click();
   await page.getByLabel("Sort").selectOption("pay");
   await page.getByLabel("Search campaigns").fill("transaction");
-  await expect(page.getByText("1 of 8 open campaigns")).toBeVisible();
+  await expect(page.getByText("1 of 9 open campaigns")).toBeVisible();
   await expect(page).toHaveURL(/q=transaction/);
   await page.getByRole("link", { name: "CellScope: find a transaction" }).click();
   await expect(page.getByRole("heading", { name: "CellScope: find a transaction" })).toBeVisible();
   await page.getByRole("link", { name: "CKB", exact: true }).click();
   await expect(page.getByRole("button", { name: "Remove the tag CKB" })).toBeVisible();
-  await expect(page.getByText("2 of 8 open campaigns")).toBeVisible();
+  await expect(page.getByText("2 of 9 open campaigns")).toBeVisible();
   await page.goBack();
   await page.goBack();
   await expect(page.getByLabel("Search campaigns")).toHaveValue("transaction");
@@ -413,6 +413,19 @@ async function market(page: Page) {
   await page.getByLabel("Search campaigns").fill("no such thing");
   await expect(page.getByText("Nothing matches these filters")).toBeVisible();
   console.log("market: found, filtered, opened and back with the filters kept");
+
+  // Hearing about new ones: with the filters in use, changed to others, stopped, and still known after a reload.
+  await page.goto(`${BASE}/campaigns?mock-as=tester&mock-push=on&group=games`);
+  await page.getByRole("button", { name: "Tell me about new ones" }).click();
+  await expect(page.getByText("You hear about new campaigns: Games.")).toBeVisible();
+  await page.getByLabel("Device").selectOption("phone");
+  await page.getByRole("button", { name: "Use these filters" }).click();
+  await expect(page.getByText("You hear about new campaigns: Games, on a phone.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("You hear about new campaigns: Games, on a phone.")).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Tell me about new ones" })).toBeVisible();
+  console.log("market: asked to hear about new campaigns, changed the filters, stopped");
 
   // A funded campaign takes a tag without letting go of its holds; any other change still asks first.
   await page.goto(`${BASE}/build?mock-as=builder`);

@@ -1,5 +1,5 @@
 /**
- * Keeps Proba's own demo campaigns funded. The demo builder is a server-side fnn node that Proba runs (labelled
+ * Keeps Proba's own demo and practice campaigns funded. The demo builder is a server-side fnn node that Proba runs (labelled
  * in the UI); whenever one of its campaigns requests a tranche (at creation, or a replacement near a hold's
  * deadline), this pays the hold invoice from that node with the pinned TLC limit, exactly as a builder's browser does.
  * When a demo campaign closes, its refund of unused budget is a payout to that node: this issues the refund invoice
@@ -65,7 +65,7 @@ export class DemoFunder {
       .select(["tranche.id", "tranche.payment_hash", "tranche.invoice", "tranche.tlc_expiry_limit_ms"])
       .where("tranche.status", "=", "requested")
       .where("tranche.invoice", "is not", null)
-      .where("campaign.demo", "=", true)
+      .where((eb) => eb.or([eb("campaign.demo", "=", true), eb("campaign.standing_key", "is not", null)]))
       .where("fiber_node.pubkey", "=", this.builderPubkey)
       .execute();
     let n = 0;

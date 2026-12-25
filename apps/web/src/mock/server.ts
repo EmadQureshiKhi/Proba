@@ -8,6 +8,7 @@ import {
   LATE_REVIEW_S,
   APPEAL_FILE_S,
   LATE_WINDOW_S,
+  MarketFilters,
   MarketQuery,
   OperatorCampaignBody,
   OperatorTagBody,
@@ -177,6 +178,7 @@ function baseDto(c: MCampaign): CampaignDto {
     appUrl: c.appUrl,
     appNodePubkey: c.appNodePubkey,
     sampleMerchant: c.appNodePubkey === SAMPLE_MERCHANT_PUBKEY,
+    practice: Boolean(c.practice),
     status: c.status,
     ckbUsdRate: c.ckbUsdRate,
     testerCap: c.testerCap,
@@ -993,6 +995,18 @@ route("GET", "/api/campaigns/:id/report", (req, p) => {
 
 // ---------- Routes: the public list, reports and operators ----------
 route("GET", "/api/market", (req) => market(MarketQuery.parse(Object.fromEntries(req.query))));
+route("GET", "/api/me/market-watch", () => ({ watch: db().watches?.[account().id] ?? null }));
+route("PUT", "/api/me/market-watch", (req) => {
+  const watch = { filters: MarketFilters.parse(req.body ?? {}), since: new Date().toISOString() };
+  (db().watches ??= {})[account().id] = watch;
+  save();
+  return { watch };
+});
+route("DELETE", "/api/me/market-watch", () => {
+  delete db().watches?.[account().id];
+  save();
+  return { watch: null };
+});
 route("POST", "/api/c/:slug/report", (req, p) => {
   const c = db().campaigns.find((x) => x.slug === p.slug && x.status !== "draft" && x.status !== "funding");
   if (!c) throw notFound("Campaign not found");

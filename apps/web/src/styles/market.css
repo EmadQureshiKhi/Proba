@@ -228,7 +228,11 @@
   margin-top: var(--s6);
   max-width: 80ch;
 }
-@media (max-width: 900px) {
+/* The room beside the sidebar decides, not the window. */
+.market-page {
+  container: market / inline-size;
+}
+@container market (max-width: 1040px) {
   .market-filters {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -362,5 +366,67 @@
   }
   .ops-tag-actions .select {
     flex: 1 1 100%;
+  }
+}
+
+/* ---------- Hear about new campaigns ---------- */
+.market-count:has(.btn) {
+  padding-bottom: var(--s3);
+}
+.market-count > .market-watch,
+.market-count > a.btn {
+  margin-left: auto;
+}
+.market-watch {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+.market-watch.is-prominent {
+  align-items: center;
+}
+.market-watch-on {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--s3);
+}
+.market-watch-on > .icon {
+  flex: none;
+}
+.market-watch-help {
+  max-width: 56ch;
+  text-align: right;
+}
+.is-prominent .market-watch-help {
+  text-align: center;
+}
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--s3);
+}
+@media (max-width: 640px) {
+  .market-count {
+    flex-wrap: wrap;
+    gap: 0 var(--s4);
+  }
+  .market-count > .market-watch {
+    align-items: flex-start;
+  }
+  .market-count > .market-watch:has(.market-watch-on, .market-watch-help) {
+    flex-basis: 100%;
+    align-items: stretch;
+    margin: 0 0 var(--s3);
+  }
+  .market-watch-help {
+    text-align: left;
+  }
+  .market-watch-on > span {
+    flex: 1 1 0;
+    min-width: 0;
   }
 }

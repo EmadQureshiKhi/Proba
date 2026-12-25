@@ -167,6 +167,8 @@ export interface CampaignTable {
   min_approved: Generated<number>;
   /** One of Proba's own practice campaigns, and which. */
   standing_key: string | null;
+  /** 032: first put on the public list. */
+  listed_at: Date | null;
   stopped_note: string | null;
 }
 
@@ -202,6 +204,13 @@ export interface RecordingMarkTable {
   created_at: Generated<Date>;
 }
 export type RecordingMark = Selectable<RecordingMarkTable>;
+
+/** 032: a tester who wants to hear about new campaigns, and the filters they had chosen. */
+export interface MarketWatchTable {
+  account_id: string;
+  filters: ColumnType<unknown, string, string>;
+  created_at: Date;
+}
 
 /** 023: a browser that asked for reminders. */
 export interface PushSubscriptionTable {
@@ -621,6 +630,7 @@ export interface DB {
   campaign_pause: CampaignPauseTable;
   app_problem: AppProblemTable;
   recording_mark: RecordingMarkTable;
+  market_watch: MarketWatchTable;
   push_subscription: PushSubscriptionTable;
   reminder: ReminderTable;
   account_device: AccountDeviceTable;

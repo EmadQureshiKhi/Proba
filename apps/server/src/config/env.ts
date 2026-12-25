@@ -59,6 +59,8 @@ const schema = z.object({
   PROBA_ATTEST_SECRET: z.string().min(16).optional(),
   /** CKB/USD rate source frozen into new campaigns. */
   PROBA_RATE_SOURCE: z.enum(["reference", "coingecko"]).optional(),
+  /** Keep Proba's own practice campaigns open on the public list (services/standing.ts). Testnet only. */
+  PROBA_STANDING: bool,
   /** Origins allowed to upload evidence directly to this API host (cross-origin, token-authorised), comma-separated. */
   PROBA_UPLOAD_ORIGIN: z.string().optional(),
   /** Public base URL of this API host for direct uploads (e.g. https://api.example.com); empty means same origin. */
@@ -103,6 +105,7 @@ export function loadEnv(overrides: Record<string, string | undefined> = {}): Env
     // Real CKB is never moved around by a job unless the operator asks for it.
     PROBA_HUB_CELLS: parsed.PROBA_HUB_CELLS ?? NETWORK_DEFAULTS[parsed.PROBA_NETWORK].hubCells,
   };
+  if (env.PROBA_STANDING && policy === "mainnet") throw new Error("PROBA_STANDING pays testers from Proba's own wallet, so it is for testnet only");
   if (env.PROBA_LAB && env.PROBA_NETWORK === "mainnet") throw new Error("PROBA_LAB must not be enabled on mainnet");
   if (env.PROBA_LAB && env.NODE_ENV === "production") throw new Error("PROBA_LAB must not be enabled in production");
   if (env.PROBA_LAB && !isLoopbackOrigin(env.PUBLIC_ORIGIN)) {

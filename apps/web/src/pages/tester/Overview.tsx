@@ -7,6 +7,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { fmtDate, fmtLatency, fmtRelative, secondsBetween, toBig } from "../../lib/format";
+import { NETWORK } from "../../lib/network";
 import { blendedRate } from "../../lib/rate";
 import { chipFor } from "../../wallet/phases";
 import { useWallet } from "../../wallet/WalletProvider";
@@ -210,7 +211,8 @@ export function Overview() {
                 </dl>
               )}
               <p className="small ink-2">
-                Builders see these numbers beside your work, and some ask for a few approved steps before you can join. <Link to="/campaigns?for=me">Campaigns you can join</Link>
+                Builders see these numbers beside your work, and some ask for a few approved steps before you can join. {NETWORK === "testnet" ? "Each step of Proba's practice campaigns counts once. " : ""}
+                <Link to="/campaigns?for=me">Campaigns you can join</Link>
               </p>
             </div>
           </section>

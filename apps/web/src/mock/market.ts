@@ -110,6 +110,7 @@ export function market(q: MarketQuery): MarketDto {
         device: deviceOf(c.steps),
         demo: c.demo,
         sampleMerchant: c.appNodePubkey === SAMPLE_MERCHANT_PUBKEY,
+        practice: Boolean(c.practice),
         joined: Boolean(me && c.enrolled.includes(me.id)),
         minApproved: c.minApproved ?? 0,
         fits: !c.minApproved || Boolean(me && (c.enrolled.includes(me.id) || trackRecord(me.id).approved >= c.minApproved)),
@@ -140,7 +141,7 @@ export const openReports = (): number => {
 
 export function opsCampaigns(): OpsCampaignsDto {
   const d = getDb();
-  const out: OpsCampaignsDto = { reported: [], hidden: [], worthALook: [], listed: [] };
+  const out: OpsCampaignsDto = { reported: [], hidden: [], worthALook: [], listed: [], practice: [] };
   for (const c of [...d.campaigns].sort((a, b) => Date.parse(b.publishedAt ?? b.createdAt) - Date.parse(a.publishedAt ?? a.createdAt))) {
     const running = c.status === "live" || c.status === "closing";
     const own = Object.entries(c.flags ?? {}).filter(([, f]) => f.ownBrowser).map(([id]) => id);
@@ -167,6 +168,7 @@ export function opsCampaigns(): OpsCampaignsDto {
         .map(({ key: _k, campaignId: _c, ...r }) => r),
     };
     if (dto.reports.length) out.reported.push(dto);
+    else if (c.practice) out.practice.push(dto);
     else if (!running) continue;
     else if (dto.hidden) out.hidden.push(dto);
     else if (dto.ownBrowser.steps) out.worthALook.push(dto);

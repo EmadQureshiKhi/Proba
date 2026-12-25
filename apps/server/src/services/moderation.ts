@@ -106,7 +106,7 @@ export async function opsCampaigns(db: Db): Promise<OpsCampaignsDto> {
   const rows = await db
     .selectFrom("campaign as c")
     .innerJoin("account as a", "a.id", "c.builder_id")
-    .select(["c.id", "c.slug", "c.title", "c.app_url", "c.status", "c.published_at", "c.listed", "c.hidden_at", "c.hidden_note", "c.stopped_at", "c.stopped_note", "a.display_name"])
+    .select(["c.id", "c.slug", "c.title", "c.app_url", "c.status", "c.published_at", "c.listed", "c.hidden_at", "c.hidden_note", "c.stopped_at", "c.stopped_note", "c.standing_key", "a.display_name"])
     .select([
       sql<string>`(SELECT count(*) FROM enrollment e WHERE e.campaign_id = c.id AND e.status = 'active')`.as("testers"),
       sql<string>`(SELECT count(*) FROM submission s WHERE s.campaign_id = c.id AND s.status = 'approved')`.as("approved"),
@@ -116,6 +116,7 @@ export async function opsCampaigns(db: Db): Promise<OpsCampaignsDto> {
     .where((eb) =>
       eb.or([
         eb.and([eb("c.status", "in", ["live", "closing"]), eb.or([eb("c.listed", "=", true), eb("c.hidden_at", "is not", null)])]),
+        eb.and([eb("c.standing_key", "is not", null), eb("c.published_at", ">", new Date(Date.now() - 60 * 86_400_000))]),
         ...(reported.length ? [eb("c.id", "in", reported)] : []),
         ...(own.length ? [eb("c.id", "in", own.map((o) => o.campaign_id))] : []),
       ]),
@@ -147,8 +148,9 @@ export async function opsCampaigns(db: Db): Promise<OpsCampaignsDto> {
         .map((x) => ({ id: x.id, reason: x.reason, note: x.note, at: x.created_at.toISOString(), from: x.takes_part ? "tester" : x.reporter_id ? "account" : "visitor" })),
     };
   });
-  const out: OpsCampaignsDto = { reported: [], hidden: [], worthALook: [], listed: [] };
-  for (const c of dtos) (c.reports.length ? out.reported : c.hidden ? out.hidden : c.ownBrowser.steps ? out.worthALook : out.listed).push(c);
+  const practice = new Set(rows.filter((r) => r.standing_key).map((r) => r.id));
+  const out: OpsCampaignsDto = { reported: [], hidden: [], worthALook: [], listed: [], practice: [] };
+  for (const c of dtos) (c.reports.length ? out.reported : practice.has(c.id) ? out.practice : c.hidden ? out.hidden : c.ownBrowser.steps ? out.worthALook : out.listed).push(c);
   // Hidden ones their builder changed since come first, and of the reports the one waiting longest.
   out.hidden.sort((a, b) => Number(Boolean(b.changedAt)) - Number(Boolean(a.changedAt)));
   out.reported.sort((a, b) => Date.parse(a.reports.at(-1)!.at) - Date.parse(b.reports.at(-1)!.at));

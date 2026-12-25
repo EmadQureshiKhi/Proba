@@ -15,9 +15,10 @@ import { Banner } from "../../ui/States";
 import { CampaignStatus, MockTag, TrancheStatus } from "../../ui/Status";
 
 /** Labels a campaign carries wherever it appears: demo clock, sample merchant, demo-mode steps. */
-export function CampaignTags({ c }: { c: BuilderCampaignDto | { demo: boolean; clockSpeed: number; appNodePubkey: string | null; sampleMerchant?: boolean; steps: Array<{ kind: string }> } }) {
+export function CampaignTags({ c }: { c: BuilderCampaignDto | { demo: boolean; clockSpeed: number; appNodePubkey: string | null; sampleMerchant?: boolean; practice?: boolean; steps: Array<{ kind: string }> } }) {
   return (
     <>
+      {c.practice ? <MockTag kind="practice" /> : null}
       {c.demo ? <MockTag kind="demoClock" clockSpeed={c.clockSpeed} /> : null}
       {c.sampleMerchant || (c.appNodePubkey && isSampleMerchant(c.appNodePubkey)) ? <MockTag kind="sampleMerchant" /> : null}
       {c.steps.some((s) => s.kind === "daily_open") ? <MockTag kind="simulated" text="Play check in demo mode" /> : null}
@@ -30,7 +31,8 @@ export function CampaignTags({ c }: { c: BuilderCampaignDto | { demo: boolean; c
  * under test and its labels. Pages under a campaign show it under their one-line description.
  */
 export function CampaignMeta({ c, link = true, app = false }: { c: BuilderCampaignDto; link?: boolean; app?: boolean }) {
-  const hasOverview = c.status === "live" || c.status === "closing" || c.status === "closed";
+  const operator = useAuth().me?.account.role === "operator";
+  const hasOverview = !operator && (c.status === "live" || c.status === "closing" || c.status === "closed");
   return (
     <div className="campaign-meta">
       {link ? (

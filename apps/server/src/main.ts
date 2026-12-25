@@ -44,6 +44,7 @@ import { evidenceRetentionJob } from "./workers/evidence-retention.js";
 import { mediaCopiesJob } from "./workers/media-copies.js";
 import { Ffmpeg } from "./services/media.js";
 import { storageJob } from "./services/storage.js";
+import { StandingCampaigns } from "./services/standing.js";
 import { Watch, watchJob, watched } from "./services/watch.js";
 import { relayUrl } from "./ckb/relay.js";
 import { WebPushSender, loadVapidKeys } from "./services/push.js";
@@ -127,7 +128,11 @@ const watchedNodes = [
   ...(custodyInfo ? [{ name: "the custodial wallets", rpc: custodyRpc }] : []),
   ...(builderPubkey ? [{ name: "Proba's own campaigns", rpc: builderRpc }] : []),
 ].map((n) => ({ name: n.name, ask: () => n.rpc.call("node_info") }));
-const watch = new Watch(ctx, watched(ctx, watchedNodes, env.PROBA_CKB_RELAY ? relayUrl() : null));
+const standing =
+  env.PROBA_STANDING && builderPubkey && merchantPubkey
+    ? new StandingCampaigns(ctx, tranches, builderRpc, builderPubkey, merchantPubkey, (msg, err) => (err ? app.log.error({ err }, msg) : app.log.info(msg)))
+    : null;
+const watch = new Watch(ctx, [...watched(ctx, watchedNodes, env.PROBA_CKB_RELAY ? relayUrl() : null), ...(standing ? [{ kind: "practice", look: async () => standing.problem() }] : [])]);
 
 const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, marketRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
@@ -157,6 +162,7 @@ if (env.PROBA_WORKERS === "1") {
     watchJob(watch),
     ...(custody ? [{ name: "custody-credits", everyMs: 5000, run: () => custody.refresh() }] : []),
     ...(demoFunder ? [{ name: "demo-funder", everyMs: 30_000, run: () => demoFunder.run() }] : []),
+    ...(standing ? [{ name: "practice-campaigns", everyMs: 60_000, run: () => standing.run() }] : []),
     ...(hubFunds ? [{ name: "hub-funds", everyMs: 60_000, run: () => hubFunds.refresh() }] : []),
     { name: "stale-openings", everyMs: 30_000, run: () => dropStaleOpenings(hub, (msg, err) => app.log.error({ err }, msg)) },
     ...(hubCoins

@@ -207,6 +207,8 @@ export interface CampaignDto {
   demo: boolean;
   /** The app under test is Proba's own labelled sample merchant. */
   sampleMerchant?: boolean;
+  /** One of Proba's own practice campaigns. */
+  practice?: boolean;
   /** Campaign days from publishing to its planned end. */
   durationDays?: number;
   /** When it ends by itself. Null when only its builder ends it: demo clock, or published before this rule. */

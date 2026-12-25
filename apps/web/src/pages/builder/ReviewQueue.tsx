@@ -6,6 +6,7 @@ import { errorMessage } from "../../api/errors";
 import { useStreamEvents } from "../../api/stream";
 import { useResource } from "../../api/useResource";
 import { useTitle } from "../../app/guards";
+import { useAuth } from "../../auth/AuthProvider";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { stepSummary } from "../../lib/step-facts";
 import { demoHours, fmtDateTime, fmtDuration, fmtRelative, hoursLabel, occurrenceLabel } from "../../lib/format";
@@ -99,6 +100,7 @@ function QueueView({ c, subs, testers, marks, onMarks, onTester, onDecided }: { 
   // Opened from a marked moment: that recording starts there.
   const at = Number(params.get("t"));
   const start = params.get("f") && Number.isFinite(at) && at >= 0 ? { uploadId: params.get("f")!, atS: at } : null;
+  const operator = useAuth().me?.account.role === "operator";
   // On wide screens keep something selected.
   useEffect(() => {
     if (!selected && list[0] && window.matchMedia("(min-width: 961px)").matches) select(list[0].id);
@@ -110,11 +112,11 @@ function QueueView({ c, subs, testers, marks, onMarks, onTester, onDecided }: { 
         title="Review queue"
         actions={
           <>
-            <Link to={`/build/${c.id}`} className="btn btn-ghost">
+            <Link to={operator ? "/ops/campaigns" : `/build/${c.id}`} className="btn btn-ghost">
               <Icon name="arrowLeft" size={16} />
-              Overview
+              {operator ? "Campaigns" : "Overview"}
             </Link>
-            {c.status === "live" ? (
+            {c.status === "live" && !operator ? (
               <Link to={`/build/${c.id}/edit`} className="btn">
                 <Icon name="edit" size={16} />
                 Edit wording

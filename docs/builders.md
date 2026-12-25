@@ -160,13 +160,16 @@ Testers filter by proof, device, pay, category, tag and what their record lets t
 A campaign has up to 5 tags of 2 to 24 characters.
 Pick from the suggestions or write your own: "nervos", "Ckb" and "CKB" are one tag, and Proba's operators merge two spellings of the same thing.
 
+A tester can press **Tell me about new ones** with any filters set.
+Their browser then says when a campaign opens that matches, once per campaign and at most every four hours, so a clear title and the right tags reach people who are not on the page.
+
 ### Ask for a record
 
 **Who can join** is open to everybody, or to testers with at least 1, 3, 5, 10 or 25 approved steps on Proba.
 The campaign's page says so before anybody signs in, and a tester who has fewer reads how many they have and where to get more.
 You can change it at any time, also with the budget locked: it counts for new testers only, and whoever joined before keeps their place and can come back.
 Testers see their own record on their overview, with the same numbers you see next to their work.
-Steps from a campaign whose builder shares a browser with the tester do not count.
+Steps from a campaign whose builder shares a browser with the tester do not count, and each step of Proba's own practice campaigns counts once.
 New testers cannot join a campaign that asks for a record, so it can take longer to fill.
 
 Anybody can report a campaign from its page.

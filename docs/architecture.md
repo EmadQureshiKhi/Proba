@@ -100,6 +100,9 @@ A rejection keeps its money reserved and its tester's place taken for a day (`su
 A claim whose time ran out takes late work for 24 hours while the budget covers it, always reviewed by the builder and with an appeal, whatever the step's own rule (`services/late.ts`).
 An unused place is freed only when somebody needs it: joining a full campaign takes the place that was idle longest, under the campaign's lock (`services/places.ts`), so no job has to run and nobody loses a place that nobody wants.
 The public list of campaigns is worked out from the same facts a join checks: a free place and unreserved money for a step (`services/market.ts`). It is shared by everybody, read at most every five seconds, and read again as soon as a campaign changes; the sample-data site filters and sorts with the same shared functions.
+Proba's practice campaigns on testnet (`services/standing.ts`, `PROBA_STANDING=1`) are ordinary campaigns that a job opens, funds, publishes and replaces; one unique index allows one open campaign of each kind.
+The job opens one only while ten new testers could still get a wallet, and only if the paying node could still renew the holds of its other campaigns whichever channels Fiber picks; below eight it takes them off the list.
+A campaign is news for testers who asked to hear about new ones from the moment it was first listed, and only once (`campaign.listed_at`).
 How many steps one tester has running is counted under a lock per tester, taken after the campaign's, because two campaigns do not lock each other.
 Every decision takes its locks in one order: campaign, enrollment, claim or submission, appeal, then the ledger's.
 

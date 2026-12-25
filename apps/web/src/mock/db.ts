@@ -3,7 +3,9 @@
  * Shapes follow the DTOs in @proba/shared exactly; derived fields (budget, counts) are computed on read.
  */
 import {
+  PRACTICE_BUILDER,
   type MarkDto,
+  type MarketWatchDto,
   REFERENCE_CKB_USD_RATE,
   STEP_RULES,
   TEMPLATES,
@@ -75,6 +77,8 @@ export interface MCampaign {
   listed?: boolean;
   tags?: string[];
   minApproved?: number;
+  /** One of Proba's own, always open on testnet. */
+  practice?: boolean;
   hidden?: { at: string; note: string } | null;
   changedAt?: string | null;
   stopped?: { at: string; note: string } | null;
@@ -103,6 +107,8 @@ export interface MDB {
   claims: MClaim[];
   submissions: MSubmission[];
   payouts: MPayout[];
+  /** Who wants to hear about new campaigns, and with which filters. */
+  watches?: Record<string, MarketWatchDto["watch"]>;
   /** Testers a builder takes no new steps from. */
   blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
   /** Tags builders wrote themselves, and open reports about campaigns. */
@@ -115,7 +121,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 15;
+export const DB_VERSION = 16;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -990,6 +996,22 @@ function otherCampaigns(now: number, testerIds: string[]): MCampaign[] {
       days: 6,
       steps: [own("Sign up and find the fees", "Create an account with a made-up name and find the page that lists the fees.", 0.7, "any", [{ id: "p1", type: "screenshot", label: "The page with the fees", min: 1, max: 2, showCode: false }], "The picture shows the fees.")],
       more: { hidden: { at: isoAgo(6 * 3600, now), note: "Step one asks for a real identity document. Let testers use a made-up name." }, changedAt: isoAgo(2 * 3600, now) },
+    }),
+    seedOf({
+      slug: "make-your-first-fiber-c2v8",
+      title: "Make your first Fiber payment",
+      app: "https://testnet.proba.fyi/sample-shop.html",
+      builder: PRACTICE_BUILDER,
+      tags: ["fiber", "payments", "shop"],
+      cap: 20,
+      joined: 5,
+      hoursAgo: 1,
+      days: 6,
+      more: { practice: true, appNodePubkey: SAMPLE_MERCHANT_PUBKEY },
+      steps: [
+        { kind: "make_payment", title: "Pay the sample shop", instructions: "Pay the shop's 10 CKB invoice from your Proba wallet. The payment proves itself, so you are paid at once.", priceUsd: 0.05, maxPerTester: 1 },
+        own("Say how it went", "Think back to the payment you just made: what you expected, and what you saw.", 0.05, "any", [{ id: "p1", type: "text", label: "What was unclear, or what would have stopped you?", format: "free" }], "One or two sentences about your own payment."),
+      ],
     }),
   ];
 }
