@@ -21,6 +21,8 @@ const tool = await Ffmpeg.detect();
 let dir: string;
 const at = (f: string) => path.join(dir, f);
 /** Let ffmpeg write a file from its test pattern. */
+/** A browser records in real time too; the encoder's own default takes seconds on a busy machine. */
+const FAST_VP8 = ["-deadline", "realtime", "-cpu-used", "8"];
 function make(name: string, args: string[], s = 12): Buffer {
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `testsrc=duration=${s}:size=320x240:rate=10`, "-f", "lavfi", "-i", `sine=duration=${s}`, ...args, at(name)]);
   return readFileSync(at(name));
@@ -145,11 +147,11 @@ describe.skipIf(!tool)("with ffmpeg", () => {
       expect((await get(up.uploadId, builder)).statusCode).toBe(410);
     });
 
-    it("gives a recording made in the page its length, and leaves alone what already plays", async () => {
+    it("gives a recording made in the page its length, and leaves alone what already plays", { timeout: 120_000 }, async () => {
       const s = await start([recording()]);
-      const live = (await upload(env.h, s.t, s.cl.id, make("page.webm", ["-c:v", "libvpx", "-an", "-live", "1", "-f", "webm"]), { proof: "p1" })).body;
+      const live = (await upload(env.h, s.t, s.cl.id, make("page.webm", ["-c:v", "libvpx", ...FAST_VP8, "-an", "-live", "1", "-f", "webm"]), { proof: "p1" })).body;
       expect(live.durationS).toBeCloseTo(12, 0);
-      const plain = (await upload(env.h, s.t, s.cl.id, make("plain.webm", ["-c:v", "libvpx", "-c:a", "libopus"]), { proof: "p1" })).body;
+      const plain = (await upload(env.h, s.t, s.cl.id, make("plain.webm", ["-c:v", "libvpx", ...FAST_VP8, "-c:a", "libopus"]), { proof: "p1" })).body;
       const state = (id: string) => env.h.db.selectFrom("evidence_upload").select(["copy_state", "copy_mime"]).where("id", "=", id).executeTakeFirstOrThrow();
       expect((await state(plain.uploadId)).copy_state).toBe("none");
       await makeNextCopy(env.h.ctx);
