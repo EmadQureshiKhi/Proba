@@ -111,18 +111,10 @@ function QueueView({ c, subs, testers, marks, onMarks, onTester, onDecided }: { 
       <PageHead
         title="Review queue"
         actions={
-          <>
-            <Link to={operator ? "/ops/campaigns" : `/build/${c.id}`} className="btn btn-ghost">
-              <Icon name="arrowLeft" size={16} />
-              {operator ? "Campaigns" : "Overview"}
-            </Link>
-            {c.status === "live" && !operator ? (
-              <Link to={`/build/${c.id}/edit`} className="btn">
-                <Icon name="edit" size={16} />
-                Edit wording
-              </Link>
-            ) : null}
-          </>
+          <Link to={operator ? "/ops/campaigns" : `/build/${c.id}`} className="btn btn-ghost">
+            <Icon name="arrowLeft" size={16} />
+            {operator ? "Campaigns" : "Overview"}
+          </Link>
         }
       >
         <p>Approve to pay in about a second. Rejections need a reason, and every reason is public.</p>

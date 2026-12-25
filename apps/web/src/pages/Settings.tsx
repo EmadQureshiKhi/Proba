@@ -38,7 +38,7 @@ export function Settings() {
   const operator = a.role === "operator";
   return (
     <div className="page page-narrow tp-page">
-      <PageHead title="Settings">Who you are on Proba, when it reminds you, and the network it runs on.</PageHead>
+      <PageHead title="Settings" eyebrow="Your account">Who you are on Proba, when it reminds you, and the network it runs on.</PageHead>
       <div className="stack stack-6">
         <section className="stack stack-3" aria-labelledby="acct-h">
           <h2 id="acct-h" className="section-title">

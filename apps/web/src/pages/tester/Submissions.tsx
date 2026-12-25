@@ -106,6 +106,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const files = handedInFiles(s);
+  const paid = s.payout?.status === "paid" ? s.payout : null;
   const video = files?.icon === "video";
   // A reviewer still needs the files while the step is in review or under an open appeal.
   const reviewerNeedsIt = s.status === "pending_review" || s.status === "appealed" || s.appeal?.status === "open";
@@ -161,7 +162,14 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
             {s.lateByS ? " · handed in late" : ""}
           </div>
         </div>
-        <span className={`badge badge-${STATUS[s.status][1]}`}>{STATUS[s.status][0]}</span>
+        <span className="sub-state">
+          {paid ? (
+            <Link to="/earnings" className="sub-paid" aria-label="Its receipt">
+              <Money shannons={paid.amountShannons} rate={rate} inline />
+            </Link>
+          ) : null}
+          <span className={`badge badge-${paid && s.status === "approved" ? "paid" : STATUS[s.status][1]}`}>{paid && s.status === "approved" ? "Paid" : STATUS[s.status][0]}</span>
+        </span>
       </div>
 
       <div className="sub-body stack stack-3">
@@ -214,23 +222,13 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
           </div>
         ) : null}
 
-        {s.payout ? (
+        {s.payout && !paid ? (
           <div className="row row-between payout-line">
-            {s.payout.status === "paid" ? (
-              <span className="badge badge-paid">Paid</span>
-            ) : (
-              <span className="tp-state wait">
-                <Icon name="clock" size={15} />
-                <span>{payoutWaitText(s.payout)}</span>
-              </span>
-            )}
-            {s.payout.status === "paid" ? (
-              <Link to="/earnings" className="small">
-                <Money shannons={s.payout.amountShannons} rate={rate} inline />
-              </Link>
-            ) : (
-              <Money shannons={s.payout.amountShannons} rate={rate} inline />
-            )}
+            <span className="tp-state wait">
+              <Icon name="clock" size={15} />
+              <span>{payoutWaitText(s.payout)}</span>
+            </span>
+            <Money shannons={s.payout.amountShannons} rate={rate} inline />
           </div>
         ) : null}
 
@@ -290,7 +288,7 @@ function SubmissionRow({ s, c, onChange }: { s: SubmissionDto; c: PublicCampaign
                 {s.status === "pending_review" ? `You can delete ${files.many ? "them" : "it"} once the step is decided.` : `You can delete ${files.many ? "them" : "it"} once your appeal is decided.`}
               </span>
             ) : (
-              <button type="button" className="btn btn-sm btn-danger" onClick={() => setConfirmDelete(true)}>
+              <button type="button" className="btn btn-sm btn-ghost sub-delete" onClick={() => setConfirmDelete(true)}>
                 <Icon name="trash" size={15} />
                 Delete {files.noun}
               </button>

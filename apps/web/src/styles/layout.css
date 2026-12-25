@@ -59,6 +59,28 @@
 .side-group + .side-group {
   margin-top: 18px;
 }
+.side-network {
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--line);
+}
+/* Laptops: the longest menu, a builder's with an app connection and a Play test, fits without scrolling. */
+@media (max-height: 940px) {
+  .sidebar .side-link {
+    min-height: 34px;
+  }
+  .sidebar .side-group + .side-group {
+    margin-top: 12px;
+  }
+  .sidebar .side-group-label {
+    margin-bottom: 4px;
+  }
+  .sidebar .side-network {
+    padding: 10px 0;
+  }
+  .sidebar .net-note {
+    display: none;
+  }
+}
 .side-group-label {
   display: flex;
   gap: 8px;
@@ -666,6 +688,13 @@
 .page-medium {
   max-width: 900px;
 }
+/* Signed in, every page begins at the same left edge, so going from one to the next moves nothing sideways. */
+.app-column .page-medium {
+  max-width: var(--page-max);
+}
+.app-column .page-narrow {
+  margin-left: max(0px, calc((100% - var(--page-max)) / 2));
+}
 @media (max-width: 560px) {
   .page {
     padding: var(--s5) var(--s4) var(--s7);
@@ -818,6 +847,11 @@
   .page-head-actions > .btn {
     flex: 1 1 0;
     min-width: max-content;
+  }
+  /* A way back is a link, not a button as wide as the page. */
+  .page-head-actions > .btn-ghost {
+    flex: 0 0 auto;
+    padding-left: 0;
   }
 }
 .sheet-head {

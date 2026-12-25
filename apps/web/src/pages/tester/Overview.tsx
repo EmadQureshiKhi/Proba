@@ -52,6 +52,8 @@ export function Overview() {
   const inReview = d?.subs.filter((s) => s.status === "pending_review" || s.status === "appealed").length ?? 0;
   const steps = d?.tasks.campaigns.flatMap((c) => c.steps.map((s) => ({ ...s, campaign: c.campaign }))) ?? [];
   const open = steps.filter((s) => !s.blocked);
+  // A closed test waits for the tester's Google account before its first step can start.
+  const asks = steps.find((s) => s.blocked === "email") ?? null;
   const next = open.find((s) => s.activeClaim) ?? steps.find((s) => handsInLate(s.campaign, s)) ?? open[0] ?? null;
   const subsById = new Map(d?.subs.map((s) => [s.id, s]) ?? []);
   const chip = chipFor(wallet);
@@ -79,10 +81,10 @@ export function Overview() {
         <div className="stack stack-5">
           <section className="card" aria-labelledby="next-h">
             <div className="card-head">
-              <h2 id="next-h" className="section-title">
+              <h2 id="next-h" className="panel-label">
                 Next step
               </h2>
-              <Link to="/tasks" className="small">
+              <Link to="/tasks" className="panel-link">
                 All tasks
               </Link>
             </div>
@@ -101,6 +103,20 @@ export function Overview() {
                   <Money shannons={next.step.payoutShannons} rate={next.campaign.ckbUsdRate} />
                   <Link to={`/tasks/${next.campaign.id}/${next.step.id}`} className="btn btn-primary">
                     {next.activeClaim ? "Continue" : handsInLate(next.campaign, next) ? "Hand in" : "Start"}
+                    <Icon name="arrowRight" size={16} />
+                  </Link>
+                </div>
+              ) : asks ? (
+                <div className="overview-next">
+                  <span className="step-icon lg" aria-hidden="true">
+                    <Icon name="phone" size={20} />
+                  </span>
+                  <div className="grow">
+                    <div className="strong">Say which Google account you use</div>
+                    <div className="small muted">{asks.campaign.title}</div>
+                  </div>
+                  <Link to="/tasks" className="btn btn-primary">
+                    Add it
                     <Icon name="arrowRight" size={16} />
                   </Link>
                 </div>
@@ -123,10 +139,10 @@ export function Overview() {
 
           <section className="card" aria-labelledby="recent-h">
             <div className="card-head">
-              <h2 id="recent-h" className="section-title">
+              <h2 id="recent-h" className="panel-label">
                 Recent payouts
               </h2>
-              <Link to="/earnings" className="small">
+              <Link to="/earnings" className="panel-link">
                 All receipts
               </Link>
             </div>
@@ -164,7 +180,7 @@ export function Overview() {
         <div className="stack stack-5">
           <section className="card" aria-labelledby="wallet-h">
             <div className="card-head">
-              <h2 id="wallet-h" className="section-title">
+              <h2 id="wallet-h" className="panel-label">
                 Wallet
               </h2>
               <span className={`overview-dot ${chip.tone}`}>{chip.long}</span>
@@ -186,7 +202,7 @@ export function Overview() {
 
           <section className="card" aria-labelledby="record-h">
             <div className="card-head">
-              <h2 id="record-h" className="section-title">
+              <h2 id="record-h" className="panel-label">
                 Your record
               </h2>
               {d ? <span className="small ink-2">Since {fmtDate(d.record.since)}</span> : null}
@@ -219,10 +235,10 @@ export function Overview() {
 
           <section className="card" aria-labelledby="campaigns-h">
             <div className="card-head">
-              <h2 id="campaigns-h" className="section-title">
+              <h2 id="campaigns-h" className="panel-label">
                 Your campaigns
               </h2>
-              <Link to="/campaigns" className="small">
+              <Link to="/campaigns" className="panel-link">
                 Find more
               </Link>
             </div>

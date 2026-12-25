@@ -139,9 +139,9 @@ function CampaignRow({ c, onDeleted }: { c: BuilderCampaignDto; onDeleted: () =>
         </Link>
         <div className="campaign-row-sub">
           <CampaignStatus c={c} />
-          <span>{t.name}</span>
-          <span aria-hidden="true">·</span>
-          <span>{when}</span>
+          <span>
+            {t.name} · {when}
+          </span>
           {c.demo ? <MockTag kind="demoClock" clockSpeed={c.clockSpeed} /> : null}
         </div>
       </div>
