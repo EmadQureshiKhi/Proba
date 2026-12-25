@@ -121,8 +121,10 @@ export function playMoney(c: MCampaign): PlayRunDto["money"] {
   const free = BigInt(budgetOf(c).availableShannons) - due;
   const covers = free > 0n ? Math.min(open, Number(free / run)) : 0;
   const asked = c.tranches.filter((t) => t.status === "requested").reduce((n, t) => n + BigInt(t.amountShannons), 0n);
-  const short = BigInt(open) * run - free - asked;
-  return { perRunShannons: run.toString(), owedShannons: due.toString(), covers, open, missingShannons: (short > 0n ? short : 0n).toString() };
+  const over = BigInt(open) * run - free;
+  const short = over > 0n ? over : 0n;
+  const waiting = short < asked ? short : asked;
+  return { perRunShannons: run.toString(), owedShannons: due.toString(), covers, open, missingShannons: (short - waiting).toString(), waitingShannons: waiting.toString() };
 }
 
 export function playRun(c: MCampaign, label: (id: string) => string, withEmails: boolean): PlayRunDto {

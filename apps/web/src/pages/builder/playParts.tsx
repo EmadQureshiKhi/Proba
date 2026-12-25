@@ -87,25 +87,38 @@ export function PlayCard({ c }: { c: BuilderCampaignDto }) {
 
 /** What the testers already in the run can still earn and the budget has not; the rest of what is missing is for free places. */
 export function shortOf(run: PlayRunDto): bigint {
-  const short = toBig(run.money.missingShannons) - BigInt(run.money.open) * toBig(run.money.perRunShannons);
+  const short = toBig(run.money.missingShannons) + toBig(run.money.waitingShannons) - BigInt(run.money.open) * toBig(run.money.perRunShannons);
   return short > 0n ? short : 0n;
 }
+
+const WAITS = "Pay the tranche that waits for your wallet";
 
 /** What is locked for a Play run and what a free place would still need. */
 export function PlayBudget({ c, run, onLock, busy = false }: { c: BuilderCampaignDto; run: PlayRunDto; onLock?: () => void; busy?: boolean }) {
   const { money } = run;
   const missing = toBig(money.missingShannons);
   const short = shortOf(run);
+  const waits = toBig(money.waitingShannons) > 0n;
   const joinOver = Boolean(run.joinUntil && Date.parse(run.joinUntil) <= Date.now());
   return (
     <div className="row row-between play-budget">
       <p className="small ink-2 grow">
         {short > 0n ? (
           <>
-            <strong>Your testers can still earn more than your budget has left.</strong> Lock <Money shannons={missing} rate={c.ckbUsdRate} inline /> more, or their last days cannot start{money.open === 0 ? "" : ` and ${money.open === 1 ? "the free place stays" : `the ${money.open} free places stay`} empty`}.
+            <strong>Your testers can still earn more than your budget has left.</strong>{" "}
+            {missing > 0n ? (
+              <>
+                Lock <Money shannons={missing} rate={c.ckbUsdRate} inline /> more
+              </>
+            ) : (
+              WAITS
+            )}
+            , or their last days cannot start{money.open === 0 ? "" : ` and ${money.open === 1 ? "the free place stays" : `the ${money.open} free places stay`} empty`}.
           </>
         ) : money.open === 0 ? (
           joinOver ? "Everybody in the test is paid for to the last day." : "Every place is taken and paid for to the last day."
+        ) : missing === 0n && waits ? (
+          `${plural(money.open, "place is", "places are")} free, and your budget pays for ${money.covers === 0 ? "none of them" : money.covers}. ${WAITS}, and it covers the rest.`
         ) : missing === 0n ? (
           `Your budget pays for ${money.open === 1 ? "the free place" : `the ${money.open} free places`} to the last day.`
         ) : (
@@ -114,7 +127,7 @@ export function PlayBudget({ c, run, onLock, busy = false }: { c: BuilderCampaig
           </>
         )}
       </p>
-      {missing > 0n && c.status === "live" ? (
+      {(missing > 0n || (waits && !onLock)) && c.status === "live" ? (
         onLock ? (
           <button type="button" className="btn" onClick={onLock} disabled={busy}>
             <Icon name="plus" size={16} />

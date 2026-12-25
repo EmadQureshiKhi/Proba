@@ -399,7 +399,7 @@ async function playRuns(ctx: Ctx, now: Date): Promise<Candidate[]> {
   for (const c of campaigns) {
     const places = await placesOf(ctx.db, [c.id], now);
     const url = `/build/${c.id}/play`;
-    const toAdd = places.filter((p) => p.play!.standing.state === "to_add");
+    const toAdd = places.filter((p) => p.play!.standing.state === "to_add" && !p.play!.blocked);
     const newest = (at: number[]) => new Date(Math.max(...at));
     if (toAdd.length) {
       out.push({ accountId: c.builder_id, kind: "play_add", ref: c.id, since: again(newest(toAdd.map((p) => p.play!.facts.emailAt!)), now), gapMs: 3 * HOUR, ttlS: 43_200, message: { title: toAdd.length === 1 ? "A tester waits to be added to your test" : `${toAdd.length} testers wait to be added to your test`, body: `${c.title}. Put their Google accounts on the test's list in Play Console, then say so on Proba.`, url } });
@@ -415,7 +415,9 @@ async function playRuns(ctx: Ctx, now: Date): Promise<Candidate[]> {
       out.push({ accountId: c.builder_id, kind: "play_done", ref: c.id, since: new Date(done[PLAY_TESTERS - 1]!), gapMs: 60 * DAY, ttlS: 86_400, message: { title: `${PLAY_TESTERS} testers have done their ${PLAY_DAYS} days`, body: `${c.title}. Apply for production in Play Console, then close the campaign: what is left comes back to you.`, url } });
     }
     for (const p of places) {
-      const { facts, standing } = p.play!;
+      const { facts, standing, shut, blocked } = p.play!;
+      // Nothing they could start.
+      if (shut || (blocked && standing.state !== "testing")) continue;
       if (standing.state === "invited") out.push({ accountId: p.testerId, kind: "play_added", ref: `${p.enrollmentId}:${facts.addedAt}`, since: new Date(facts.addedAt!), gapMs: DAY, ttlS: 86_400, message: { title: "You are on the test's list", body: `${c.title}. Join the test and open the app in the next two days to keep your place.`, url: "/tasks" } });
       // A day before the place goes: the last chance to keep the days in a row.
       const until = standing.state === "testing" && !p.busy ? (p.keptUntil?.getTime() ?? 0) : 0;

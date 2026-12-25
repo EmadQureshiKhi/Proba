@@ -1125,7 +1125,7 @@ a.campaign-ref:hover {
 }
 /* The links are as tall as a finger; the card's edge follows their text. */
 .share-ways > .row {
-  margin: -4px 0 -12px;
+  margin: -8px 0 -12px;
 }
 .share-body h2 {
   font-size: var(--text-xl);
@@ -1906,13 +1906,9 @@ button.finding-time:hover {
 }
 
 /* ---------- Google Play run ---------- */
-@media (min-width: 768px) {
-  .play-budget {
-    flex-wrap: nowrap;
-  }
-  .play-budget > .btn {
-    flex: none;
-  }
+/* Beside the sentence where it leaves room for one, under it otherwise. */
+.play-budget > p {
+  flex: 1 1 260px;
 }
 .play-line {
   align-items: baseline;

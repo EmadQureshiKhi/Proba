@@ -442,8 +442,8 @@ describe("money", () => {
     expect((await board(c.id)).money).toMatchObject({ open: 0, missingShannons: cost.toString() });
     const [asked] = await tranches().requestTranches(c.id, builder.accountId, 1);
     expect(asked!.amount_shannons).toBeGreaterThanOrEqual(cost);
-    // Asked for once is enough.
-    expect((await board(c.id)).money.missingShannons).toBe("0");
+    // Asked for once is enough, but the page still says that the money is not there yet.
+    expect((await board(c.id)).money).toMatchObject({ missingShannons: "0", waitingShannons: cost.toString() });
   });
 
   it("takes no late first step once the place and its money went to somebody else", async () => {
@@ -799,5 +799,21 @@ describe("reminders", () => {
     await enroll(env.h, await makeTester(env.h), c.id);
     expect(await titles()).toEqual(["Your place went to somebody else"]);
     expect(sent[0]).toMatchObject({ url: "/campaigns" });
+  });
+
+  it("asks nobody to add a tester the builder has blocked, and does not send that tester to the test", async () => {
+    const owner = await env.h.login("builder");
+    const c = await liveCampaign(env.h, owner, { ...PLAY, testers: 2 });
+    await on(owner);
+    const [waits, added] = [await makeTester(env.h), await makeTester(env.h)];
+    await on(added);
+    for (const [i, t] of [waits, added].entries()) {
+      await enroll(env.h, t, c.id);
+      await giveEmail(t, c.id, `blocked${i}@gmail.com`);
+    }
+    const line = (await board(c.id, owner)).testers.find((t) => t.testerId === added.accountId)!;
+    await call(env.h, "POST", `/api/campaigns/${c.id}/play/added`, { user: owner, body: { testers: [{ testerId: line.testerId, emailAt: line.emailAt }] } });
+    for (const t of [waits, added]) await call(env.h, "POST", `/api/campaigns/${c.id}/testers/${t.accountId}/block`, { user: owner, body: {} });
+    expect(await titles()).toEqual([]);
   });
 });

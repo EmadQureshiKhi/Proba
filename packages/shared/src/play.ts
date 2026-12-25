@@ -160,8 +160,10 @@ export interface PlayMoneyDto {
   covers: number;
   /** Free places by number. */
   open: number;
-  /** What is missing to fill all of them; "0" when nothing is. */
+  /** What is missing to pay for everybody in it and to fill all free places, and no tranche was asked for yet. */
   missingShannons: string;
+  /** What is missing too, but a tranche that waits for the builder's wallet covers it. */
+  waitingShannons: string;
 }
 
 /** GET /api/campaigns/:id/play, for the campaign's builder. Operators get no addresses. */

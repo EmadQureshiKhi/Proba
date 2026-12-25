@@ -137,6 +137,11 @@
   cursor: pointer;
   min-height: var(--tap);
 }
+/* A link in a row is as tall as a button, with its words in the middle like a button's. */
+.row > a.link-btn {
+  display: inline-flex;
+  align-items: center;
+}
 
 .spinner {
   width: 16px;

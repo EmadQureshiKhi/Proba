@@ -320,7 +320,7 @@ const isHeld = (p: PlayPlace, now: Date): boolean => p.keptUntil === null || p.k
  * What the budget covers, and what is missing: for the places still free, and for whoever is in the test if a hold was lost
  * or somebody came back whose money had gone on.
  */
-export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: PlayPlace[]): Promise<{ perRun: bigint; owed: bigint; covers: number; open: number; missing: bigint }> {
+export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: PlayPlace[]): Promise<{ perRun: bigint; owed: bigint; covers: number; open: number; missing: bigint; waiting: bigint }> {
   const [steps, budget, all, asked] = await Promise.all([
     db.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute(),
     campaignBudget(db, c.id),
@@ -334,8 +334,11 @@ export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: Pl
   const open = joining ? Math.max(0, c.tester_cap - held.length) : 0;
   const free = budget.available - owed;
   const covers = perRun > 0n && free > 0n ? Math.min(open, Number(free / perRun)) : 0;
-  const short = BigInt(open) * perRun - free - BigInt(asked?.n ?? 0);
-  return { perRun, owed, covers, open, missing: short > 0n ? short : 0n };
+  const requested = BigInt(asked?.n ?? 0);
+  const over = BigInt(open) * perRun - free;
+  const short = over > 0n ? over : 0n;
+  const waiting = short < requested ? short : requested;
+  return { perRun, owed, covers, open, missing: short - waiting, waiting };
 }
 
 /** The builder's page. `withEmails` only for the campaign's own builder. */
@@ -390,7 +393,7 @@ export async function playRunDto(ctx: Pick<Ctx, "db" | "box">, c: Campaign, with
     finished: playDaysDone(inTest, now.getTime()),
     readyAt: iso(playReadyAt(inTest)),
     joinUntil: c.closes_at?.toISOString() ?? null,
-    money: { perRunShannons: money.perRun.toString(), owedShannons: money.owed.toString(), covers: money.covers, open: money.open, missingShannons: money.missing.toString() },
+    money: { perRunShannons: money.perRun.toString(), owedShannons: money.owed.toString(), covers: money.covers, open: money.open, missingShannons: money.missing.toString(), waitingShannons: money.waiting.toString() },
     facts: { opens: testers.reduce((a, t) => a + t.opens, 0), notes: Number(notes.rows[0]?.n ?? 0), optedIn: testers.filter((t) => t.optedInAt).length },
   };
 }
