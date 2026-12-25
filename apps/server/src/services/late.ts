@@ -21,7 +21,7 @@ export async function expireOverdue(tx: Tx, campaignId: string, now: Date): Prom
  * Null: over. A daily step takes no late work, since its proof is about a day that has passed. A claim whose tries at a
  * checked answer are used up is over too.
  */
-export function claimOpen(c: Claim, step: Pick<StepDef, "kind" | "daily">, now: Date): "in_time" | "late" | null {
+export function claimOpen(c: Pick<Claim, "status" | "expires_at" | "wrong_answers">, step: Pick<StepDef, "kind" | "daily">, now: Date): "in_time" | "late" | null {
   if (c.status === "active" && c.expires_at.getTime() > now.getTime()) return "in_time";
   if (c.status !== "active" && c.status !== "expired") return null;
   if (isDaily(step) || c.wrong_answers >= MAX_WRONG_ANSWERS) return null;

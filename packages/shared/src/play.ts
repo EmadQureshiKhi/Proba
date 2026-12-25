@@ -173,6 +173,10 @@ export interface PlayTesterDto {
   state: PlayState;
   /** left: their place went to somebody else. away: nobody has taken it yet. */
   place: "held" | "away" | "left";
+  /** The builder takes nothing new from them. */
+  blocked: boolean;
+  /** Their first step was refused for good, so their days cannot begin. */
+  shut: boolean;
   joinedAt: string;
   emailAt: string | null;
   addedAt: string | null;
@@ -197,6 +201,9 @@ export interface PlayRunDto {
   facts: { opens: number; notes: number; optedIn: number };
 }
 
+/** Why somebody whose place is gone cannot start again: they stopped coming, or their first step was refused. */
+export type PlayOver = "away" | "refused";
+
 /** The viewer's own way through a Play run, on their tasks page. */
 export interface PlayPlaceDto {
   state: PlayState;
@@ -204,5 +211,7 @@ export interface PlayPlaceDto {
   email: string | null;
   canChangeEmail: boolean;
   keptUntil: string | null;
+  /** Their first step was refused for good, so no day can begin. */
+  shut: boolean;
   link: string;
 }

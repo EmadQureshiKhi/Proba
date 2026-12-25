@@ -18,7 +18,7 @@ export function usePlayRun(id: string, on = true) {
 }
 
 export const waiting = (run: PlayRunDto) => run.testers.filter((t) => t.state === "to_add" && t.place === "held");
-export const away = (run: PlayRunDto) => run.testers.filter((t) => t.place === "away" && t.optedInAt);
+export const away = (run: PlayRunDto) => run.testers.filter((t) => t.place === "away" && t.optedInAt && !t.blocked);
 
 /** One segment per tester Google asks for: filled once their 14 days are done, half while they run. */
 export function PlayMeter({ run }: { run: PlayRunDto }) {
@@ -46,6 +46,7 @@ export function PlayCard({ c }: { c: BuilderCampaignDto }) {
   if (!run) return null;
   const add = waiting(run).length;
   const gone = away(run).length;
+  const short = shortOf(run) > 0n;
   return (
     <section className="card" aria-labelledby="play-h">
       <div className="panel-head">
@@ -67,6 +68,7 @@ export function PlayCard({ c }: { c: BuilderCampaignDto }) {
           <span className="small ink-2">{readyText(run)}</span>
         </div>
         <PlayMeter run={run} />
+        {c.status === "live" && short ? <PlayBudget c={c} run={run} /> : null}
         {c.status === "live" && (add || gone) ? (
           <div className="row play-todo">
             {add ? (
@@ -83,15 +85,27 @@ export function PlayCard({ c }: { c: BuilderCampaignDto }) {
   );
 }
 
+/** What the testers already in the run can still earn and the budget has not; the rest of what is missing is for free places. */
+export function shortOf(run: PlayRunDto): bigint {
+  const short = toBig(run.money.missingShannons) - BigInt(run.money.open) * toBig(run.money.perRunShannons);
+  return short > 0n ? short : 0n;
+}
+
 /** What is locked for a Play run and what a free place would still need. */
 export function PlayBudget({ c, run, onLock, busy = false }: { c: BuilderCampaignDto; run: PlayRunDto; onLock?: () => void; busy?: boolean }) {
   const { money } = run;
   const missing = toBig(money.missingShannons);
+  const short = shortOf(run);
+  const joinOver = Boolean(run.joinUntil && Date.parse(run.joinUntil) <= Date.now());
   return (
-    <div className="row row-between">
+    <div className="row row-between play-budget">
       <p className="small ink-2 grow">
-        {money.open === 0 ? (
-          "Every place is taken and paid for to the last day."
+        {short > 0n ? (
+          <>
+            <strong>Your testers can still earn more than your budget has left.</strong> Lock <Money shannons={missing} rate={c.ckbUsdRate} inline /> more, or their last days cannot start{money.open === 0 ? "" : ` and ${money.open === 1 ? "the free place stays" : `the ${money.open} free places stay`} empty`}.
+          </>
+        ) : money.open === 0 ? (
+          joinOver ? "Everybody in the test is paid for to the last day." : "Every place is taken and paid for to the last day."
         ) : missing === 0n ? (
           `Your budget pays for ${money.open === 1 ? "the free place" : `the ${money.open} free places`} to the last day.`
         ) : (

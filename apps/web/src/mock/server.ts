@@ -76,7 +76,7 @@ import {
 import { publish } from "./bus";
 import { decideTag, market, openReports, opsCampaigns, ownTags, pickTags, report, settleReports, tagsOf } from "./market";
 import { campaignTesters, isBlocked, join, lostPlaces, makeRoom, placeOf, slotsLeft, tooManyOpen, trackRecord, triesOf } from "./places";
-import { PLAY_BLOCKED_WORDS, giveEmail, markAdded, ownPlace, playBlocked, playDay, playRun, runOver } from "./play";
+import { PLAY_BLOCKED_WORDS, RUN_OVER_WORDS, giveEmail, markAdded, ownPlace, playBlocked, playDay, playRun, runOver } from "./play";
 import { sampleClipUrl, samplePicture } from "./clip";
 import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MClaim, type MPayout, type MSubmission } from "./db";
 import { fakeInvoice, isoIn, liveRandomHex, liveUuid, sessionCode, sha256HexOf, sleep, slugify } from "./util";
@@ -1076,7 +1076,8 @@ route("POST", "/api/campaigns/:id/enroll", (_r, p) => {
   if (c.pause) throw conflict("paused", "This campaign is paused. Come back a little later.");
   const tooFew = c.gone?.[a.id] ? null : tooFewApproved(c.minApproved ?? 0, trackRecord(a.id).approved);
   if (tooFew) throw conflict("too_few_approved", tooFew);
-  if (runOver(c, a.id)) throw conflict("run_over", "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.");
+  const over = runOver(c, a.id);
+  if (over) throw conflict("run_over", RUN_OVER_WORDS[over]);
   if ((isPlayRun(c) && !slotsLeft(c)) || !makeRoom(c)) throw new MockHttpError(409, "campaign_full", "Campaign full.");
   join(c, a.id);
   emitCampaign(c);

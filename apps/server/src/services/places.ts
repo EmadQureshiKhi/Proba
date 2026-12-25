@@ -15,6 +15,7 @@ import { sql, type Db, type Tx } from "../db/index.js";
 import type { Campaign, StepDef } from "../db/types.js";
 import { campaignBudgets } from "./budget.js";
 import { blockedFor } from "./devices.js";
+import { expireOverdue } from "./late.js";
 import { forgetEmail, playPlaces, playRun, runCost, type PlayPlace } from "./play.js";
 
 interface PlaceRow {
@@ -65,13 +66,10 @@ export async function placesOf(db: Db | Tx, campaignIds: string[], now: Date): P
     let keptUntil: Date | null = null;
     // A place matters only while somebody could take it.
     if (r.joinable) {
+      if (inPlay) keptUntil = inPlay.keptUntil === null ? null : new Date(inPlay.keptUntil);
       // A blocked tester can only finish what is running, hand it in late, wait for a decision, or go on with daily steps.
-      if (r.blocked) keptUntil = r.undecided || r.daily ? null : new Date(Math.max(r.ended ? day(r.ended).getTime() : 0, r.appeal_until?.getTime() ?? 0));
-      else if (inPlay) {
-        const until = inPlay.standing.keptUntil;
-        // A step that is running keeps the place until its time is over.
-        keptUntil = until === null || r.waiting ? null : new Date(Math.max(until, r.busy ? r.ended!.getTime() : 0));
-      } else if (!r.handed_in && !r.waiting) keptUntil = day(r.last);
+      else if (r.blocked) keptUntil = r.undecided || r.daily ? null : new Date(Math.max(r.ended ? day(r.ended).getTime() : 0, r.appeal_until?.getTime() ?? 0));
+      else if (!r.handed_in && !r.waiting) keptUntil = day(r.last);
     }
     return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, busy: r.busy, keptUntil, play: inPlay };
   });
@@ -108,6 +106,7 @@ export async function freePlacesOf(db: Db | Tx, campaigns: Campaign[], now: Date
 
 /** Make room for one more tester; false when every place is in use, or the budget pays for no other. The caller holds the campaign row lock. */
 export async function makeRoomInTx(tx: Tx, c: Campaign, now: Date): Promise<boolean> {
+  if (playRun(c)) await expireOverdue(tx, c.id, now);
   const places = await placesOf(tx, [c.id], now);
   const idle = places.filter((p) => isIdle(p, now)).sort((a, b) => a.keptUntil!.getTime() - b.keptUntil!.getTime());
   const room: Room | null = playRun(c)

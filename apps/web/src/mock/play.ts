@@ -1,5 +1,6 @@
 /** A Google Play run on the real clock, played by the mock with the shared rules. */
 import {
+  LATE_WINDOW_S,
   TEMPLATES,
   isPlayRun,
   playDaysDone,
@@ -11,6 +12,7 @@ import {
   sameGoogleAccount,
   usdToShannons,
   type PlayFacts,
+  type PlayOver,
   type PlayPlaceDto,
   type PlayRunDto,
   type PlayStanding,
@@ -19,7 +21,7 @@ import {
   type TaskBlockedReason,
 } from "@proba/shared";
 import { budgetOf, getDb, type MCampaign } from "./db";
-import { joinedAt } from "./places";
+import { isBlocked, joinedAt } from "./places";
 
 const DAY_MS = 86_400_000;
 
@@ -55,20 +57,51 @@ function facts(c: MCampaign, testerId: string): PlayFacts {
     firstAt: hands.length ? Math.min(...hands) : null,
     lastAt: hands.length ? Math.max(...hands) : null,
     runEndsAt: endsAt === null ? null : endsAt + (daily(c).maxPerTester - day) * DAY_MS,
-    resumedAt: c.pause ? Date.now() : null,
+    resumedAt: c.pause ? Date.now() : (c.problems ?? []).filter((x) => x.testerId === testerId && x.resolvedAt).reduce<number | null>((m, x) => Math.max(m ?? 0, Date.parse(x.resolvedAt!)), null),
   };
 }
 export const standingOf = (c: MCampaign, testerId: string): PlayStanding => playStanding(facts(c, testerId), Date.now());
+
+/** Their first step was refused for good, so their days cannot begin. */
+export function shut(c: MCampaign, testerId: string): boolean {
+  const first = c.steps[0]!;
+  const mine = getDb().submissions.filter((s) => s.testerId === testerId && s.stepId === first.id);
+  return !first.daily && !begunDays(c, testerId) && mine.length >= first.maxPerTester && mine.every((s) => s.status === "rejected" && !s.appealUntil);
+}
+const begunDays = (c: MCampaign, testerId: string) => claimed(c, testerId).some((k) => k.stepId === daily(c).id);
+
+/** When somebody else may have the place: the page and joining go by the same rule, as on the server. */
+export function playKeptUntil(c: MCampaign, testerId: string): number | null {
+  const running = claimed(c, testerId).filter((k) => k.status === "active").map((k) => Date.parse(k.expiresAt));
+  const mine = getDb().submissions.filter((s) => s.campaignId === c.id && s.testerId === testerId);
+  const blocked = isBlocked(c.builderId, testerId);
+  if (shut(c, testerId)) return Math.max(0, ...running, ...mine.map((s) => Date.parse(s.decidedAt ?? s.createdAt)));
+  if (blocked && !begunDays(c, testerId)) {
+    if (mine.some((s) => s.status === "pending_review" || s.status === "appealed")) return null;
+    const late = claimed(c, testerId).filter((k) => k.status === "active" || k.status === "expired").map((k) => Date.parse(k.expiresAt) + LATE_WINDOW_S * 1000);
+    return Math.max(Date.parse(joinedAt(c, testerId)), ...late, ...mine.flatMap((s) => (s.appealUntil ? [Date.parse(s.appealUntil)] : [])));
+  }
+  if (!blocked && (c.problems ?? []).some((p) => p.testerId === testerId && !p.resolvedAt)) return null;
+  const until = standingOf(c, testerId).keptUntil;
+  return until === null ? null : Math.max(until, ...running);
+}
+const isHeld = (c: MCampaign, testerId: string) => (playKeptUntil(c, testerId) ?? Infinity) > Date.now();
+
 export const holdsOpen = (c: MCampaign): boolean => isPlayRun(c) && c.enrolled.some((id) => playHoldsOpen(facts(c, id), Date.now()));
 
 /** Google counts days in a row, so a run that had begun cannot be picked up again. */
-export const runOver = (c: MCampaign, testerId: string): boolean => isPlayRun(c) && Boolean(c.gone?.[testerId]) && getDb().submissions.some((s) => s.campaignId === c.id && s.testerId === testerId);
+export function runOver(c: MCampaign, testerId: string): PlayOver | null {
+  if (!isPlayRun(c) || !c.gone?.[testerId]) return null;
+  if (shut(c, testerId)) return "refused";
+  return begunDays(c, testerId) || getDb().submissions.some((s) => s.campaignId === c.id && s.testerId === testerId) ? "away" : null;
+}
 
 const bonusOf = (c: MCampaign) => usdToShannons(TEMPLATES[c.template].completionBonusUsd ?? 0, c.ckbUsdRate);
 const perRun = (c: MCampaign) => c.steps.reduce((n, s) => n + BigInt(s.payoutShannons) * BigInt(s.maxPerTester), 0n) + bonusOf(c);
 
 /** What somebody can still earn and nothing has set aside yet. */
 function owed(c: MCampaign, testerId: string): bigint {
+  if (shut(c, testerId) || (isBlocked(c.builderId, testerId) && !begunDays(c, testerId))) return 0n;
   const mine = claimed(c, testerId).filter((k) => k.status === "active" || k.status === "submitted");
   const { day } = playDay(c, testerId);
   const step = daily(c);
@@ -81,7 +114,7 @@ function owed(c: MCampaign, testerId: string): bigint {
 
 export function playMoney(c: MCampaign): PlayRunDto["money"] {
   const now = Date.now();
-  const held = c.enrolled.filter((id) => (standingOf(c, id).keptUntil ?? Infinity) > now);
+  const held = c.enrolled.filter((id) => isHeld(c, id));
   const due = held.reduce((n, id) => n + owed(c, id), 0n);
   const run = perRun(c);
   const open = c.status === "live" && c.closesAt && Date.parse(c.closesAt) <= now ? 0 : Math.max(0, c.testerCap - held.length);
@@ -89,7 +122,7 @@ export function playMoney(c: MCampaign): PlayRunDto["money"] {
   const covers = free > 0n ? Math.min(open, Number(free / run)) : 0;
   const asked = c.tranches.filter((t) => t.status === "requested").reduce((n, t) => n + BigInt(t.amountShannons), 0n);
   const short = BigInt(open) * run - free - asked;
-  return { perRunShannons: run.toString(), owedShannons: due.toString(), covers, open, missingShannons: (open > covers && short > 0n ? short : 0n).toString() };
+  return { perRunShannons: run.toString(), owedShannons: due.toString(), covers, open, missingShannons: (short > 0n ? short : 0n).toString() };
 }
 
 export function playRun(c: MCampaign, label: (id: string) => string, withEmails: boolean): PlayRunDto {
@@ -106,13 +139,15 @@ export function playRun(c: MCampaign, label: (id: string) => string, withEmails:
       displayName: getDb().accounts.find((a) => a.id === id)!.displayName,
       email: withEmails && !gone ? (c.players?.[id]?.email ?? null) : null,
       state: s.state,
-      place: gone ? "left" : s.keptUntil !== null && s.keptUntil <= now ? "away" : "held",
+      place: gone ? "left" : isHeld(c, id) ? "held" : "away",
+      blocked: !gone && isBlocked(c.builderId, id),
+      shut: !gone && shut(c, id),
       joinedAt: joinedAt(c, id),
       emailAt: iso(f.emailAt),
       addedAt: iso(f.addedAt),
       optedInAt: iso(f.firstAt),
       lastAt: iso(f.lastAt),
-      keptUntil: gone ? null : iso(s.keptUntil),
+      keptUntil: gone ? null : iso(playKeptUntil(c, id)),
       day: s.day,
       opens: handedIn(c, id).filter((x) => x.stepId === daily(c).id).length,
     };
@@ -136,12 +171,14 @@ const begun = (c: MCampaign, testerId: string) => claimed(c, testerId).some((k) 
 /** The tester's own way through the test, for their tasks page. */
 export function ownPlace(c: MCampaign, testerId: string): PlayPlaceDto {
   const s = standingOf(c, testerId);
+  const kept = playKeptUntil(c, testerId);
   const pkg = playPackage(c.appUrl);
   return {
     state: s.state,
     email: c.players?.[testerId]?.email ?? null,
     canChangeEmail: c.status === "live" && !begun(c, testerId),
-    keptUntil: s.keptUntil === null ? null : new Date(s.keptUntil).toISOString(),
+    keptUntil: kept === null ? null : new Date(kept).toISOString(),
+    shut: shut(c, testerId),
     link: pkg ? playOptInLink(pkg) : c.appUrl,
   };
 }
@@ -180,6 +217,11 @@ export const PLAY_BLOCKED_WORDS = {
   earlier: "Hand in the first step first: it shows that you have joined the test.",
   earlier_rejected: "The builder did not approve your first step, so the daily step stays closed.",
 } as const;
+
+export const RUN_OVER_WORDS: Record<PlayOver, string> = {
+  away: "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.",
+  refused: "Your first step in this test was not approved, so you cannot start it again.",
+};
 
 export const DAILY_NOTES = [
   "Logged a short walk. Saving took two taps, which I liked.",

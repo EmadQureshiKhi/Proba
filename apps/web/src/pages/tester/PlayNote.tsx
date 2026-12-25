@@ -15,6 +15,8 @@ const iPhone = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
 export function PlayNote({ c, play, onChange }: { c: PublicCampaignDto; play: PlayPlaceDto; onChange: () => Promise<void> | void }) {
   const [editing, setEditing] = useState(false);
   if (c.status !== "live") return null;
+  // Nothing here to do for them: the steps, and the note about the builder, say why.
+  if (play.shut || (c.place?.state === "blocked" && play.state !== "testing" && play.state !== "done")) return null;
   if (play.state === "needs_email" || editing) {
     return (
       <section className="card card-pad play-tester" aria-label="Your Google account">

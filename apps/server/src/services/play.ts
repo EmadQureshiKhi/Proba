@@ -8,7 +8,7 @@
  *
  * Addresses are sealed, read only for the campaign's own builder and the tester, never logged and never in the ledger.
  */
-import { TEMPLATES, isPlayRun, playDaysDone, playHoldsOpen, playOptInLink, playPackage, playReadyAt, playStanding, sameGoogleAccount, usdToShannons, type PlayFacts, type PlayPlaceDto, type PlayRunDto, type PlayStanding, type TaskBlockedReason } from "@proba/shared";
+import { TEMPLATES, isPlayRun, playDaysDone, playHoldsOpen, playOptInLink, playPackage, playReadyAt, playStanding, sameGoogleAccount, usdToShannons, type PlayFacts, type PlayOver, type PlayPlaceDto, type PlayRunDto, type PlayStanding, type TaskBlockedReason } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { sql, type Db, type Tx } from "../db/index.js";
 import type { Account, Campaign, Claim, Enrollment, StepDef } from "../db/types.js";
@@ -16,6 +16,7 @@ import { conflict, notFound } from "../http/errors.js";
 import { campaignBudget } from "./budget.js";
 import { campaignDay } from "./clock.js";
 import { blockedFor } from "./devices.js";
+import { claimOpen, lateUntil } from "./late.js";
 import { pausedMs, type Pause } from "./pause.js";
 import { isDaily } from "./proofs.js";
 import { testerLabels } from "./pseudonym.js";
@@ -32,7 +33,19 @@ export interface PlayPlace {
   campaignId: string;
   testerId: string;
   facts: PlayFacts;
+  /** By the times of the run alone. */
   standing: PlayStanding;
+  /**
+   * When somebody else may have the place, in milliseconds: the standing's time, or later while a step is running. Null
+   * while it is theirs for good, or as long as things are as they are. The builder's page and joining both go by this.
+   */
+  keptUntil: number | null;
+  /** The builder takes nothing new from them. */
+  blocked: boolean;
+  /** Their first step was refused for good, so their days cannot begin. */
+  shut: boolean;
+  /** After the last day to join: the campaign goes on for them. */
+  holdsOpen: boolean;
   /** What they can still earn and nothing has set aside yet. */
   owed: bigint;
 }
@@ -42,6 +55,21 @@ export function runCost(c: Pick<Campaign, "template" | "ckb_usd_rate">, steps: S
   return steps.reduce((a, s) => a + s.tester_payout_shannons * BigInt(s.max_per_tester), 0n) + (steps.some(isDaily) ? bonusOf(c) : 0n);
 }
 const bonusOf = (c: Pick<Campaign, "template" | "ckb_usd_rate">): bigint => usdToShannons(TEMPLATES[c.template].completionBonusUsd ?? 0, Number(c.ckb_usd_rate));
+
+/** What a claim sets aside: the step's pay, and the bonus with the claim that would complete a tester's days. */
+export async function reservationFor(tx: Tx, step: StepDef, campaign: Campaign, enrollmentId: string): Promise<bigint> {
+  if (!isDaily(step)) return step.tester_payout_shannons;
+  // Days still in review count too: they may all be approved by the time this one is.
+  const counted = await tx
+    .selectFrom("submission")
+    .innerJoin("claim", "claim.id", "submission.claim_id")
+    .select((eb) => eb.fn.countAll<string>().as("n"))
+    .where("claim.enrollment_id", "=", enrollmentId)
+    .where("submission.step_def_id", "=", step.id)
+    .where("submission.status", "<>", "rejected")
+    .executeTakeFirstOrThrow();
+  return step.tester_payout_shannons + (Number(counted.n) === step.max_per_tester - 1 ? bonusOf(campaign) : 0n);
+}
 
 /** A hand-in that still counts: not rejected, or rejected and open to an appeal. */
 const counts = (now: Date) => sql<boolean>`(s.status <> 'rejected' OR coalesce(s.appeal_until > ${now}, false))`;
@@ -53,8 +81,10 @@ export async function playPlaces(db: Db | Tx, campaignIds: string[], now: Date):
   if (!campaigns.length) return [];
   const ids = campaigns.map((c) => c.id);
   const [{ rows }, steps, pauses, claims] = await Promise.all([
-    sql<{ id: string; campaign_id: string; tester_id: string; active_since: Date; email_at: Date | null; added_at: Date | null; first_at: Date | null; last_at: Date | null; blocked: boolean }>`
-      SELECT e.id, e.campaign_id, e.tester_id, e.active_since, e.email_at, e.added_at, h.first_at, h.last_at, ${blockedFor("c.builder_id", "e.tester_id")} AS blocked
+    sql<{ id: string; campaign_id: string; tester_id: string; active_since: Date; email_at: Date | null; added_at: Date | null; first_at: Date | null; last_at: Date | null; waiting: boolean; answered_at: Date | null; blocked: boolean }>`
+      SELECT e.id, e.campaign_id, e.tester_id, e.active_since, e.email_at, e.added_at, h.first_at, h.last_at, ${blockedFor("c.builder_id", "e.tester_id")} AS blocked,
+        EXISTS (SELECT 1 FROM app_problem p WHERE p.tester_id = e.tester_id AND p.campaign_id = e.campaign_id AND p.resolved_at IS NULL) AS waiting,
+        (SELECT max(p.resolved_at) FROM app_problem p WHERE p.tester_id = e.tester_id AND p.campaign_id = e.campaign_id) AS answered_at
       FROM enrollment e JOIN campaign c ON c.id = e.campaign_id
       LEFT JOIN LATERAL (
         SELECT min(s.created_at) AS first_at, max(s.created_at) AS last_at FROM submission s JOIN claim k ON k.id = s.claim_id WHERE k.enrollment_id = e.id AND ${counts(now)}
@@ -66,7 +96,7 @@ export async function playPlaces(db: Db | Tx, campaignIds: string[], now: Date):
       .selectFrom("claim as k")
       .innerJoin("enrollment as e", "e.id", "k.enrollment_id")
       .leftJoin("submission as s", "s.claim_id", "k.id")
-      .select(["k.id", "k.enrollment_id", "k.step_def_id", "k.status", "k.occurrence_key", "k.reserved_shannons", "k.created_at", "s.status as decision", "s.appeal_until"])
+      .select(["k.id", "k.enrollment_id", "k.step_def_id", "k.status", "k.occurrence_key", "k.reserved_shannons", "k.created_at", "k.started_at", "k.expires_at", "k.wrong_answers", "s.status as decision", "s.appeal_until", "s.decided_at"])
       .where("e.campaign_id", "in", ids)
       .where("e.status", "=", "active")
       .execute(),
@@ -86,17 +116,36 @@ export async function playPlaces(db: Db | Tx, campaignIds: string[], now: Date):
       firstAt: r.first_at?.getTime() ?? null,
       lastAt: r.last_at?.getTime() ?? null,
       runEndsAt: begun && daily ? begun.getTime() + daily.max_per_tester * DAY_MS : null,
-      // While it is paused nobody can be late.
-      resumedAt: myPauses.reduce<number | null>((m, p) => Math.max(m ?? 0, (p.ended_at ?? now).getTime()), null),
+      // While it is paused nobody can be late, nor while the app did not work for them.
+      resumedAt: myPauses.reduce<number | null>((m, p) => Math.max(m ?? 0, (p.ended_at ?? now).getTime()), r.answered_at?.getTime() ?? null),
     };
+    const standing = playStanding(facts, now.getTime());
+    const refused = (k: (typeof mine)[number]) => k.decision === "rejected" && !(k.appeal_until && k.appeal_until > now);
+    // The first step refused for good: the days cannot begin any more.
+    const first = mySteps[0]!;
+    const tried = mine.filter((k) => k.step_def_id === first.id && k.status === "submitted");
+    const shut = !begun && !isDaily(first) && tried.length >= first.max_per_tester && tried.every(refused);
+    const running = mine.filter((k) => k.status === "active" && k.expires_at > now);
+    const latest = (at: Array<Date | null>) => at.reduce((m, d) => Math.max(m, d?.getTime() ?? 0), 0);
+    const late = (k: (typeof mine)[number]) => claimOpen(k, mySteps.find((s) => s.id === k.step_def_id)!, now) !== null;
+    let keptUntil: number | null;
+    if (shut) keptUntil = latest([...running.map((k) => k.expires_at), ...tried.map((k) => k.decided_at)]);
+    // A blocked tester whose days have not begun finishes what is open, and that is all.
+    else if (r.blocked && !begun) keptUntil = mine.some((k) => k.decision === "pending_review" || k.decision === "appealed") ? null : latest([r.active_since, ...mine.map((k) => k.appeal_until), ...mine.filter(late).map(lateUntil)]);
+    else if (r.waiting && !r.blocked) keptUntil = null;
+    else keptUntil = standing.keptUntil === null ? null : Math.max(standing.keptUntil, latest(running.map((k) => k.expires_at)));
+    const canGoOn = !shut && !(r.blocked && !begun);
+    // A step started when the place was over already is no reason to go on, or the campaign might never end.
+    const holdsOpen = (canGoOn && playHoldsOpen(facts, now.getTime())) || running.some((k) => standing.keptUntil === null || k.started_at.getTime() <= standing.keptUntil);
     let owed = 0n;
-    for (const s of mySteps) {
+    for (const s of shut ? [] : mySteps) {
       const on = mine.filter((k) => k.step_def_id === s.id);
       const running = on.filter((k) => k.status === "active");
       const used = on.filter((k) => k.status === "submitted");
       if (!isDaily(s)) {
-        // A blocked tester starts nothing new.
-        if (!r.blocked) owed += s.tester_payout_shannons * BigInt(Math.max(0, s.max_per_tester - used.length - running.length));
+        const left = Math.max(0, s.max_per_tester - used.length - running.length);
+        // A blocked tester starts nothing new, but can still hand in late.
+        owed += s.tester_payout_shannons * BigInt(r.blocked ? Math.min(left, on.filter((k) => k.status === "expired" && late(k)).length) : left);
         continue;
       }
       if (r.blocked && !on.length) continue;
@@ -104,12 +153,12 @@ export async function playPlaces(db: Db | Tx, campaignIds: string[], now: Date):
       const today = on.some((k) => k.occurrence_key === `d${day}` && k.status !== "expired" && k.status !== "released");
       const left = Math.max(0, s.max_per_tester - day + (today ? 0 : 1));
       owed += s.tester_payout_shannons * BigInt(left);
-      const good = used.filter((k) => k.decision !== "rejected" || (k.appeal_until && k.appeal_until > now)).length;
+      const good = used.filter((k) => !refused(k)).length;
       // The claim that completes the run has the bonus in what it reserves.
       const reserved = on.some((k) => (k.status === "active" || k.decision === "pending_review" || k.decision === "appealed" || (k.decision === "rejected" && k.appeal_until !== null)) && k.reserved_shannons > s.tester_payout_shannons);
       if (good + running.length + left >= s.max_per_tester && !reserved && !bonuses.has(`${c.id}:${r.tester_id}`)) owed += bonusOf(c);
     }
-    return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, facts, standing: playStanding(facts, now.getTime()), owed };
+    return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, facts, standing, keptUntil, blocked: r.blocked, shut, holdsOpen, owed };
   });
 }
 
@@ -122,6 +171,12 @@ function firstDay(claims: Array<{ created_at: Date }>, pauses: Pause[], now: Dat
 /** Everybody who could still come back is owed their days, whoever else might take the place. */
 export async function playOwed(db: Db | Tx, campaignId: string, now: Date): Promise<bigint> {
   return (await playPlaces(db, [campaignId], now)).reduce((a, p) => a + p.owed, 0n);
+}
+
+/** What the budget has left once everything promised is taken off. Read inside the transaction that changes either. */
+export async function spareBudget(tx: Tx, c: Campaign, now: Date): Promise<bigint> {
+  const { available } = await campaignBudget(tx, c.id);
+  return c.status === "live" && playRun(c) ? available - (await playOwed(tx, c.id, now)) : available;
 }
 
 // ---------- What stops a step ----------
@@ -160,14 +215,31 @@ export const PLAY_BLOCKED_WORDS: Record<"email" | "not_added" | "earlier" | "ear
   earlier_rejected: "The builder did not approve your first step, so the daily step stays closed.",
 };
 
-/** A run that had begun: Google counts days in a row, so it cannot be picked up again. */
-export async function runBroken(db: Db | Tx, enrollmentId: string): Promise<boolean> {
-  return Boolean(await db.selectFrom("submission as s").innerJoin("claim as k", "k.id", "s.claim_id").select("s.id").where("k.enrollment_id", "=", enrollmentId).limit(1).executeTakeFirst());
+/**
+ * Why somebody whose place is gone cannot start again. away: their run had begun, and Google counts days in a row. refused:
+ * the builder did not approve their first step. Null: they never began.
+ */
+export async function runOver(db: Db | Tx, enrollmentId: string, now: Date): Promise<PlayOver | null> {
+  const claims = await db
+    .selectFrom("claim as k")
+    .innerJoin("step_def as d", "d.id", "k.step_def_id")
+    .select(["k.status", "k.step_def_id", "d.daily", "d.kind", "d.position"])
+    .where("k.enrollment_id", "=", enrollmentId)
+    .orderBy("d.position")
+    .execute();
+  if (claims.some(isDaily)) return "away";
+  const handedIn = claims.find((k) => k.status === "submitted");
+  if (!handedIn) return null;
+  return (await rejectedForGood(db, enrollmentId, now)).has(handedIn.step_def_id) ? "refused" : "away";
 }
+export const RUN_OVER_WORDS: Record<PlayOver, string> = {
+  away: "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.",
+  refused: "Your first step in this test was not approved, so you cannot start it again.",
+};
 
 /** After the last day to join, whether somebody's days, or the builder's part, are still open. */
 export async function playStillRunning(db: Db | Tx, campaignId: string, now: Date): Promise<boolean> {
-  return (await playPlaces(db, [campaignId], now)).some((p) => playHoldsOpen(p.facts, now.getTime()));
+  return (await playPlaces(db, [campaignId], now)).some((p) => p.holdsOpen);
 }
 
 // ---------- Google accounts ----------
@@ -230,18 +302,24 @@ export async function markAdded(ctx: Ctx, campaignId: string, testers: Array<{ t
 
 // ---------- What each side sees ----------
 
-export async function ownPlayPlace(ctx: Pick<Ctx, "db" | "box">, c: Campaign, enrollment: Enrollment, standing: PlayStanding): Promise<PlayPlaceDto> {
+export async function ownPlayPlace(ctx: Pick<Ctx, "db" | "box">, c: Campaign, enrollment: Enrollment, { standing, keptUntil, shut }: PlayPlace): Promise<PlayPlaceDto> {
   const row = await ctx.db.selectFrom("tester_email").select("sealed").where("enrollment_id", "=", enrollment.id).executeTakeFirst();
   return {
     state: standing.state,
     email: row ? ctx.box.open(row.sealed).toString("utf8") : null,
     canChangeEmail: c.status === "live" && standing.day === 0 && !(await started(ctx.db, enrollment.id)),
-    keptUntil: standing.keptUntil === null ? null : new Date(standing.keptUntil).toISOString(),
+    keptUntil: keptUntil === null ? null : new Date(keptUntil).toISOString(),
+    shut,
     link: playPackage(c.app_url) ? playOptInLink(playPackage(c.app_url)!) : c.app_url,
   };
 }
 
-/** What the budget covers, and what is missing for the places still free. */
+const isHeld = (p: PlayPlace, now: Date): boolean => p.keptUntil === null || p.keptUntil > now.getTime();
+
+/**
+ * What the budget covers, and what is missing: for the places still free, and for whoever is in the test if a hold was lost
+ * or somebody came back whose money had gone on.
+ */
 export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: PlayPlace[]): Promise<{ perRun: bigint; owed: bigint; covers: number; open: number; missing: bigint }> {
   const [steps, budget, all, asked] = await Promise.all([
     db.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute(),
@@ -249,7 +327,7 @@ export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: Pl
     places ?? playPlaces(db, [c.id], now),
     db.selectFrom("tranche").select((eb) => eb.fn.sum<string | null>("amount_shannons").as("n")).where("campaign_id", "=", c.id).where("status", "=", "requested").executeTakeFirst(),
   ]);
-  const held = all.filter((p) => p.standing.keptUntil === null || p.standing.keptUntil > now.getTime());
+  const held = all.filter((p) => isHeld(p, now));
   const owed = held.reduce((a, p) => a + p.owed, 0n);
   const perRun = runCost(c, steps);
   const joining = c.status !== "live" || !c.closes_at || c.closes_at > now;
@@ -257,7 +335,7 @@ export async function playMoney(db: Db | Tx, c: Campaign, now: Date, places?: Pl
   const free = budget.available - owed;
   const covers = perRun > 0n && free > 0n ? Math.min(open, Number(free / perRun)) : 0;
   const short = BigInt(open) * perRun - free - BigInt(asked?.n ?? 0);
-  return { perRun, owed, covers, open, missing: open > covers && short > 0n ? short : 0n };
+  return { perRun, owed, covers, open, missing: short > 0n ? short : 0n };
 }
 
 /** The builder's page. `withEmails` only for the campaign's own builder. */
@@ -291,13 +369,15 @@ export async function playRunDto(ctx: Pick<Ctx, "db" | "box">, c: Campaign, with
       displayName: e.display_name,
       email: address.get(e.id) ?? null,
       state: standing.state,
-      place: !p ? "left" : standing.keptUntil !== null && standing.keptUntil <= now.getTime() ? "away" : "held",
+      place: !p ? "left" : isHeld(p, now) ? "held" : "away",
+      blocked: p?.blocked ?? false,
+      shut: p?.shut ?? false,
       joinedAt: e.active_since.toISOString(),
       emailAt: iso(facts.emailAt),
       addedAt: iso(facts.addedAt),
       optedInAt: iso(facts.firstAt),
       lastAt: iso(facts.lastAt),
-      keptUntil: p ? iso(standing.keptUntil) : null,
+      keptUntil: p ? iso(p.keptUntil) : null,
       day: standing.day,
       opens: Number(o?.opens ?? 0),
     };

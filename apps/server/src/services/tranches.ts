@@ -647,10 +647,15 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     });
   }
 
-  /** Cancel a hold that is not needed. Errors are resolved by asking the hub what the invoice's status is. */
-  private async cancelHold(t: Tranche, reason: string): Promise<boolean> {
+  /** Cancel a hold that is not needed; `unless` looks once more, with the campaign locked. Errors are resolved by asking the hub what the invoice's status is. */
+  private async cancelHold(t: Tranche, reason: string, unless?: (tx: Tx) => Promise<boolean>): Promise<boolean> {
     await this.hangUpIfAsleep(t).catch(() => undefined);
     const outcome = await this.db.transaction().execute(async (tx) => {
+      if (unless) {
+        // Joining and starting a step lock the campaign too, so nobody can count on this hold in between.
+        await tx.selectFrom("campaign").select("id").where("id", "=", t.campaign_id).forNoKeyUpdate().executeTakeFirstOrThrow();
+        if (await unless(tx)) return "needed";
+      }
       const locked = await tx.selectFrom("tranche").selectAll().where("id", "=", t.id).forUpdate().executeTakeFirstOrThrow();
       if (locked.status !== "requested" && locked.status !== "received") return locked.status === "cancelled" ? "cancelled" : "skipped";
       try {
@@ -698,13 +703,16 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       .orderBy("idx")
       .execute();
     for (const t of due) {
-      const a = await this.amounts(this.db, t.campaign_id);
-      const { reserved } = await campaignBudget(this.db, t.campaign_id);
       const campaign = await this.db.selectFrom("campaign").select(["status", "builder_id", "template", "demo"]).where("id", "=", t.campaign_id).executeTakeFirstOrThrow();
-      // Testers in the middle of their 14 days were promised the rest, and no hold lasts that long.
-      const owed = campaign.status === "live" && playRun(campaign) ? await playOwed(this.db, t.campaign_id, this.now()) : 0n;
-      const needed = a.committedAll + reserved + owed > a.settled + a.settling;
-      const resolved = needed ? ["settling", "settled"].includes(await this.settle(t, "deadline")) : await this.cancelHold(t, "deadline");
+      const isNeeded = async (db: Db | Tx) => {
+        const a = await this.amounts(db, t.campaign_id);
+        const { reserved } = await campaignBudget(db, t.campaign_id);
+        // Testers in the middle of their 14 days were promised the rest, and no hold lasts that long.
+        const owed = campaign.status === "live" && playRun(campaign) ? await playOwed(db, t.campaign_id, this.now()) : 0n;
+        return a.committedAll + reserved + owed > a.settled + a.settling;
+      };
+      // Needed after all when it came to letting go: the next round, seconds later, collects it.
+      const resolved = (await isNeeded(this.db)) ? ["settling", "settled"].includes(await this.settle(t, "deadline")) : await this.cancelHold(t, "deadline", isNeeded);
       if (!resolved) continue;
       if (campaign.status === "live") await this.requestTranches(t.campaign_id, campaign.builder_id, 1).catch(() => undefined);
     }

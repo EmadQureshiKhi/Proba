@@ -39,9 +39,12 @@ export function passHours(campaignId: string, hours: number): void {
     [
       "BEGIN",
       `UPDATE campaign SET ${move("published_at", "closes_at", "paused_at")} WHERE id = '${campaignId}'`,
+      `UPDATE campaign_pause SET ${move("started_at", "ended_at")} WHERE campaign_id = '${campaignId}'`,
       `UPDATE enrollment SET ${move("created_at", "active_since", "released_at", "email_at", "added_at")} WHERE campaign_id = '${campaignId}'`,
       `UPDATE claim SET ${move("created_at", "started_at", "expires_at")} WHERE enrollment_id IN ${mine}`,
       `UPDATE submission SET ${move("created_at", "decided_at", "review_due_at", "appeal_until")} WHERE campaign_id = '${campaignId}'`,
+      `UPDATE appeal SET ${move("created_at", "due_at", "resolved_at")} WHERE submission_id IN (SELECT id FROM submission WHERE campaign_id = '${campaignId}')`,
+      `UPDATE app_problem SET ${move("created_at", "resolved_at")} WHERE campaign_id = '${campaignId}'`,
       `UPDATE tranche SET ${move("created_at", "received_at", "settle_deadline_at", "tlc_expiry_at", "settle_requested_at", "settled_at")} WHERE campaign_id = '${campaignId}'`,
       "COMMIT",
     ].join("; "),

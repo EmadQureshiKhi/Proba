@@ -332,8 +332,8 @@ describe("places", () => {
     const back = await call(env.h, "POST", `/api/campaigns/${c.id}/enroll`, { user: t });
     expect(errorCode(back)).toBe("run_over");
     const lost = (await call<TaskFeedDetailDto>(env.h, "GET", "/api/me/tasks", { user: t })).body.lost!;
-    expect(lost.find((l) => l.campaignId === c.id)).toMatchObject({ final: true });
-    expect((await card(c.slug, t)).place).toMatchObject({ state: "released", final: true });
+    expect(lost.find((l) => l.campaignId === c.id)).toMatchObject({ final: "away" });
+    expect((await card(c.slug, t)).place).toMatchObject({ state: "released", final: "away" });
   });
 
   it("does not run while the campaign is paused", async () => {
@@ -413,6 +413,176 @@ describe("money", () => {
     await joined(c);
     const states = new Map((await board(c.id)).testers.map((t) => [t.testerId, t.place]));
     expect([states.get(early.accountId), states.get(late.accountId)]).toEqual(["left", "held"]);
+  });
+
+  /** A live run with `runs` whole runs locked, to the shannon, in `parts` holds. */
+  async function paidFor(testers: number, runs: number, parts = 1) {
+    const draft = await createDraft(env.h, builder, { ...PLAY, testers });
+    const cost = costOf(draft);
+    for (let i = 0; i < parts; i++) await fund(env.h, draft.id, (cost * BigInt(runs)) / BigInt(parts));
+    const c = (await call<BuilderCampaignDto>(env.h, "POST", `/api/campaigns/${draft.id}/publish`, { user: builder, body: { policyAttested: true } })).body;
+    return { c, cost };
+  }
+  const tranches = () => new TrancheService(env.h.db, env.h.hub, env.h.bus, env.h.ctx.box, env.h.payouts);
+  /** What is left once everybody has earned all they can; below zero somebody's days would stop. */
+  const spare = async (id: string) => (await campaignBudget(env.h.db, id)).available - (await playOwed(env.h.db, id, new Date()));
+  const block = (c: { id: string }, t: Tester, method: "POST" | "DELETE" = "POST") => call(env.h, method, `/api/campaigns/${c.id}/testers/${t.accountId}/block`, { user: builder, ...(method === "POST" ? { body: {} } : {}) });
+  const reject = (id: string) => call(env.h, "POST", `/api/submissions/${id}/reject`, { user: builder, body: { reason: "app_not_shown", note: "The picture shows another app." } });
+
+  it("lets the builder lock what testers are still owed, also with every place taken and after the last day to join", async () => {
+    const { c, cost } = await paidFor(3, 3, 3);
+    for (let i = 0; i < 3; i++) await joined(c, "added");
+    expect((await board(c.id)).money).toMatchObject({ open: 0, missingShannons: "0" });
+    await expect(tranches().requestTranches(c.id, builder.accountId, 1)).rejects.toMatchObject({ code: "covered" });
+    const lost = await env.h.db.selectFrom("tranche").select("id").where("campaign_id", "=", c.id).orderBy("idx").executeTakeFirstOrThrow();
+    await env.h.db.updateTable("tranche").set({ status: "failed" }).where("id", "=", lost.id).execute();
+    expect((await board(c.id)).money).toMatchObject({ open: 0, missingShannons: cost.toString() });
+    await passTime(env.h, c.id, DAY);
+    await env.h.db.updateTable("campaign").set({ closes_at: new Date(Date.now() - HOUR) }).where("id", "=", c.id).execute();
+    expect((await board(c.id)).money).toMatchObject({ open: 0, missingShannons: cost.toString() });
+    const [asked] = await tranches().requestTranches(c.id, builder.accountId, 1);
+    expect(asked!.amount_shannons).toBeGreaterThanOrEqual(cost);
+    // Asked for once is enough.
+    expect((await board(c.id)).money.missingShannons).toBe("0");
+  });
+
+  it("takes no late first step once the place and its money went to somebody else", async () => {
+    const { c } = await paidFor(1, 1);
+    const a = await joined(c, "added");
+    await passTime(env.h, c.id, 2 * DAY - HOUR);
+    const k = await claim(env.h, a, c.steps[0]!.id);
+    await passTime(env.h, c.id, HOUR + 60_000);
+    // Running, it keeps the place, on the builder's page as well as for whoever wants to join.
+    expect((await board(c.id)).testers[0]!.place).toBe("held");
+    expect((await card(c.slug)).slotsLeft).toBe(0);
+    await passTime(env.h, c.id, 2 * HOUR);
+    expect((await board(c.id)).testers[0]!.place).toBe("away");
+    const late = async () => {
+      const evidenceSha256 = await customEvidenceSha256(k.id, [{ id: "p1", type: "text", value: "Late." }]);
+      const inv = testerInvoice(a, c.id, k.id, evidenceSha256, BigInt(c.steps[0]!.payoutShannons));
+      return call(env.h, "POST", `/api/claims/${k.id}/submit`, { user: a, body: { evidenceSha256, payoutInvoice: inv.invoice, proofs: [{ id: "p1", text: "Late." }], form: {} } });
+    };
+    const b = await joined(c, "added");
+    expect(errorCode(await late())).toBe("place_lost");
+    expect(await spare(c.id)).toBe(0n);
+    await handIn(b, c, 0);
+  });
+
+  it("asks for what is missing when a blocked tester is let in again after somebody took the money", async () => {
+    const { c, cost } = await paidFor(2, 1);
+    const a = await joined(c, "added");
+    await block(c, a);
+    // Nothing of theirs is open, so the place and the money are free, and nobody has to add them to the list.
+    expect((await board(c.id)).testers[0]).toMatchObject({ place: "away", blocked: true });
+    await joined(c, "added");
+    await block(c, a, "DELETE");
+    expect((await board(c.id)).money).toMatchObject({ open: 0, missingShannons: cost.toString() });
+  });
+
+  it("frees the place of a blocked tester who stops coming, on the page and for the next one", async () => {
+    const c = await live({ testers: 1 });
+    const t = await joined(c, "added");
+    await handIn(t, c, 0);
+    await handIn(t, c, 1);
+    await approveAll(c.id);
+    await block(c, t);
+    // Days they began go on.
+    await passTime(env.h, c.id, 2 * DAY);
+    expect((await board(c.id)).testers[0]!.place).toBe("held");
+    expect((await card(c.slug)).slotsLeft).toBe(0);
+    await passTime(env.h, c.id, DAY + HOUR);
+    expect((await board(c.id)).testers[0]!.place).toBe("away");
+    expect((await card(c.slug)).slotsLeft).toBe(1);
+    await joined(c);
+  });
+
+  it("keeps the place while a report about the app is open, on the page too, and gives three days after the answer", async () => {
+    const c = await live({ testers: 1 });
+    const t = await joined(c, "added");
+    await handIn(t, c, 0);
+    const k = await claim(env.h, t, c.steps[1]!.id);
+    expect((await call(env.h, "POST", `/api/claims/${k.id}/problem`, { user: t, body: { kind: "error", note: "It closes at once." } })).status).toBeLessThan(300);
+    await passTime(env.h, c.id, 5 * DAY);
+    expect((await board(c.id)).testers[0]!.place).toBe("held");
+    expect((await board(c.id)).money.open).toBe(0);
+    expect((await card(c.slug)).slotsLeft).toBe(0);
+    await env.h.db.updateTable("app_problem").set({ resolved_at: new Date() }).where("campaign_id", "=", c.id).execute();
+    await passTime(env.h, c.id, 3 * DAY - HOUR);
+    expect((await board(c.id)).testers[0]!.place).toBe("held");
+    await passTime(env.h, c.id, 2 * HOUR);
+    expect((await board(c.id)).testers[0]!.place).toBe("away");
+  });
+
+  it("owes nothing for days that cannot begin, and gives that place away", async () => {
+    const c = await live({ testers: 1 });
+    const t = await joined(c, "added");
+    await reject((await handIn(t, c, 0)).body.id);
+    expect((await board(c.id)).testers[0]!.place).toBe("held");
+    await passTime(env.h, c.id, DAY + HOUR);
+    await env.h.db.updateTable("submission").set({ appeal_until: null }).where("campaign_id", "=", c.id).execute();
+    expect(await playOwed(env.h.db, c.id, new Date())).toBe(0n);
+    expect((await board(c.id)).testers[0]).toMatchObject({ place: "away", shut: true });
+    // Nobody tells them to start a step to keep it.
+    expect((await feed(t, c)).campaign.place).toMatchObject({ state: "held", keptUntil: null });
+    await joined(c);
+    const back = await call(env.h, "POST", `/api/campaigns/${c.id}/enroll`, { user: t });
+    expect(errorCode(back)).toBe("run_over");
+    expect(back.raw).toContain("not approved");
+    expect((await card(c.slug, t)).place).toMatchObject({ state: "released", final: "refused" });
+  });
+
+  it("takes a late appeal only with money for all it can lead to", async () => {
+    const { c } = await paidFor(2, 2);
+    const a = await joined(c, "added");
+    await joined(c, "added");
+    await handIn(a, c, 0);
+    await approveAll(c.id);
+    let refused = "";
+    for (let d = 1; d <= PLAY_DAYS; d++) {
+      const s = await handIn(a, c, 1);
+      if (d === 3) {
+        await reject(s.body.id);
+        refused = s.body.id;
+      } else await approveAll(c.id);
+      await passTime(env.h, c.id, DAY);
+      if (d === 5) await env.h.db.updateTable("submission").set({ appeal_until: null }).where("id", "=", refused).execute();
+    }
+    // The day and the bonus it would complete are free now. With somebody else's run on that money, the appeal is too late.
+    const bonus = BigInt(Math.floor(0.5 / c.ckbUsdRate)) * CKB;
+    const day = BigInt(c.steps[1]!.payoutShannons);
+    expect(await spare(c.id)).toBeGreaterThanOrEqual(day + bonus);
+    const appeal = () => call(env.h, "POST", `/api/submissions/${refused}/appeal`, { user: a, body: { note: "It is the app." } });
+    const hold = await env.h.db.selectFrom("tranche").select(["id", "amount_shannons"]).where("campaign_id", "=", c.id).executeTakeFirstOrThrow();
+    const free = await spare(c.id);
+    await env.h.db.updateTable("tranche").set({ amount_shannons: hold.amount_shannons - (free - day) }).where("id", "=", hold.id).execute();
+    expect(errorCode(await appeal())).toBe("budget_exhausted");
+    expect((await env.h.db.selectFrom("submission").select("status").where("id", "=", refused).executeTakeFirstOrThrow()).status).toBe("rejected");
+    await env.h.db.updateTable("tranche").set({ amount_shannons: hold.amount_shannons - (free - day - bonus) }).where("id", "=", hold.id).execute();
+    expect((await appeal()).status).toBeLessThan(300);
+    // All of it is set aside, once.
+    expect(await spare(c.id)).toBe(0n);
+  });
+
+  it("does not let go of a hold somebody has just joined on", async () => {
+    const { c } = await paidFor(1, 1);
+    const hold = await env.h.db.selectFrom("tranche").select("id").where("campaign_id", "=", c.id).executeTakeFirstOrThrow();
+    // The holds of the other tests have no real preimage, so the guard has to leave them alone.
+    await env.h.db.updateTable("tranche").set({ settle_deadline_at: new Date(Date.now() + 365 * DAY) }).execute();
+    await env.h.db.updateTable("tranche").set({ settle_deadline_at: new Date(Date.now() - 1000) }).where("id", "=", hold.id).execute();
+    const service = tranches();
+    // Somebody joins after the guard has looked at the money and before it lets go of the hold.
+    const own = service as unknown as { hangUpIfAsleep: (t: unknown) => Promise<void> };
+    const before = own.hangUpIfAsleep.bind(service);
+    let came = false;
+    own.hangUpIfAsleep = async (t) => {
+      if (!came) await joined(c);
+      came = true;
+      await before(t);
+    };
+    await service.guardDeadlines();
+    expect(came).toBe(true);
+    expect((await env.h.db.selectFrom("tranche").select("status").where("id", "=", hold.id).executeTakeFirstOrThrow()).status).not.toBe("cancelled");
+    expect(await spare(c.id)).toBeGreaterThanOrEqual(0n);
   });
 
   it("approves many at once, and leaves what was decided", async () => {
@@ -539,6 +709,31 @@ describe("a whole run", () => {
       builder = before;
       env.h.payouts.setGuard(null as never);
     }
+  });
+
+  it("does not end on somebody who is doing the first step, and not for ever because of them", async () => {
+    const c = await live({ testers: 1 });
+    const t = await joined(c, "email");
+    await passTime(env.h, c.id, (PLAY_JOIN_DAYS - 1) * DAY);
+    await addAll(c.id);
+    await passTime(env.h, c.id, 2 * DAY - HOUR);
+    await claim(env.h, t, c.steps[0]!.id);
+    await passTime(env.h, c.id, HOUR + 60_000);
+    expect(await endDueCampaigns(env.h.ctx, new Date())).not.toContain(c.id);
+    await passTime(env.h, c.id, 2 * HOUR);
+    // A new try after the time to join is over keeps nothing open.
+    await claim(env.h, t, c.steps[0]!.id);
+    expect(await endDueCampaigns(env.h.ctx, new Date())).toContain(c.id);
+  });
+
+  it("does not take back somebody whose days began and ran on, with nothing handed in", async () => {
+    const c = await live({ testers: 1, steps: [STEPS[1]!] });
+    const t = await joined(c, "added");
+    await start(t, c, 0);
+    await passTime(env.h, c.id, 4 * DAY);
+    const other = await joined(c);
+    expect(errorCode(await call(env.h, "POST", `/api/campaigns/${c.id}/enroll`, { user: t }))).toBe("run_over");
+    expect((await feed(other, c)).play!.state).toBe("needs_email");
   });
 
   it("lets everybody who joined in time finish, and then ends by itself", async () => {

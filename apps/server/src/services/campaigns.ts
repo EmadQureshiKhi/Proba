@@ -44,7 +44,7 @@ import { budgetDto, campaignDto, trancheDto } from "./dto.js";
 import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
 import { endPauseInTx } from "./pause.js";
-import { playRun, runBroken } from "./play.js";
+import { playRun, runOver } from "./play.js";
 import { freePlaces, isIdle, placesOf } from "./places.js";
 import { campaignTags, setTags } from "./tags.js";
 import { currentCkbUsdRate } from "./rates.js";
@@ -629,8 +629,8 @@ export async function publicCampaignDto(db: Db, c: Campaign, viewer: Pick<Accoun
     c.min_approved && viewer?.role === "tester" ? approvedSteps(db, viewer.id) : null,
   ]);
   const own = places.find((p) => p.testerId === viewerId);
-  const final = !own && mine?.status === "released" && playRun(c) && (await runBroken(db, mine.id));
-  const keptUntil = own && !own.busy && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
+  const final = !own && mine?.status === "released" && playRun(c) ? await runOver(db, mine.id, now) : null;
+  const keptUntil = own && !own.busy && !own.play?.shut && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
   return {
     ...campaignDto(c, steps),
     tags,

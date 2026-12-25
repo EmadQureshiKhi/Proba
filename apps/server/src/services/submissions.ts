@@ -28,7 +28,7 @@ import type { Account, Campaign, Claim, StepDef, StoredProof, Submission } from 
 import { ApiError, badRequest, conflict } from "../http/errors.js";
 import { ATTESTATION_KIND, verifyAttestation } from "./attest.js";
 import { campaignBudget } from "./budget.js";
-import { ownedClaim, reproductionTargets } from "./claims.js";
+import { ownedClaim, placeLost, reproductionTargets } from "./claims.js";
 import { afterCampaignSeconds } from "./clock.js";
 import { claimOpen, expireOverdue } from "./late.js";
 import { appendLedger } from "./ledger.js";
@@ -260,6 +260,9 @@ async function reserveAgain(tx: Tx, h: Handover, now: Date): Promise<void> {
   }
   // This claim's own reservation too: until it is let go, it would stand in its own way.
   await expireOverdue(tx, h.campaign.id, now);
+  // Somebody else has the place by now, and the money for it.
+  const place = await tx.selectFrom("enrollment").select("status").where("id", "=", h.claim.enrollment_id).executeTakeFirstOrThrow();
+  if (place.status === "released") throw placeLost();
   const { available } = await campaignBudget(tx, h.campaign.id);
   if (available < h.step.tester_payout_shannons) throw conflict("budget_exhausted", "The money for this step went to another tester after your time ran out.");
 }

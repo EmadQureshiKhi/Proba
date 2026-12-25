@@ -173,8 +173,11 @@ Google counts days in a row, so a tester who leaves has to be replaced by somebo
 
 - A place without a Google account is free again after a day.
 - Somebody you added has two days to join the test.
+  A first step they have started by then keeps the place until its time is over.
 - A tester who hands in nothing for three days can lose the place to somebody new, and cannot pick the run up again.
 - While it is your turn to add somebody, their place is safe.
+- A report that your app isn't working keeps the place until you answer it, and gives the tester three days from then.
+- If you refuse somebody's first step, their place is free again as soon as they can no longer appeal.
 
 A new tester is taken only when your budget pays for their whole run on top of everybody else's.
 When it does not, the page says how much is missing, and **Lock what is missing** adds exactly that.
@@ -184,6 +187,7 @@ When it does not, the page says how much is missing, and **Lock what is missing*
 Fiber holds money for 8 days at most, and a run takes 14.
 When a hold runs out during a Play run, Proba collects as much as your testers can still earn, so nobody's days go unpaid.
 What nobody earned comes back to your wallet when the campaign closes.
+Should the budget ever fall short of what the testers in the test can still earn, for example because you let a blocked tester back in, the campaign's page says so and how much to lock.
 
 ### When 12 testers have their 14 days
 

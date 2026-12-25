@@ -22,7 +22,8 @@ export function PlaceNote({ c }: { c: PublicCampaignDto }) {
   );
 }
 
-/** Why a place went to somebody else. `final`: the days of a Play run count only in a row, so there is no coming back. */
+/** Why a place went to somebody else. `final`: there is no coming back to this Play run. */
 export function lostText(l: Pick<LostPlaceDto, "final">): string {
+  if (l.final === "refused") return "Your first step was not approved, and the days in the test start with it, so the place is open to somebody else.";
   return l.final ? "Nothing was handed in for three days, and Google counts days in a row, so the next tester starts afresh. What you handed in is still decided and paid." : "Nothing was handed in for too long, so the next tester took it.";
 }

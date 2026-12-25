@@ -241,5 +241,7 @@ export async function passTime(h: Harness, campaignId: string, ms: number): Prom
   await sql`UPDATE enrollment SET ${move(["created_at", "active_since", "released_at", "email_at", "added_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
   await sql`UPDATE claim SET ${move(["created_at", "started_at", "expires_at"])} WHERE enrollment_id IN ${mine}`.execute(h.db);
   await sql`UPDATE submission SET ${move(["created_at", "decided_at", "review_due_at", "appeal_until"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
+  await sql`UPDATE appeal SET ${move(["created_at", "due_at", "resolved_at"])} WHERE submission_id IN (SELECT id FROM submission WHERE campaign_id = ${campaignId})`.execute(h.db);
+  await sql`UPDATE app_problem SET ${move(["created_at", "resolved_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
   await sql`UPDATE tranche SET ${move(["created_at", "received_at", "settle_deadline_at", "tlc_expiry_at", "settle_requested_at", "settled_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
 }

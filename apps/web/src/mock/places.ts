@@ -1,7 +1,7 @@
 /** Places, tries, blocks and what a builder sees about testers, played by the mock: the same rules as the server. */
 import { MAX_OPEN_STEPS, MAX_STARTS, PLACE_IDLE_S, START_AGAIN_S, isPlayRun, type CampaignTesterDto, type LostPlaceDto, type PlaceDto, type StepDto, type TrackRecordDto } from "@proba/shared";
 import { getDb, type MCampaign, type MClaim } from "./db";
-import { playMoney, runOver, standingOf } from "./play";
+import { playKeptUntil, playMoney, runOver, shut } from "./play";
 
 const latest = (...at: Array<string | null | undefined>) => new Date(Math.max(...at.filter((x): x is string => Boolean(x)).map((x) => Date.parse(x)))).toISOString();
 const claimsOf = (c: MCampaign, testerId: string): MClaim[] => getDb().claims.filter((cl) => cl.campaignId === c.id && cl.testerId === testerId);
@@ -14,6 +14,10 @@ const pastEnd = (c: MCampaign) => Boolean(c.closesAt && Date.parse(c.closesAt) <
 /** When a place can go to somebody else; null while something keeps it, or while nobody could take it. */
 export function keptUntil(c: MCampaign, testerId: string): string | null {
   if (c.status !== "live" || c.pause || pastEnd(c)) return null;
+  if (isPlayRun(c)) {
+    const until = playKeptUntil(c, testerId);
+    return until === null ? null : new Date(until).toISOString();
+  }
   const claims = claimsOf(c, testerId);
   const running = claims.some((cl) => cl.status === "active");
   const after = (at: string) => new Date(Date.parse(at) + PLACE_IDLE_S * 1000).toISOString();
@@ -26,10 +30,6 @@ export function keptUntil(c: MCampaign, testerId: string): string | null {
     if (running || begun || submitted(c, testerId).some((s) => s.status === "pending_review" || s.status === "appealed")) return null;
     const appeals = submitted(c, testerId).flatMap((s) => (s.appealUntil ? [s.appealUntil] : []));
     return latest(new Date(0).toISOString(), ...(ended.length ? [after(latest(...ended))] : []), ...appeals);
-  }
-  if (isPlayRun(c)) {
-    const until = running ? null : standingOf(c, testerId).keptUntil;
-    return until === null ? null : new Date(until).toISOString();
   }
   if (submitted(c, testerId).length || running || (c.problems ?? []).some((p) => p.testerId === testerId && !p.resolvedAt)) return null;
   return after(latest(joinedAt(c, testerId), ...ended));
@@ -65,16 +65,20 @@ export function join(c: MCampaign, testerId: string) {
   if (c.gone) delete c.gone[testerId];
 }
 
+function finalOf(c: MCampaign, testerId: string) {
+  const final = runOver(c, testerId);
+  return final ? { final } : {};
+}
 export function placeOf(c: MCampaign, testerId: string): PlaceDto | null {
   const joined = c.enrolled.includes(testerId);
   if (isBlocked(c.builderId, testerId)) return { state: "blocked", keptUntil: null };
-  if (joined) return { state: "held", keptUntil: keptUntil(c, testerId) };
-  return c.gone?.[testerId] ? { state: "released", keptUntil: null, ...(runOver(c, testerId) ? { final: true } : {}) } : null;
+  if (joined) return { state: "held", keptUntil: isPlayRun(c) && shut(c, testerId) ? null : keptUntil(c, testerId) };
+  return c.gone?.[testerId] ? { state: "released", keptUntil: null, ...finalOf(c, testerId) } : null;
 }
 export function lostPlaces(testerId: string): LostPlaceDto[] {
   return getDb()
     .campaigns.filter((c) => c.status === "live" && c.gone?.[testerId] && !c.enrolled.includes(testerId) && !isBlocked(c.builderId, testerId))
-    .map((c) => ({ campaignId: c.id, slug: c.slug, title: c.title, at: c.gone![testerId]!, slotsLeft: slotsLeft(c), final: runOver(c, testerId) }));
+    .map((c) => ({ campaignId: c.id, slug: c.slug, title: c.title, at: c.gone![testerId]!, slotsLeft: slotsLeft(c), ...finalOf(c, testerId) }));
 }
 
 /** How often a step can still be started, and from when after too many tries: as soon as the oldest stop counting. */

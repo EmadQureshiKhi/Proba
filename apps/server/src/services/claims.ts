@@ -9,7 +9,7 @@
  * occurrence for good; an expired or released claim is revived on the next claim of the same key.
  */
 import { randomInt } from "node:crypto";
-import { ACCOUNTS_PER_BROWSER, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, START_AGAIN_S, TEMPLATES, type LostPlaceDto, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, tooFewApproved, usdToShannons } from "@proba/shared";
+import { ACCOUNTS_PER_BROWSER, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, START_AGAIN_S, type LostPlaceDto, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, tooFewApproved } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { sql, type Db, type Tx } from "../db/index.js";
 import type { Account, Campaign, Claim, Enrollment, StepDef } from "../db/types.js";
@@ -23,7 +23,7 @@ import { claimOpen, expireOverdue, lateUntil } from "./late.js";
 import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
 import { freePlacesOf, makeRoomInTx } from "./places.js";
-import { PLAY_BLOCKED_WORDS, ownPlayPlace, playBlocked, playPlaces, playRun, rejectedForGood, runBroken } from "./play.js";
+import { PLAY_BLOCKED_WORDS, RUN_OVER_WORDS, ownPlayPlace, playBlocked, playPlaces, playRun, rejectedForGood, reservationFor, runOver } from "./play.js";
 import { approvedSteps, blockedBy, isBlocked } from "./testers.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
@@ -80,7 +80,8 @@ export async function enroll(ctx: Ctx, account: Account, campaignId: string, met
     // Whoever had a place before met the builder's terms of that day.
     const tooFew = c.min_approved && !existing ? tooFewApproved(c.min_approved, await approvedSteps(tx, account.id)) : null;
     if (tooFew) throw conflict("too_few_approved", tooFew);
-    if (existing && playRun(c) && (await runBroken(tx, existing.id))) throw conflict("run_over", "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.");
+    const over = existing && playRun(c) ? await runOver(tx, existing.id, now) : null;
+    if (over) throw conflict("run_over", RUN_OVER_WORDS[over]);
     if (!(await makeRoomInTx(tx, c, now))) throw conflict("campaign_full", "This campaign has all the testers it needs.");
     if (existing) {
       const again = await tx.updateTable("enrollment").set({ status: "active", active_since: now, released_at: null, email_at: null, added_at: null, ip: meta.ip, ip_country: meta.country }).where("id", "=", existing.id).returningAll().executeTakeFirstOrThrow();
@@ -250,26 +251,9 @@ export function targetDto(t: BugTarget): ReproductionTargetDto {
   return { submissionId: t.id, title: str(t.form.title), steps: str(t.form.steps), expected: str(t.form.expected), actual: str(t.form.actual), device: str(t.form.device), decidesAppeal: t.decidesAppeal };
 }
 
-/** Shannons a claim reserves: the step payout, plus the completion bonus on the claim that would complete a Play pass. */
-async function reservationFor(tx: Tx, step: StepDef, campaign: Campaign, enrollmentId: string): Promise<bigint> {
-  const bonusUsd = TEMPLATES[campaign.template].completionBonusUsd;
-  if (!isDaily(step) || !bonusUsd) return step.tester_payout_shannons;
-  // Days still in review count too: they may all be approved by the time this one is.
-  const counted = await tx
-    .selectFrom("submission")
-    .innerJoin("claim", "claim.id", "submission.claim_id")
-    .select((eb) => eb.fn.countAll<string>().as("n"))
-    .where("claim.enrollment_id", "=", enrollmentId)
-    .where("submission.step_def_id", "=", step.id)
-    .where("submission.status", "<>", "rejected")
-    .executeTakeFirstOrThrow();
-  const completing = Number(counted.n) === step.max_per_tester - 1;
-  return step.tester_payout_shannons + (completing ? usdToShannons(bonusUsd, Number(campaign.ckb_usd_rate)) : 0n);
-}
-
 // ---------- Claims ----------
 
-const placeLost = () => conflict("place_lost", "Your place went to somebody else, because nothing was handed in for too long.");
+export const placeLost = () => conflict("place_lost", "Your place went to somebody else, because nothing was handed in for too long.");
 
 export async function createClaim(ctx: Ctx, account: Account, body: { stepId: string; occurrenceKey?: string; device?: "phone" | "desktop" }, now: Date): Promise<{ claim: Claim; created: boolean }> {
   const step = await ctx.db.selectFrom("step_def").selectAll().where("id", "=", body.stepId).executeTakeFirst();
@@ -492,7 +476,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           problem: problem ? { kind: problem.kind, note: problem.note, createdAt: problem.created_at.toISOString(), resolvedAt: problem.resolved_at?.toISOString() ?? null, answer: problem.answer } : null,
         });
       }
-      return { campaign: card, steps: out, play: play ? await ownPlayPlace(ctx, c, e, play.standing) : null };
+      return { campaign: card, steps: out, play: play ? await ownPlayPlace(ctx, c, e, play) : null };
     }),
   );
   return { campaigns, lost: await lostPlaces(ctx.db, account.id, now) };
@@ -524,5 +508,10 @@ async function lostPlaces(db: Db, testerId: string, now: Date): Promise<LostPlac
   const blocked = await blockedBy(db, testerId);
   const open = rows.filter((r) => !blocked.has(r.builder_id));
   const free = await freePlacesOf(db, open, now);
-  return Promise.all(open.map(async (r) => ({ campaignId: r.id, slug: r.slug, title: r.title, at: r.released_at!.toISOString(), slotsLeft: free.get(r.id)!, final: playRun(r) && (await runBroken(db, r.enrollment_id)) })));
+  return Promise.all(
+    open.map(async (r) => {
+      const final = playRun(r) ? await runOver(db, r.enrollment_id, now) : null;
+      return { campaignId: r.id, slug: r.slug, title: r.title, at: r.released_at!.toISOString(), slotsLeft: free.get(r.id)!, ...(final ? { final } : {}) };
+    }),
+  );
 }

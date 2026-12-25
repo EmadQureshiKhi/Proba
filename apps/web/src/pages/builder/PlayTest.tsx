@@ -161,8 +161,12 @@ function AddToTest({ c, run, setRun }: { c: BuilderCampaignDto; run: PlayRunDto;
     setBusy(true);
     setError(null);
     try {
-      setRun(await api.playAdded(c.id, add.map((t) => ({ testerId: t.testerId, emailAt: t.emailAt! }))));
-      toast(`${plural(add.length, "tester")} can start now.`, "check");
+      const next = await api.playAdded(c.id, add.map((t) => ({ testerId: t.testerId, emailAt: t.emailAt! })));
+      setRun(next);
+      // Somebody who corrected their account meanwhile still waits, with the new one.
+      const changed = waiting(next).filter((t) => add.some((a) => a.testerId === t.testerId)).length;
+      if (changed < add.length) toast(`${plural(add.length - changed, "tester")} can start now.`, "check");
+      if (changed) toast(`${plural(changed, "tester")} gave another Google account just now. Add the new one.`, "alert");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -365,6 +369,8 @@ const rank = (t: PlayTesterDto) => (t.place === "left" ? 9 : t.place === "away" 
 function standing(t: PlayTesterDto): { tone: "neutral" | "locked" | "review" | "settled"; text: string; note: string | null } {
   const last = t.lastAt ? `Last hand-in ${fmtRelative(t.lastAt)}` : null;
   if (t.place === "left") return { tone: "neutral", text: t.day ? `Left on day ${t.day}` : "Left before the test", note: "Their place went to somebody else" };
+  if (t.place === "away" && t.shut) return { tone: "neutral", text: "First step not approved", note: "Their place is open to somebody new" };
+  if (t.place === "away" && t.blocked && !t.day) return { tone: "neutral", text: "Blocked", note: "Their place is open to somebody new" };
   if (t.place === "away") return { tone: "review", text: t.day ? "Stopped coming" : "Did not start", note: last ?? "Their place is open to somebody new" };
   switch (t.state) {
     case "needs_email":
@@ -384,8 +390,10 @@ function TesterTable({ c, run, setRun }: { c: BuilderCampaignDto; run: PlayRunDt
   const toast = useToast();
   async function takeBack(t: PlayTesterDto) {
     try {
-      setRun(await api.playAdded(c.id, [{ testerId: t.testerId, emailAt: t.emailAt! }], false));
-      toast(`${t.displayName} waits to be added again.`, "check");
+      const next = await api.playAdded(c.id, [{ testerId: t.testerId, emailAt: t.emailAt! }], false);
+      setRun(next);
+      if (next.testers.find((x) => x.testerId === t.testerId)?.addedAt) toast(`${t.displayName} has started testing, so they stay added.`, "alert");
+      else toast(`${t.displayName} waits to be added again.`, "check");
     } catch (err) {
       toast(errorMessage(err), "alert");
     }

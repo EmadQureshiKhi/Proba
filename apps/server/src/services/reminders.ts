@@ -18,7 +18,7 @@ import { openCampaigns, seenBy, withTagsNow } from "./market.js";
 import { waitingForOperator } from "./moderation.js";
 import { pausesOf } from "./pause.js";
 import { isIdle, placesOf } from "./places.js";
-import { playMoney, playRun, runBroken } from "./play.js";
+import { playMoney, playRun, runOver } from "./play.js";
 import { isDaily } from "./proofs.js";
 import { appealRoute } from "./review.js";
 import { notify } from "./push.js";
@@ -310,8 +310,8 @@ async function places(ctx: Ctx, now: Date): Promise<Candidate[]> {
     }),
     ...(await Promise.all(
       lost.map(async (l) => {
-        const over = playRun(l) && (await runBroken(ctx.db, l.id));
-        return { accountId: l.tester_id, kind: "place_lost", ref: l.id, since: l.released_at!, gapMs: DAY, ttlS: 43_200, message: { title: "Your place went to somebody else", body: `${l.title}: ${over ? "nothing was handed in for three days. Other campaigns are open to you." : "nothing was handed in for too long. You can join again while there is a place."}`, url: over ? "/campaigns" : `/c/${l.slug}` } };
+        const over = playRun(l) ? await runOver(ctx.db, l.id, now) : null;
+        return { accountId: l.tester_id, kind: "place_lost", ref: l.id, since: l.released_at!, gapMs: DAY, ttlS: 43_200, message: { title: "Your place went to somebody else", body: `${l.title}: ${over === "refused" ? "your first step was not approved. Other campaigns are open to you." : over ? "nothing was handed in for three days. Other campaigns are open to you." : "nothing was handed in for too long. You can join again while there is a place."}`, url: over ? "/campaigns" : `/c/${l.slug}` } };
       }),
     )),
   ];

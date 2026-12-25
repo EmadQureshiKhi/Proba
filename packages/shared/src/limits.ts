@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import type { Network } from "./network.js";
+import type { PlayOver } from "./play.js";
 
 /** A place whose tester has handed in nothing is given away after this long without anything done. Real time. */
 export const PLACE_IDLE_S = 86_400;
@@ -75,8 +76,8 @@ export interface PlaceDto {
   state: "held" | "released" | "blocked";
   /** Held with nothing handed in and no step running: when it can go to somebody else. */
   keptUntil: string | null;
-  /** Released, and there is no coming back: the days of a Play run count only in a row. */
-  final?: boolean;
+  /** Released, and there is no coming back to this Play run, with the reason. */
+  final?: PlayOver;
 }
 
 /** A campaign whose place this tester lost in the past week. */
@@ -86,6 +87,6 @@ export interface LostPlaceDto {
   title: string;
   at: string;
   slotsLeft: number;
-  /** A Google Play run that had begun: Google counts days in a row, so it cannot be picked up again. */
-  final?: boolean;
+  /** A Google Play run that cannot be started again, with the reason. */
+  final?: PlayOver;
 }
