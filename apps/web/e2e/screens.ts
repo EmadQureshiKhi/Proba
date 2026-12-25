@@ -43,6 +43,30 @@ const SHOTS: Shot[] = [
   // Phase 8: the public list, tags, who can find a campaign, reports and operators.
   { name: "market", persona: "guest", path: "/campaigns" },
   { name: "market-tester", persona: "tester", path: "/campaigns" },
+  { name: "builder-findings", persona: "builder", path: (ids) => `/build/${ids.c["kettle-beta-m4t6"]}/findings` },
+  { name: "builder-findings-answers", persona: "builder", path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/findings` },
+  { name: "builder-findings-none", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/findings` },
+  {
+    name: "builder-findings-repo",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["kettle-beta-m4t6"]}/findings`,
+    full: false,
+    after: async (p) => {
+      await p.getByRole("button", { name: "GitHub issue" }).first().click();
+      await p.getByLabel("GitHub repository").fill("not a repository");
+      await p.getByRole("button", { name: "Open the issue" }).click();
+    },
+  },
+  {
+    name: "builder-review-marks",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}/review`,
+    after: async (p) => {
+      if ((p.viewportSize()?.width ?? 0) < 900) await p.locator(".review-item").first().click();
+      await p.getByLabel("What happens at this moment").first().fill("The counter jumps back");
+      await p.getByRole("button", { name: /^Mark / }).first().click();
+    },
+  },
   { name: "tester-overview", persona: "tester", path: "/overview" },
   { name: "tester-overview-fresh", persona: "fresh", path: "/overview" },
   { name: "card-needs-record", persona: "tester", path: "/c/coinflow-cashback-b2m9" },

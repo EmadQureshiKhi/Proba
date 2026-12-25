@@ -199,6 +199,21 @@ You always look at late work yourself, also on a step Proba normally checks alon
 If you do not decide in time it is approved, like every other step.
 A step done once a day takes no late work.
 
+### What testers found
+
+**Findings** collects on one page what is spread over the submissions: every bug with its steps and how often another tester reproduced it, written answers under their question, and notes.
+Search it, or show one kind, one step or only what is not decided yet.
+Rejected work is left out, and so are checked answers, codes and account names.
+
+While you watch a recording in the review queue, write what happens under it and press **Mark**: the moment is kept with its second.
+Testers never see marked moments.
+Under Findings each one opens the recording where you marked it, and your words stay after the recording is deleted.
+
+**GitHub issue** opens GitHub's own form in your repository with the text filled in.
+You name the repository once, read the issue and send it yourself; Proba has no access to your account.
+Mentions, issue numbers and hidden links in a tester's text do nothing there, and testers appear by their pseudonym.
+**Copy all** and **Markdown file** give you everything shown, for any other tracker.
+
 ### Places
 
 Your campaign has as many places as you chose.

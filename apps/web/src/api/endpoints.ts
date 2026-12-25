@@ -13,6 +13,9 @@ import type {
   OperatorCampaignBody,
   OperatorTagBody,
   OpsCampaignsDto,
+  FindingsDto,
+  MarkBody,
+  MarkDto,
   OpsTagDto,
   ReportCampaignBody,
   DeleteRecordingDto,
@@ -129,6 +132,10 @@ export const campaigns = {
   remove: (id: string) => api<{ deleted: true }>(`/api/campaigns/${enc(id)}`, { method: "DELETE" }),
   publish: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/publish`, { body: { policyAttested: true } }),
   reviewQueue: (id: string) => api<{ submissions: SubmissionDto[] }>(`/api/campaigns/${enc(id)}/review-queue`),
+  /** Bugs, answers, notes and marked moments, newest first. */
+  findings: (id: string) => api<FindingsDto>(`/api/campaigns/${enc(id)}/findings`),
+  /** Moments this builder marked in the campaign's recordings. */
+  marks: (id: string) => api<{ marks: MarkDto[] }>(`/api/campaigns/${enc(id)}/marks`),
   close: (id: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/close`, { body: {} }),
   /** Stop new testers and steps; running steps keep their time. Again: only the words testers read change. */
   pause: (id: string, note: string) => api<BuilderCampaignDto>(`/api/campaigns/${enc(id)}/pause`, { body: { note } }),
@@ -147,6 +154,8 @@ export const campaigns = {
 };
 
 export const submissions = {
+  mark: (id: string, body: MarkBody) => api<MarkDto>(`/api/submissions/${enc(id)}/marks`, { body }),
+  unmark: (id: string, markId: string) => api<void>(`/api/submissions/${enc(id)}/marks/${enc(markId)}`, { method: "DELETE" }),
   approve: (id: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/approve`, { body: {} }),
   reject: (id: string, reason: string, note?: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/reject`, { body: { reason, note } }),
   appeal: (id: string, note: string) => api<SubmissionDto>(`/api/submissions/${enc(id)}/appeal`, { body: { note } }),

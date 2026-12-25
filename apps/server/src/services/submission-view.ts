@@ -87,6 +87,7 @@ export async function submissionDetails(db: Db, ids: string[]): Promise<Submissi
       reasonCode: (s.reason_code as RejectReason | null) ?? null,
       evidenceSha256: s.evidence_sha256,
       evidenceUrl: upload && !upload.deleted_at ? evidenceUrl(upload.id) : null,
+      evidenceUploadId: s.evidence_upload_id,
       evidenceDeleted: upload?.deleted_at ? { at: upload.deleted_at.toISOString(), reason: upload.deleted_reason } : null,
       evidencePreparing: upload ? preparing(upload) : false,
       durationS: s.duration_s === null ? null : Number(s.duration_s),

@@ -191,6 +191,18 @@ export interface AppProblemTable {
   answer: string | null;
 }
 
+/** 031: a moment the builder marked in a recording. */
+export interface RecordingMarkTable {
+  id: Generated<string>;
+  campaign_id: string;
+  submission_id: string;
+  upload_id: string;
+  at_s: string;
+  note: string;
+  created_at: Generated<Date>;
+}
+export type RecordingMark = Selectable<RecordingMarkTable>;
+
 /** 023: a browser that asked for reminders. */
 export interface PushSubscriptionTable {
   id: Generated<string>;
@@ -608,6 +620,7 @@ export interface DB {
   payment_proof_seen: PaymentProofSeenTable;
   campaign_pause: CampaignPauseTable;
   app_problem: AppProblemTable;
+  recording_mark: RecordingMarkTable;
   push_subscription: PushSubscriptionTable;
   reminder: ReminderTable;
   account_device: AccountDeviceTable;

@@ -3,7 +3,7 @@
  * Access: role builder (or operator) and, per campaign, the owner (or an operator).
  */
 import type { FastifyInstance } from "fastify";
-import { BlockTesterBody, CreateCampaignBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
+import { BlockTesterBody, CreateCampaignBody, MarkBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../../context.js";
 import type { Account, DecidedBy } from "../../db/types.js";
 import {
@@ -14,6 +14,7 @@ import {
   publishCampaign,
   updateCampaign,
 } from "../../services/campaigns.js";
+import { addMark, campaignFindings, campaignMarks, removeMark } from "../../services/findings.js";
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
 import { assertWords, campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
 import { submissionDetails } from "../../services/submission-view.js";
@@ -172,6 +173,32 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const ids = [...open, ...decided].map((r) => r.id);
     const details = new Map((await submissionDetails(ctx.db, ids)).map((s) => [s.id, s]));
     return { submissions: ids.map((id) => details.get(id)!) };
+  });
+
+  /** Bugs, answers, notes and marked moments. */
+  app.get("/api/campaigns/:id/findings", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    return campaignFindings(ctx.db, await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found")));
+  });
+
+  /** Moments marked in this campaign's recordings. */
+  app.get("/api/campaigns/:id/marks", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    return { marks: await campaignMarks(ctx.db, c.id) };
+  });
+
+  app.post("/api/submissions/:id/marks", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const { submissionId } = await ownedSubmission(ctx, account, idParam(req, "Submission not found"));
+    return reply.status(201).send(await addMark(ctx.db, submissionId, MarkBody.parse(req.body)));
+  });
+
+  app.delete("/api/submissions/:id/marks/:markId", async (req, reply) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const { submissionId } = await ownedSubmission(ctx, account, idParam(req, "Submission not found"));
+    await removeMark(ctx.db, submissionId, idParam(req, "This moment is not marked any more", "markId"));
+    return reply.status(204).send();
   });
 
   app.post("/api/submissions/:id/approve", async (req) => {

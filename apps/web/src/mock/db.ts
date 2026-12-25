@@ -3,6 +3,7 @@
  * Shapes follow the DTOs in @proba/shared exactly; derived fields (budget, counts) are computed on read.
  */
 import {
+  type MarkDto,
   REFERENCE_CKB_USD_RATE,
   STEP_RULES,
   TEMPLATES,
@@ -105,6 +106,8 @@ export interface MDB {
   /** Testers a builder takes no new steps from. */
   blocks?: Array<{ builderId: string; testerId: string; note: string | null; at: string }>;
   /** Tags builders wrote themselves, and open reports about campaigns. */
+  /** Moments builders marked in recordings. */
+  marks?: MarkDto[];
   tags?: MTag[];
   reports?: MReport[];
   alerts: Array<{ id: string; kind: string; message: string; createdAt: string }>;
@@ -112,7 +115,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 14;
+export const DB_VERSION = 15;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -403,7 +406,7 @@ async function seed(): Promise<MDB> {
   };
 
   // c5: closed, two submissions still in review, two tranches returned and one partial refund.
-  const c5Steps = [vp[0]!, vp[2]!].map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, RATE, r));
+  const c5Steps = [vp[0]!, vp[2]!, bb.find((s) => s.kind === "bug_report")!].map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, RATE, r));
   const c5: MCampaign = {
     id: uuid(r),
     slug: "kettle-beta-m4t6",
@@ -667,6 +670,8 @@ async function seed(): Promise<MDB> {
     form?: Record<string, unknown>;
     proofs?: SubmittedProofDto[];
     code?: string;
+    /** Moments the builder marked: the second and the note. */
+    marks?: Array<[number, string]>;
     /** The recording was deleted this many seconds ago. */
     deletedAgo?: number;
   };
@@ -694,7 +699,10 @@ async function seed(): Promise<MDB> {
     ...(["Chidi O.", "Linh T.", "Grace W.", "Mai N.", "Kofi A.", "Wanjiru K."] as const).map((who, i) => ({ c: c5, step: 0, who, ago: 3 * 86400 - i * 3000, status: "approved" as const, decidedBy: "builder" as const, payout: "paid" as const, latency: 0.9 + i * 0.15, duration: 70 + i * 7, deletedAgo: who === "Wanjiru K." ? 86400 : undefined })),
     { c: c5, step: 1, who: "Wanjiru K.", ago: 2.5 * 86400, status: "rejected", decidedBy: "builder", reason: "low_effort", said: "Most of it is silent. Say what you think while you use the app.", duration: 305 },
     { c: c5, step: 1, who: "Chidi O.", ago: 3 * 3600, status: "pending_review", dueIn: 30 * 3600, duration: 488 },
-    { c: c5, step: 1, who: "Mai N.", ago: 2.5 * 3600, status: "pending_review", dueIn: 31 * 3600, duration: 377 },
+    { c: c5, step: 1, who: "Mai N.", ago: 2.5 * 3600, status: "pending_review", dueIn: 31 * 3600, duration: 377, form: { note: "I never found out what the orange dot next to a recipe means." }, marks: [[74, "Looks for the search in the menu, it is behind the magnifier at the top"], [212.4, "Saves twice because nothing says that it worked"]] },
+    // c5 bugs, one seen again by a second tester
+    { c: c5, step: 2, who: "Chidi O.", ago: 2.4 * 86400, status: "approved", decidedBy: "builder", payout: "paid", latency: 1.2, duration: 48, form: { title: "Export stops at 80% for long lists", steps: "1. Open a list with more than 200 entries\n2. Choose Export, then CSV\n3. Wait for a minute", expected: "A file with every entry.", actual: "The bar stops at 80% and the button stays grey until the page is reloaded.", device: "Pixel 7, Chrome 143", severity: "high" } },
+    { c: c5, step: 2, who: "Mai N.", ago: 7 * 3600, status: "pending_review", dueIn: 28 * 3600, duration: 39, form: { title: "The date is one day off", steps: "1. Set the phone to Auckland time\n2. Add an entry in the evening", expected: "Today's date.", actual: "The entry shows tomorrow's date.", device: "iPhone 14, Safari", severity: "low" } },
     // Appeals for the operator: one more open, one overturned and paid, one upheld.
     { c: c5, step: 1, who: "Grace W.", ago: 5 * 3600, status: "appealed", decidedBy: "builder", reason: "low_effort", duration: 344, appeal: { status: "open", dueAt: isoIn(30 * 3600, now), route: "operator", note: "Minutes 2 to 5 walk through settings and the export; the builder may have stopped at the first minute." } },
     { c: c5, step: 1, who: "Linh T.", ago: 2 * 86400, status: "approved", decidedBy: "operator", payout: "paid", latency: 1.4, duration: 401, appeal: { status: "overturned", dueAt: isoAgo(86400, now), route: "operator", note: "I said what I expected on every screen, including the two bugs at 3:10.", decisionNote: "The recording covers every screen and names two real bugs, so the step passes." } },
@@ -727,6 +735,7 @@ async function seed(): Promise<MDB> {
       status: "pending_review",
       dueIn: 81_000,
       duration: 142,
+      marks: [[3, "Does not see that the first tile can move"]],
       form: { note: "The sound cut out once near the end, everything else was smooth." },
       proofs: [clip("p1", "Level one, from the title screen to the score", 142), { id: "p2", type: "text", label: "Your score", text: "4120", checks: [{ ok: true, note: "Has the right form" }] }],
     },
@@ -781,6 +790,7 @@ async function seed(): Promise<MDB> {
       decisionNote: s.said ?? null,
       evidenceSha256,
       evidenceUrl: (STEP_RULES[step.kind].recording || s.proofs?.some((p) => p.files)) && s.deletedAgo === undefined ? "mock:clip" : null,
+      evidenceUploadId: STEP_RULES[step.kind].recording ? uuid(r) : null,
       evidenceDeleted: s.deletedAgo !== undefined ? { at: isoAgo(s.deletedAgo, now), reason: "request" } : null,
       durationS: s.duration ?? null,
       form: s.form ?? (step.kind === "make_payment" ? { paidInvoice: fakeInvoice("fibt", r).slice(0, 60) } : {}),
@@ -798,6 +808,8 @@ async function seed(): Promise<MDB> {
       countryByIp: acct(testerId).country,
     };
     d.submissions.push(sub);
+    const film = sub.evidenceUploadId ?? s.proofs?.find((p) => p.type === "recording")?.files?.[0]?.uploadId;
+    if (film) d.marks = [...(d.marks ?? []), ...(s.marks ?? []).map(([atS, note]) => ({ id: uuid(r), submissionId: sub.id, uploadId: film, atS, note, createdAt: isoAgo(Math.max(30, s.ago - 600), now) }))];
     d.claims.push({ id: claimId, stepId: step.id, occurrenceKey: sub.occurrenceKey, sessionCode: code, status: "submitted", startedAt: isoAgo(3600, now), reservedShannons: step.payoutShannons, expiresAt: isoIn(7200, now), campaignId: s.c.id, testerId });
     if (s.payout && decidedAt) {
       const preimage = `0x${hex(32, r)}`;

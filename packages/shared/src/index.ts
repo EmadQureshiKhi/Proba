@@ -11,5 +11,6 @@ export * from "./market.js";
 export * from "./templates.js";
 export * from "./api.js";
 export * from "./api-extra.js";
+export * from "./findings.js";
 export * from "./network.js";
 export * from "./image.js";

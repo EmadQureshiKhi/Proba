@@ -259,6 +259,8 @@ export interface SubmissionDto {
   evidenceSha256: string;
   /** Null when the step has no recording or the recording was deleted (see evidenceDeleted). */
   evidenceUrl: string | null;
+  /** The recording of a built-in step, by which its marked moments are kept. */
+  evidenceUploadId?: string | null;
   /** Set once the recording file is deleted; the hash stays on the report and ledger. Reason null: not recorded. */
   evidenceDeleted: { at: string; reason: "request" | "retention" | "orphan" | null } | null;
   /** The file is there, but a copy every browser can play is still being made. */

@@ -61,7 +61,10 @@ import {
   type ReportProblemBody,
   type TaskBlockedReason,
   type TaskFeedDetailDto,
+  MarkBody,
+  findingsOf,
   tooFewApproved,
+  type FindingsDto,
 } from "@proba/shared";
 import { publish } from "./bus";
 import { decideTag, market, openReports, opsCampaigns, ownTags, pickTags, report, settleReports, tagsOf } from "./market";
@@ -735,6 +738,33 @@ route("GET", "/api/campaigns/:id/review-queue", async (_r, p) => {
     .submissions.filter((s) => s.campaignId === c.id)
     .sort((x, y) => order(x) - order(y) || (order(x) === 0 ? Date.parse(x.createdAt) - Date.parse(y.createdAt) : Date.parse(y.decidedAt ?? y.createdAt) - Date.parse(x.decidedAt ?? x.createdAt)));
   return { submissions: await resolveAll(subs.map(withPayout)) };
+});
+const marksOf = (c: MCampaign) => (db().marks ?? []).filter((m) => db().submissions.some((s) => s.id === m.submissionId && s.campaignId === c.id));
+route("GET", "/api/campaigns/:id/findings", (_r, p): FindingsDto => {
+  const c = ownCampaign(p.id!);
+  const subs = db().submissions.filter((s) => s.campaignId === c.id);
+  return { findings: findingsOf(subs.map((s) => ({ ...s, proofs: s.proofs ?? null, reproducesSubmissionId: s.stepKind === "reproduction" ? s.occurrenceKey : null })), marksOf(c), c.steps, pseudonym), cut: false };
+});
+route("GET", "/api/campaigns/:id/marks", (_r, p) => ({ marks: marksOf(ownCampaign(p.id!)) }));
+route("POST", "/api/submissions/:id/marks", (req, p) => {
+  const s = db().submissions.find((x) => x.id === p.id);
+  if (!s) throw notFound("Submission not found");
+  ownCampaign(s.campaignId);
+  const b = MarkBody.safeParse(req.body);
+  if (!b.success) throw bad("validation", b.error.issues[0]!.message);
+  const files = [s.evidenceDeleted ? null : s.evidenceUploadId, ...(s.proofs ?? []).flatMap((x) => (x.type === "recording" ? (x.files ?? []).map((f) => f.uploadId) : []))];
+  if (!files.includes(b.data.uploadId)) throw bad("no_recording", "This submission has no such recording.");
+  const m = { id: crypto.randomUUID(), submissionId: s.id, ...b.data, createdAt: new Date().toISOString() };
+  db().marks = [...(db().marks ?? []), m];
+  return m;
+});
+route("DELETE", "/api/submissions/:id/marks/:markId", (_r, p) => {
+  const s = db().submissions.find((x) => x.id === p.id);
+  if (!s) throw notFound("Submission not found");
+  ownCampaign(s.campaignId);
+  if (!db().marks?.some((m) => m.id === p.markId)) throw notFound("This moment is not marked any more");
+  db().marks = db().marks!.filter((m) => m.id !== p.markId);
+  return null;
 });
 route("POST", "/api/submissions/:id/approve", (_r, p) => {
   const s = db().submissions.find((x) => x.id === p.id);

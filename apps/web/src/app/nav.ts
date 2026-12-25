@@ -25,7 +25,7 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
         {
           label: "Campaigns",
           items: [{ to: "/build", label: "Campaigns", icon: "layers" }],
-          empty: { text: "Create your first campaign to open its overview, review queue, budget, payouts ledger and testers.", action: { to: "/build/new", label: "New campaign" } },
+          empty: { text: "Create your first campaign to open its overview, review queue, findings, budget, payouts ledger and testers.", action: { to: "/build/new", label: "New campaign" } },
         },
         { label: "Money", items: [{ to: "/wallet", label: "Wallet", icon: "wallet" }] },
         LEARN,
@@ -38,6 +38,7 @@ export function navFor(role: Role | undefined, campaign: ShellCampaign | null): 
           { to: at(""), label: "Overview", icon: "activity", end: true },
           { to: "/build", label: "Campaigns", icon: "layers" },
           { to: at("review"), label: "Review queue", icon: "inbox", count: campaign.pendingReview || undefined },
+          { to: at("findings"), label: "Findings", icon: "bulb" },
           ...(campaign.connects ? [{ to: at("connect"), label: "Connect your app", icon: "link" as const }] : []),
         ],
       },

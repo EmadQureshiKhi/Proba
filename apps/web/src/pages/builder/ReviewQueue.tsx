@@ -1,4 +1,4 @@
-import { REJECT_REASONS, type BuilderCampaignDto, type CampaignTesterDto, type RejectReason, type SubmissionDto } from "@proba/shared";
+import { REJECT_REASONS, type BuilderCampaignDto, type CampaignTesterDto, type MarkDto, type RejectReason, type SubmissionDto } from "@proba/shared";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api, submissions as subApi } from "../../api/endpoints";
@@ -17,7 +17,7 @@ import { PageHead } from "../../ui/PageHead";
 import { MockTag, PayoutStatus, SubmissionStatus, payoutWaitText } from "../../ui/Status";
 import { EmptyState, ErrorState, PageLoading } from "../../ui/States";
 import { useToast } from "../../ui/Toast";
-import { EvidenceView, useReloadWhilePreparing } from "../../ui/EvidenceView";
+import { EvidenceView, useReloadWhilePreparing, type Marks } from "../../ui/EvidenceView";
 import { CampaignMeta } from "./parts";
 import { BlockDialog, BlockedNote, TesterFlags, recordText, useUnblock } from "./testerParts";
 
@@ -31,6 +31,7 @@ export function ReviewQueue() {
   const queue = useResource(`queue:${id}`, () => api.reviewQueue(id).then((r) => r.submissions));
   // The record and the hints help with a decision, so the queue does not wait for them.
   const testers = useResource(`testers:${id}`, () => api.testers(id).then((r) => r.testers));
+  const marks = useResource(`marks:${id}`, () => api.marks(id).then((r) => r.marks));
   useStreamEvents(["submission.created", "submission.decided", "payout.paid", "payout.updated", "payout.waiting"], (e) => {
     if (e.campaignId !== id) return;
     void queue.reload();
@@ -64,6 +65,8 @@ export function ReviewQueue() {
       c={camp.state.data}
       subs={queue.state.data}
       testers={testers.state.data ?? []}
+      marks={marks.state.data ?? []}
+      onMarks={(change) => marks.set((prev) => change(prev ?? []))}
       onTester={() => void testers.reload()}
       onDecided={(s) => {
         queue.set((prev) => (prev ?? []).map((x) => (x.id === s.id ? s : x)));
@@ -73,7 +76,9 @@ export function ReviewQueue() {
   );
 }
 
-function QueueView({ c, subs, testers, onTester, onDecided }: { c: BuilderCampaignDto; subs: SubmissionDto[]; testers: CampaignTesterDto[]; onTester: () => void; onDecided: (s: SubmissionDto) => void }) {
+type ChangeMarks = (change: (prev: MarkDto[]) => MarkDto[]) => void;
+
+function QueueView({ c, subs, testers, marks, onMarks, onTester, onDecided }: { c: BuilderCampaignDto; subs: SubmissionDto[]; testers: CampaignTesterDto[]; marks: MarkDto[]; onMarks: ChangeMarks; onTester: () => void; onDecided: (s: SubmissionDto) => void }) {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "decided" ? "decided" : "open";
   const open = subs.filter(OPEN);
@@ -85,10 +90,15 @@ function QueueView({ c, subs, testers, onTester, onDecided }: { c: BuilderCampai
     const next = new URLSearchParams(params);
     if (id) next.set("s", id);
     else next.delete("s");
+    next.delete("f");
+    next.delete("t");
     if (t === "decided") next.set("tab", "decided");
     else next.delete("tab");
     setParams(next, { replace: true });
   };
+  // Opened from a marked moment: that recording starts there.
+  const at = Number(params.get("t"));
+  const start = params.get("f") && Number.isFinite(at) && at >= 0 ? { uploadId: params.get("f")!, atS: at } : null;
   // On wide screens keep something selected.
   useEffect(() => {
     if (!selected && list[0] && window.matchMedia("(min-width: 961px)").matches) select(list[0].id);
@@ -162,7 +172,18 @@ function QueueView({ c, subs, testers, onTester, onDecided }: { c: BuilderCampai
         </div>
         <div className="review-detail-col">
           {selected ? (
-            <Detail key={selected.id} s={selected} c={c} t={testers.find((t) => t.testerId === selected.testerId) ?? null} onTester={onTester} onBack={() => select(null)} onDecided={onDecided} />
+            <Detail key={selected.id} s={selected} c={c} marks={{
+                list: marks.filter((m) => m.submissionId === selected.id),
+                start,
+                add: async (uploadId, atS, note) => {
+                  const m = await subApi.mark(selected.id, { uploadId, atS, note });
+                  onMarks((prev) => [...prev, m]);
+                },
+                remove: async (m) => {
+                  await subApi.unmark(m.submissionId, m.id);
+                  onMarks((prev) => prev.filter((x) => x.id !== m.id));
+                },
+              }} t={testers.find((t) => t.testerId === selected.testerId) ?? null} onTester={onTester} onBack={() => select(null)} onDecided={onDecided} />
           ) : (
             <div className="card review-empty">
               <EmptyState icon="eye" title="Pick a submission">
@@ -213,7 +234,7 @@ function DueCountdown({ due, clockSpeed, compact }: { due: string; clockSpeed: n
   return <span>{label}</span>;
 }
 
-function Detail({ s, c, t, onTester, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampaignDto; t: CampaignTesterDto | null; onTester: () => void; onBack: () => void; onDecided: (s: SubmissionDto) => void }) {
+function Detail({ s, c, t, marks, onTester, onBack, onDecided }: { s: SubmissionDto; c: BuilderCampaignDto; t: CampaignTesterDto | null; marks: Marks; onTester: () => void; onBack: () => void; onDecided: (s: SubmissionDto) => void }) {
   const { disputeRule, timeoutS } = s.rules;
   const step = c.steps.find((x) => x.id === s.stepId);
   const toast = useToast();
@@ -285,7 +306,7 @@ function Detail({ s, c, t, onTester, onBack, onDecided }: { s: SubmissionDto; c:
         <SubmissionStatus status={s.status} />
       </div>
       <div className="card-body stack stack-5">
-        <EvidenceView s={s} />
+        <EvidenceView s={s} marks={marks} />
 
         <dl className="dl">
           <dt>Pays</dt>

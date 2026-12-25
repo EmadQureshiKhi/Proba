@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { shortHash } from "../lib/format";
 import { Icon } from "./Icon";
 
-async function writeClipboard(text: string): Promise<boolean> {
+export async function writeClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
