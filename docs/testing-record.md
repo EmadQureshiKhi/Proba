@@ -41,6 +41,7 @@ Runs happened between 13 and 25 December 2026, on a local stack and on the hoste
 - The relay was taken away for 30 s: the hub kept running and payments went on.
 - A second restart with holds older than the first one: the same result, and a hold that lived through both was settled.
 - Then the hosted hub: 45 channels with 18 held payments were identical before and after, and it answered again after 6 s. A new builder and a new tester went through a whole campaign on it afterwards.
+- And the mainnet hub: 3 channels and one held payment of 275 CKB were identical before and after, and it answered again after 6 s, now with two mainnet CKB nodes behind it.
 
 ## Forged payment proofs (22 Dec)
 
