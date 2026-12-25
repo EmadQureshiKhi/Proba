@@ -5,6 +5,7 @@ import { push as api } from "../api/endpoints";
 import { useAuth } from "../auth/AuthProvider";
 import { keepOn, reminderError, reminderState, turnOff, turnOn, type ReminderState } from "../lib/reminders";
 import { Icon } from "./Icon";
+import { Banner } from "./States";
 import { useToast } from "./Toast";
 
 function useReminders() {
@@ -124,6 +125,43 @@ const HELP: Record<Exclude<ReminderState, "on" | "off" | "unavailable">, ReactNo
   apple_mobile: "On an iPhone or iPad, browsers do not take notifications from a web page. Sign in to Proba on your computer or an Android phone and turn them on there.",
   unsupported: "This browser takes no notifications. Open Proba in Chrome, Edge, Firefox or Safari on a computer, or in Chrome on an Android phone, and turn them on there.",
 };
+
+/** On the operators' page: alerts are worth something only when they reach somebody. `browsers`: how many take them now. */
+export function OperatorAlerts({ browsers }: { browsers: number }) {
+  const { state, busy, error, run } = useReminders();
+  const toast = useToast();
+  // On an iPhone notifications exist only for a page on the Home Screen, and that takes this file. Only here: testers and
+  // builders keep a wallet in their browser, and a page on the Home Screen would not have it.
+  useEffect(() => {
+    const link = Object.assign(document.createElement("link"), { rel: "manifest", href: "/ops.webmanifest" });
+    document.head.append(link);
+    return () => link.remove();
+  }, []);
+  if (!state || state === "on" || state === "unavailable") return null;
+  const nobody = browsers === 0;
+  return (
+    <Banner
+      tone={nobody ? "warn" : "neutral"}
+      icon="bell"
+      title={nobody ? "Alerts reach nobody yet" : "Get alerts in this browser too"}
+      actions={
+        state === "off" ? (
+          <button type="button" className={`btn btn-sm${nobody ? " btn-primary" : ""}`} disabled={busy !== null} onClick={() => void run("on").then((ok) => ok && toast("Alerts are on in this browser.", "bell"))}>
+            {busy ? <span className="spinner" aria-hidden="true" /> : null}
+            Turn on alerts
+          </button>
+        ) : undefined
+      }
+    >
+      {state === "apple_mobile"
+        ? "On this iPhone or iPad: open the Share menu, choose Add to Home Screen, open Proba from there, sign in, and turn alerts on."
+        : state === "off"
+          ? "Turn them on here, and in Chrome on your phone, to hear about a problem when it starts."
+          : HELP[state]}
+      {error ? <span className="form-error">{error}</span> : null}
+    </Banner>
+  );
+}
 
 /** "Not now" is respected for two weeks. */
 const LATER = "proba.reminders.later";

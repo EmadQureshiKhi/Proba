@@ -24,6 +24,8 @@ const schema = z.object({
   PROBA_POLICY: z.enum(["testnet", "mainnet"]).optional(),
   /** CKB L1 RPC; defaults to the public RPC of PROBA_NETWORK. */
   CKB_RPC_URL: z.string().optional(),
+  /** Our Fiber nodes ask the CKB chain through `cli/ckb-relay.ts`, which has both public nodes behind it. */
+  PROBA_CKB_RELAY: bool,
   /** Public origin of the web app, used as the WebAuthn origin and relying party. */
   PUBLIC_ORIGIN: z.string().default(`http://localhost:${PORTS.web}`),
   /** Other origins that may complete a passkey ceremony (same RP ID), comma-separated. */

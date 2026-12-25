@@ -98,7 +98,7 @@ export async function unsubscribe(ctx: Ctx, accountId: string, endpoint: string)
 }
 
 /** Send to every browser of an account: "delivered" when at least one push service took it, "later" when one may yet. */
-export async function notify(ctx: Ctx, accountId: string, message: PushMessage, ttlS: number): Promise<PushOutcome> {
+export async function notify(ctx: Pick<Ctx, "db" | "push">, accountId: string, message: PushMessage, ttlS: number): Promise<PushOutcome> {
   if (!ctx.push) return "gone";
   const subs = await ctx.db.selectFrom("push_subscription").selectAll().where("account_id", "=", accountId).execute();
   const outcomes = await Promise.all(

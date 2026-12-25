@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
 const ENGINE = (process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox";
-const OUT = join(dirname(fileURLToPath(import.meta.url)), "screenshots", ENGINE === "chromium" ? "" : ENGINE);
+const OUT = join(process.env.PROBA_SHOTS ?? join(dirname(fileURLToPath(import.meta.url)), "screenshots"), ENGINE === "chromium" ? "" : ENGINE);
 const PHONE = ENGINE === "webkit" ? devices["iPhone 14"]!.userAgent : "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 /** Optional comma-separated name filters, e.g. "builder,card-full". */
 const filters = (process.argv[2] ?? "").split(",").filter(Boolean);
@@ -573,6 +573,8 @@ const SHOTS: Shot[] = [
   { name: "settings-reminders-on", persona: "tester", path: "/settings", params: "mock-push=on" },
   { name: "settings-reminders-blocked", persona: "tester", path: "/settings", params: "mock-push=denied" },
   { name: "settings-reminders-iphone", persona: "tester", path: "/settings", params: "mock-push=apple" },
+  { name: "ops-alerts-off", persona: "operator", path: "/ops", params: "mock-push=off" },
+  { name: "ops-alerts-iphone", persona: "operator", path: "/ops", params: "mock-push=apple" },
   { name: "settings-reminders-none", persona: "operator", path: "/settings", params: "mock-push=none" },
   {
     name: "card-paused",

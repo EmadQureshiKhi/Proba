@@ -7,6 +7,7 @@ import type { OpsOverviewDto } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { ApiError } from "../http/errors.js";
 import type { Job } from "../workers/runner.js";
+import { setAlert } from "./alerts.js";
 import { uploadDir } from "./evidence.js";
 
 const GB = 1024 ** 3;
@@ -37,17 +38,11 @@ export async function storageOverview(ctx: Ctx): Promise<OpsOverviewDto["storage
   return { ...d, files: Number(files.n), filesBytes: Number(files.bytes ?? 0), acceptsUploads: d.freeBytes > reserveBytes(ctx) };
 }
 
-/** One open alert while space is short (three times the reserve), closed by itself once there is room again. */
+/** An alert while space is short (three times the reserve), closed by itself once there is room again. */
 export async function watchStorage(ctx: Ctx): Promise<void> {
   const { freeBytes } = await disk(ctx);
-  const open = await ctx.db.selectFrom("ops_alert").select("id").where("kind", "=", "storage").where("resolved_at", "is", null).executeTakeFirst();
   const short = freeBytes < 3 * reserveBytes(ctx);
-  if (short && !open) {
-    const message = `${(freeBytes / GB).toFixed(1)} GB left on the disk that holds testers' files. New files are refused below ${ctx.env.PROBA_DISK_RESERVE_GB} GB.`;
-    await ctx.db.insertInto("ops_alert").values({ kind: "storage", message, data: JSON.stringify({ freeBytes }) }).execute();
-  } else if (!short && open) {
-    await ctx.db.updateTable("ops_alert").set({ resolved_at: new Date() }).where("id", "=", open.id).execute();
-  }
+  await setAlert(ctx.db, "storage", short ? `${(freeBytes / GB).toFixed(1)} GB left on the disk that holds testers' files. New files are refused below ${ctx.env.PROBA_DISK_RESERVE_GB} GB.` : null, { freeBytes });
 }
 
 export const storageJob = (ctx: Ctx): Job => ({ name: "storage", everyMs: 10 * 60_000, run: () => watchStorage(ctx) });

@@ -1,0 +1,16 @@
+# One look at the public site from outside the API's process; started by proba-check.timer.
+[Unit]
+Description=Proba site check
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=proba
+WorkingDirectory=/opt/proba/apps/server
+EnvironmentFile=/opt/proba/.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--no-deprecation
+ExecStart=/usr/bin/node --import tsx src/cli/check-site.ts
+# 1: something on the site is wrong, which is this check's news and not its failure.
+SuccessExitStatus=1
+TimeoutStartSec=300

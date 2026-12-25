@@ -188,6 +188,7 @@ export const tester = {
 // ---------- Ops ----------
 export const ops = {
   overview: () => api<OpsOverviewDto>("/api/ops/overview"),
+  resolveAlert: (id: string) => api<{ ok: boolean }>(`/api/ops/alerts/${enc(id)}/resolve`, { method: "POST" }),
   /** Operator-route appeals: "open" ones, or "all" of them. */
   appeals: (status: "open" | "all") => api<{ appeals: OpsAppealDto[] }>(`/api/ops/appeals?status=${status}&route=operator`),
   decideAppeal: (id: string, decision: "uphold" | "overturn", note?: string) => api<SubmissionDetailDto>(`/api/ops/appeals/${enc(id)}/decide`, { body: note ? { decision, note } : { decision } }),

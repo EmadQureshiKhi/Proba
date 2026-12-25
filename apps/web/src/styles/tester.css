@@ -1616,6 +1616,29 @@
 .alert-list li:last-child {
   border-bottom: 0;
 }
+.alert-list li > .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.alert-side {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  align-self: center;
+}
+@media (max-width: 640px) {
+  .alert-list li {
+    flex-wrap: wrap;
+  }
+  .alert-list li > .grow {
+    flex: 1 1 calc(100% - 40px);
+  }
+  .alert-side {
+    width: 100%;
+    justify-content: space-between;
+    padding-left: 30px;
+  }
+}
 .alert-list svg {
   color: var(--danger);
   flex: none;
@@ -1645,6 +1668,65 @@
 }
 .count-list li.bad {
   color: var(--danger);
+}
+/* Facts of one thing, name left and value right. */
+.fact-rows {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.fact-rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.fact-rows dt {
+  color: var(--ink-3);
+}
+.fact-rows dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 550;
+}
+.fact-rows dd.bad {
+  color: var(--danger);
+}
+.site-checks {
+  list-style: none;
+  margin: 0;
+  padding: var(--s2) var(--s5);
+  font-size: var(--text-sm);
+}
+.site-checks li {
+  display: grid;
+  grid-template-columns: 16px minmax(180px, 1fr) minmax(0, 2fr);
+  gap: var(--s3);
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.site-checks li:last-child {
+  border-bottom: 0;
+}
+.site-checks svg {
+  color: var(--settled);
+}
+.site-checks .bad svg,
+.site-checks .bad .ink-2 {
+  color: var(--danger);
+}
+.site-checks span {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .site-checks li {
+    grid-template-columns: 16px minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .site-checks .ink-2 {
+    grid-column: 2;
+  }
 }
 .tranche-counts {
   display: grid;

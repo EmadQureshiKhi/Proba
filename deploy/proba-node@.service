@@ -1,9 +1,9 @@
 # One unit per local fnn role: proba-node@hub, proba-node@merchant, proba-node@builder.
-# Never restart the hub while it holds live tranche holds (hold-TLC crash recovery is not in fnn v0.10.1).
+# Restart the hub only in a quiet moment (deploy/README.md, "Restarting the hub"). Its config is read at the start.
 [Unit]
 Description=Proba fnn %i
-After=network-online.target
-Wants=network-online.target
+After=network-online.target proba-ckb-relay.service
+Wants=network-online.target proba-ckb-relay.service
 
 [Service]
 User=proba

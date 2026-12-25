@@ -389,25 +389,27 @@ async function takenDown(ctx: Ctx, now: Date): Promise<Candidate[]> {
 
 // ---------- For operators ----------
 
-async function operators(ctx: Ctx): Promise<Candidate[]> {
+async function operators(ctx: Pick<Ctx, "db">, now: Date): Promise<Candidate[]> {
   const who = await ctx.db.selectFrom("account as a").select("a.id").where("a.role", "=", "operator").where(subscribed).execute();
   if (!who.length) return [];
   const [reports, appeals, alerts] = await Promise.all([
     waitingForOperator(ctx.db),
     ctx.db.selectFrom("appeal").select((eb) => [eb.fn.countAll<string>().as("n"), eb.fn.max("created_at").as("newest"), eb.fn.min("due_at").as("due")]).where("status", "=", "open").where("route", "=", "operator").executeTakeFirstOrThrow(),
-    ctx.db.selectFrom("ops_alert").select(["message", "created_at"]).where("resolved_at", "is", null).orderBy("created_at", "desc").limit(1).executeTakeFirst(),
+    ctx.db.selectFrom("ops_alert").select(["kind", "message", "created_at"]).where("resolved_at", "is", null).orderBy("created_at", "desc").limit(20).execute(),
   ]);
+  // One message per kind: a second thing that goes wrong is not hidden by the first.
+  const kinds = [...new Map([...alerts].reverse().map((a) => [a.kind, a])).values()];
   return who.flatMap(({ id }): Candidate[] => [
     ...(Number(appeals.n) ? [{ accountId: id, kind: "appeals", ref: "open", since: appeals.newest, gapMs: HOUR, ttlS: 86_400, message: { title: `${count(Number(appeals.n), "appeal")} to decide`, body: "An appeal nobody decides in 48 hours goes to the tester.", url: "/ops/appeals" } }] : []),
     ...(reports.newest ? [{ accountId: id, kind: "reports", ref: "open", since: reports.newest, gapMs: HOUR, ttlS: 86_400, message: { title: `${count(reports.campaigns, "campaign")} to look at`, body: "Somebody reported it, or its builder changed what you asked for.", url: "/ops/campaigns" } }] : []),
-    ...(alerts ? [{ accountId: id, kind: "alert", ref: "open", since: alerts.created_at, gapMs: 6 * HOUR, ttlS: 86_400, message: { title: "Proba needs a look", body: alerts.message, url: "/ops" } }] : []),
+    ...kinds.map((a) => ({ accountId: id, kind: "alert", ref: a.kind, since: again(a.created_at, now), gapMs: 6 * HOUR, ttlS: 86_400, message: { title: "Proba needs a look", body: a.message, url: "/ops" } })),
   ]);
 }
 
 // ---------- Sending ----------
 
 /** Claim the right to send: false when it was sent already. Two servers, or a restart, cannot send it twice. */
-async function first(ctx: Ctx, c: Candidate, now: Date): Promise<boolean> {
+async function first(ctx: Pick<Ctx, "db">, c: Candidate, now: Date): Promise<boolean> {
   const row = await ctx.db
     .insertInto("reminder")
     .values({ account_id: c.accountId, kind: c.kind, ref: c.ref, sent_at: now })
@@ -431,7 +433,16 @@ export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
   for (const [id, at] of unreachable) if (at <= now.getTime()) unreachable.delete(id);
-  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), takenDown(ctx, now), operators(ctx)])).flat();
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), takenDown(ctx, now), operators(ctx, now)])).flat();
+  const sent = await sendAll(ctx, found, now);
+  await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
+  return sent;
+}
+
+/** Only what operators have to know, for a process that runs beside the API. */
+export const remindOperators = async (ctx: Pick<Ctx, "db" | "push">, now: Date): Promise<number> => (ctx.push ? sendAll(ctx, await operators(ctx, now), now) : 0);
+
+async function sendAll(ctx: Pick<Ctx, "db" | "push">, found: Candidate[], now: Date): Promise<number> {
   let sent = 0;
   for (const c of found) {
     if ((unreachable.get(c.accountId) ?? 0) > now.getTime()) continue;
@@ -444,7 +455,6 @@ export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
       await ctx.db.deleteFrom("reminder").where("account_id", "=", c.accountId).where("kind", "=", c.kind).where("ref", "=", c.ref).execute();
     }
   }
-  await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
   return sent;
 }
 

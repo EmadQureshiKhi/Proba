@@ -159,6 +159,24 @@ A job every 15 seconds finishes confirmed steps the server could not hand in at 
   So testers are still paid from them, a used hold is settled as always and counts as received when the hub has collected it, and an unused one runs out and comes back with the builder's claim.
   A hold in a closed channel is decided at least 4 hours before it runs out, at once if there is less time left, and counts as lost only below 2 hours.
 
+## Two CKB nodes behind the hub
+
+A Fiber node reads the CKB chain from one address, set at its start, and public CKB nodes fail for hours at a time.
+So Proba's nodes ask a small relay on the same host (`apps/server/src/ckb/relay.ts`), and the relay has both public nodes behind it.
+
+- It stays with one node, and changes when that one is silent for 4.5 s, answers with an error of its own, or falls more than 20 blocks behind the other.
+- A node that failed is left alone for 30 s, then for longer each time, up to 5 minutes.
+- A transaction whose fate at the first node is unknown is offered to the second one.
+  Only an acceptance or "I already have it" is passed on, because a refusal could be about a transaction that the first node took.
+- The hub was restarted on it with 70 held payments in its channels, the paying nodes away and the first CKB node hanging: every hold came back as it was, and could be settled and cancelled (`tests/e2e/hub-restart.ts`).
+
+## Watching
+
+The server looks at what it depends on every minute: the Fiber nodes, the hub's CKB for new channels, the top-ups for new wallets, the CKB relay, disk space, and payouts that wait for the hub.
+Three bad looks in a row open an alert, and the first good one closes it.
+A second program, apart from the API, opens the public site every 15 minutes the way a visitor does: the page and the headers a wallet needs, the API, the hub's WebSocket, the certificates and named campaigns.
+Alerts are on the operators' page and go to every operator's browser that takes notifications.
+
 ## Custodial fallback
 
 Wherever the browser node cannot start, a tester switches in one tap to a clearly labelled custodial wallet held on Proba's custody node.

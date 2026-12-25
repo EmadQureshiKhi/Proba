@@ -44,6 +44,8 @@ import { evidenceRetentionJob } from "./workers/evidence-retention.js";
 import { mediaCopiesJob } from "./workers/media-copies.js";
 import { Ffmpeg } from "./services/media.js";
 import { storageJob } from "./services/storage.js";
+import { Watch, watchJob, watched } from "./services/watch.js";
+import { relayUrl } from "./ckb/relay.js";
 import { WebPushSender, loadVapidKeys } from "./services/push.js";
 import { remindersJob } from "./services/reminders.js";
 import { campaignEndsJob } from "./services/running.js";
@@ -119,6 +121,13 @@ const ctx: Ctx = {
 };
 
 const closedChannels = new ClosedChannels(db, hub, bus);
+/** The nodes that were there at the start should stay there. */
+const watchedNodes = [
+  ...(merchantPubkey ? [{ name: "the sample shop", rpc: merchantRpc }] : []),
+  ...(custodyInfo ? [{ name: "the custodial wallets", rpc: custodyRpc }] : []),
+  ...(builderPubkey ? [{ name: "Proba's own campaigns", rpc: builderRpc }] : []),
+].map((n) => ({ name: n.name, ask: () => n.rpc.call("node_info") }));
+const watch = new Watch(ctx, watched(ctx, watchedNodes, env.PROBA_CKB_RELAY ? relayUrl() : null));
 
 const app = await buildApp(ctx, [campaignRoutes, appRoutes, testerRoutes, evidenceRoutes, reportRoutes, statsRoutes, marketRoutes, mcpRoutes, opsRoutes, pushRoutes, fundingRoutes(tranches), ...(custody ? [custodyRoutes(custody)] : [])]);
 if (applied.length) app.log.info({ applied }, "migrations applied");
@@ -145,6 +154,7 @@ if (env.PROBA_WORKERS === "1") {
     evidenceRetentionJob(ctx),
     mediaCopiesJob(ctx),
     storageJob(ctx),
+    watchJob(watch),
     ...(custody ? [{ name: "custody-credits", everyMs: 5000, run: () => custody.refresh() }] : []),
     ...(demoFunder ? [{ name: "demo-funder", everyMs: 30_000, run: () => demoFunder.run() }] : []),
     ...(hubFunds ? [{ name: "hub-funds", everyMs: 60_000, run: () => hubFunds.refresh() }] : []),

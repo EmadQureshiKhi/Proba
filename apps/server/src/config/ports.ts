@@ -18,6 +18,7 @@ export const PORTS = {
   builderP2p: 42025 + OFFSET,
   custodyRpc: 42026 + OFFSET,
   custodyP2p: 42027 + OFFSET,
+  ckbRelay: 42028 + OFFSET,
   e2eWeb: 42030 + OFFSET,
   e2eApi: 42031 + OFFSET,
 } as const;

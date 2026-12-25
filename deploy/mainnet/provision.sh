@@ -35,6 +35,7 @@ PROBA_LAB=0
 PROBA_TRUST_PROXY=2
 PROBA_SPONSOR_PER_HOUR=10
 PROBA_RATE_SOURCE=coingecko
+PROBA_CKB_RELAY=1
 ENV
 fi
 # Campaign prices use the live CKB/USD rate on mainnet.
@@ -43,6 +44,7 @@ grep -q '^PROBA_RATE_SOURCE=' .env || echo 'PROBA_RATE_SOURCE=coingecko' >> .env
 mkdir -p .data/bin && [ -e .data/bin/fnn-v0.10.1 ] || cp -R /opt/proba/.data/bin/fnn-v0.10.1 .data/bin/
 chown -R proba:proba "$DIR"
 sudo -u proba pnpm install --frozen-lockfile
+sudo -u proba env $(grep -v '^#' .env | xargs) sh -c 'cd apps/server && node --import tsx src/cli/ckb-relay.ts start'
 set +e
 sudo -u proba env $(grep -v '^#' .env | xargs) pnpm proba bootstrap
 BOOT=$?
@@ -55,8 +57,8 @@ if [ "$BOOT" -ne 0 ]; then
   exit 0
 fi
 
-for unit in proba-node@.service proba-api.service; do
-  sed -e "s#/opt/proba#${DIR}#g" -e "s#Proba #Proba mainnet #" -e "s#proba-node@hub#proba-mainnet-node@hub#" \
+for unit in proba-node@.service proba-api.service proba-ckb-relay.service proba-check.service proba-check.timer; do
+  sed -e "s#/opt/proba#${DIR}#g" -e "s#Proba #Proba mainnet #" -e "s#proba-node@hub#proba-mainnet-node@hub#" -e "s#proba-ckb-relay#proba-mainnet-ckb-relay#g" \
     "deploy/${unit}" > "/etc/systemd/system/${unit/proba-/proba-mainnet-}"
 done
 if ! grep -q "${API_HOST}" /etc/caddy/Caddyfile; then
@@ -79,6 +81,7 @@ CADDY
 fi
 systemctl daemon-reload
 sudo -u proba env $(grep -v '^#' .env | xargs) pnpm proba stop || true
-systemctl enable --now proba-mainnet-node@hub proba-mainnet-node@merchant proba-mainnet-node@builder proba-mainnet-api
+sudo -u proba env $(grep -v '^#' .env | xargs) sh -c 'cd apps/server && node --import tsx src/cli/ckb-relay.ts stop' || true
+systemctl enable --now proba-mainnet-ckb-relay proba-mainnet-check.timer proba-mainnet-node@hub proba-mainnet-node@merchant proba-mainnet-node@builder proba-mainnet-api
 systemctl reload caddy
 echo "Proba mainnet API is up at https://${API_HOST}"

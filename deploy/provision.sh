@@ -30,14 +30,17 @@ fi
 chown -R proba:proba /opt/proba
 sudo -u proba pnpm install --frozen-lockfile
 sudo -u proba pnpm --filter @proba/web build
+# The nodes ask the CKB chain through the relay, so it has to run before they start.
+sudo -u proba env $(grep -v '^#' .env | xargs) sh -c 'cd apps/server && node --import tsx src/cli/ckb-relay.ts start'
 sudo -u proba env $(grep -v '^#' .env | xargs) pnpm proba bootstrap
 sed -i "s#^FIBER_SECRET_KEY_PASSWORD=.*#FIBER_SECRET_KEY_PASSWORD=$(cat keys/fnn-password)#" .env
 
-install -m 644 deploy/proba-node@.service deploy/proba-api.service /etc/systemd/system/
+install -m 644 deploy/proba-node@.service deploy/proba-api.service deploy/proba-ckb-relay.service deploy/proba-check.service deploy/proba-check.timer /etc/systemd/system/
 sed -e "s#{\$APP_HOST}#${APP_HOST}#" -e "s#{\$HUB_HOST}#${HUB_HOST}#" deploy/Caddyfile > /etc/caddy/Caddyfile
 systemctl daemon-reload
 # bootstrap started the nodes as the proba user; hand them to systemd
 sudo -u proba pnpm proba stop || true
-systemctl enable --now proba-node@hub proba-node@merchant proba-node@builder proba-node@custody proba-api caddy
+sudo -u proba env $(grep -v '^#' .env | xargs) sh -c 'cd apps/server && node --import tsx src/cli/ckb-relay.ts stop' || true
+systemctl enable --now proba-ckb-relay proba-check.timer proba-node@hub proba-node@merchant proba-node@builder proba-node@custody proba-api caddy
 systemctl reload caddy
 echo "Proba is up at https://${APP_HOST}"

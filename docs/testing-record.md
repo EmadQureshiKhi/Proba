@@ -2,7 +2,7 @@
 
 Proba was built against the real Fiber network from day one.
 Every number below comes from a run on CKB testnet with fnn v0.10.1 nodes and fiber-js 0.10.1 browser nodes, through the real screens unless it says otherwise.
-Runs happened between 13 and 23 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
+Runs happened between 13 and 25 December 2026, on a local stack and on the hosted deployment (Vercel frontend, one GCP VM for the API and the Fiber nodes).
 
 ## Automated suites
 
@@ -19,6 +19,16 @@ Runs happened between 13 and 23 December 2026, on a local stack and on the hoste
 - A tab closed with payouts queued: all five waited, then paid within 4 to 6 s of reopening.
 - A tab closed 40, 120 and 250 ms after the hub started a payout, offline for 25 s: one send each time, paid on reopen, no force-close.
 - A burst of 30 approvals at once: 1.4 s median and 2.7 s p95 from approval to paid, no HTTP 429.
+
+## The hub restarted with budgets locked (25 Dec)
+
+`tests/e2e/hub-restart.ts` restarts the hub's node on CKB testnet while campaigns hold money in it, the way the hosted hub gets a new setting.
+
+- 46 channels with 70 held payments were compared one by one before and after: nothing changed, right after the start, 20 seconds later, and once the paying node was back.
+- The hub started on the new relay to the CKB network while the first of its two CKB nodes hung: it answered again after 3.8 s.
+- After the restart one hold was settled, one was cancelled, and a new campaign locked its budget and went live.
+- The relay was taken away for 30 s: the hub kept running and payments went on.
+- A second restart with holds older than the first one: the same result, and a hold that lived through both was settled.
 
 ## Forged payment proofs (22 Dec)
 

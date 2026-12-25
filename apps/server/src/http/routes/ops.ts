@@ -13,16 +13,32 @@ import { appendLedger } from "../../services/ledger.js";
 import { badRequest, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
 import { storageOverview } from "../../services/storage.js";
+import { lastSiteCheck } from "../../services/site-check.js";
+import { relayUrl, type RelayStatus } from "../../ckb/relay.js";
 import { idParam } from "./params.js";
 
 const countBy = (rows: Array<{ status: string; n: string | number | bigint }>) => Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
 
+/** Which public CKB node the relay in front of them uses. */
+async function chainNode(ctx: Ctx): Promise<OpsOverviewDto["chain"]> {
+  if (!ctx.env.PROBA_CKB_RELAY) return null;
+  try {
+    const s = (await (await fetch(relayUrl(), { signal: AbortSignal.timeout(3_000) })).json()) as RelayStatus;
+    return { node: s.using ? new URL(s.using).host : null, ok: s.ok };
+  } catch {
+    return { node: null, ok: false };
+  }
+}
+
 async function overview(ctx: Ctx): Promise<OpsOverviewDto> {
-  const [outbox, tranches, alertRows, appeals] = await Promise.all([
+  const [outbox, tranches, alertRows, appeals, browsers, siteCheck, chain] = await Promise.all([
     ctx.db.selectFrom("payout").select(["status", (eb) => eb.fn.countAll<string>().as("n")]).groupBy("status").execute(),
     ctx.db.selectFrom("tranche").select(["status", (eb) => eb.fn.countAll<string>().as("n")]).groupBy("status").execute(),
     ctx.db.selectFrom("ops_alert").selectAll().where("resolved_at", "is", null).orderBy("created_at", "desc").limit(50).execute(),
     ctx.db.selectFrom("appeal").select((eb) => eb.fn.countAll<string>().as("n")).where("status", "=", "open").where("route", "=", "operator").executeTakeFirstOrThrow(),
+    ctx.db.selectFrom("push_subscription as p").innerJoin("account as a", "a.id", "p.account_id").select((eb) => eb.fn.countAll<string>().as("n")).where("a.role", "=", "operator").executeTakeFirstOrThrow(),
+    lastSiteCheck(ctx.db),
+    chainNode(ctx),
   ]);
   const alerts = alertRows.map((a) => ({ id: a.id, kind: a.kind, message: a.message, createdAt: a.created_at.toISOString() }));
   let hub: OpsOverviewDto["hub"];
@@ -51,7 +67,7 @@ async function overview(ctx: Ctx): Promise<OpsOverviewDto> {
   const funds = ctx.hubFunds?.snapshot();
   const hubFunds = funds && funds.shannons !== null && funds.channelsLeft !== null ? { shannons: funds.shannons.toString(), channelsLeft: funds.channelsLeft } : null;
   const storage = await storageOverview(ctx).catch(() => null);
-  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, storage, openAppeals: Number(appeals.n), openReports: (await waitingForOperator(ctx.db)).campaigns };
+  return { hub, outbox: countBy(outbox), alerts, tranches: countBy(tranches), sponsorPool, hubFunds, storage, openAppeals: Number(appeals.n), openReports: (await waitingForOperator(ctx.db)).campaigns, alertBrowsers: Number(browsers.n), siteCheck, chain };
 }
 
 export function opsRoutes(app: FastifyInstance, ctx: Ctx): void {
@@ -61,6 +77,17 @@ export function opsRoutes(app: FastifyInstance, ctx: Ctx): void {
   });
 
   /** Appeals, open operator-route ones by default. */
+  /** Dealt with. What the server watches itself comes back when it is still wrong. */
+  app.post("/api/ops/alerts/:id/resolve", async (req) => {
+    await requireAccount(ctx, req, "operator");
+    const id = idParam(req, "Alert not found");
+    const alert = await ctx.db.selectFrom("ops_alert").select(["kind", "message"]).where("id", "=", id).executeTakeFirst();
+    if (!alert) throw notFound("Alert not found");
+    // The page shows the same finding once, however often it was written down.
+    await ctx.db.updateTable("ops_alert").set({ resolved_at: new Date() }).where("kind", "=", alert.kind).where("message", "=", alert.message).where("resolved_at", "is", null).execute();
+    return { ok: true };
+  });
+
   app.get("/api/ops/appeals", async (req) => {
     await requireAccount(ctx, req, "operator");
     const q = z

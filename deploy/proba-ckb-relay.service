@@ -1,0 +1,18 @@
+# The nodes' one address for the CKB chain, with both public CKB nodes behind it (apps/server/src/ckb/relay.ts).
+[Unit]
+Description=Proba CKB relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=proba
+WorkingDirectory=/opt/proba/apps/server
+EnvironmentFile=/opt/proba/.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--no-deprecation
+ExecStart=/usr/bin/node --import tsx src/cli/ckb-relay.ts run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

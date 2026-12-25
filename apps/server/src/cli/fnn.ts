@@ -4,6 +4,7 @@
  *   tsx src/cli/fnn.ts install            download the pinned fnn release for this platform
  *   tsx src/cli/fnn.ts start <role>       start a node (data in .data/<role>)
  *   tsx src/cli/fnn.ts stop <role>        stop a node we started (by PID file)
+ *   tsx src/cli/fnn.ts config <role>      write the node's config only; it is read at the next start
  *   tsx src/cli/fnn.ts status <role>      node_info over RPC
  */
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { PORTS } from "../config/ports.js";
 import { readKey, loadOrCreateKey, type KeyRole } from "../ckb/keys.js";
 import { startDetached, stopOwned } from "./proc.js";
 import { cliNetwork } from "../ckb/l1.js";
+import { relayUrl } from "../ckb/relay.js";
 import { NETWORK_DEFAULTS } from "../config/env.js";
 
 export const FNN_VERSION = "v0.10.1";
@@ -87,8 +89,9 @@ function writeConfig(role: NodeRole, dir: string): string {
     doc.setIn(["fiber", "auto_accept_channel_ckb_funding_amount"], "0");
   }
   doc.setIn(["rpc", "listening_addr"], `127.0.0.1:${rpc}`);
-  // The mainnet template points at a local CKB node; use the public RPC of the network unless told otherwise.
-  doc.setIn(["ckb", "rpc_url"], process.env.CKB_RPC_URL ?? NETWORK_DEFAULTS[NETWORK].ckbRpcUrl);
+  // The mainnet template points at a local CKB node; use the relay in front of both public ones (cli/ckb-relay.ts), or
+  // the public RPC of the network.
+  doc.setIn(["ckb", "rpc_url"], process.env.PROBA_CKB_RELAY === "1" ? relayUrl() : (process.env.CKB_RPC_URL ?? NETWORK_DEFAULTS[NETWORK].ckbRpcUrl));
   const file = path.join(dir, "config.yml");
   // failsafe schema keeps every scalar a string; fnn expects numbers and booleans for these keys.
   const text = doc
@@ -136,7 +139,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (cmd === "install") console.log(install());
   else if (cmd === "start") console.log(`${role} fnn pid ${start(role)}`);
   else if (cmd === "stop") console.log((await stop(role)) ? `${role} stopped` : `${role} was not running`);
-  else if (cmd === "status") {
+  else if (cmd === "config") {
+    install();
+    console.log(writeConfig(role, path.join(DATA_DIR, role)));
+  } else if (cmd === "status") {
     const res = await fetch(rpcUrl(role), {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -144,7 +150,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     });
     console.log(JSON.stringify(await res.json(), null, 2));
   } else {
-    console.error("usage: fnn.ts install|start|stop|status [hub|merchant|builder|custody]");
+    console.error("usage: fnn.ts install|start|stop|config|status [hub|merchant|builder|custody]");
     process.exitCode = 1;
   }
 }

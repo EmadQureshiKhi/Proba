@@ -20,6 +20,20 @@ describe("ops overview", () => {
     expect((await call(env.h, "GET", "/api/ops/overview", { user: await env.h.login("tester") })).status).toBe(403);
   });
 
+  it("closes an alert that is dealt with, for operators only", async () => {
+    const row = { kind: "tranche_lost", message: "Tranche 1 could not be settled", data: "{}" };
+    const { id } = await env.h.db.insertInto("ops_alert").values(row).returning("id").executeTakeFirstOrThrow();
+    await env.h.db.insertInto("ops_alert").values([row, { ...row, message: "Tranche 2 could not be settled" }]).execute();
+    const path = `/api/ops/alerts/${id}/resolve`;
+    expect((await call(env.h, "POST", path, { user: await env.h.login("builder") })).status).toBe(403);
+    const op = await env.h.login("operator");
+    expect((await call(env.h, "POST", path, { user: op })).status).toBe(200);
+    // The same finding written twice is one thing on the page.
+    expect((await call<OpsOverviewDto>(env.h, "GET", "/api/ops/overview", { user: op })).body.alerts.map((a) => a.message)).toEqual(["Tranche 2 could not be settled"]);
+    expect((await call(env.h, "POST", "/api/ops/alerts/00000000-0000-4000-8000-000000000000/resolve", { user: op })).status).toBe(404);
+    await env.h.db.deleteFrom("ops_alert").execute();
+  });
+
   it("reports the hub, the outbox, tranches and open alerts", async () => {
     const live = await liveCampaign(env.h, builder);
     const t = await makeTester(env.h);

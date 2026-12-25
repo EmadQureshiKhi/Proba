@@ -483,6 +483,17 @@ export interface OpsOverviewDto {
   openAppeals: number;
   /** Campaigns with a report nobody looked at, and hidden ones their builder changed since. */
   openReports: number;
+  /** Browsers of operators that take notifications: with none, an alert is only seen on this page. */
+  alertBrowsers: number;
+  /** The last look at the public site from outside; null before the first one. */
+  siteCheck: SiteCheckDto | null;
+  /** The public CKB node the hub works with; null where the hub asks one directly. */
+  chain: { node: string | null; ok: boolean } | null;
+}
+
+export interface SiteCheckDto {
+  at: string;
+  checks: Array<{ name: string; ok: boolean; detail: string }>;
 }
 
 // ---------- Public stats ----------

@@ -1473,6 +1473,13 @@ route("DELETE", "/api/me/submissions/:id/recording", (_r, p) => {
   return { deleted, submission: { ...withPayout(s), decisionNote: s.decisionNote ?? null, reproducesSubmissionId: null } };
 });
 
+route("POST", "/api/ops/alerts/:id/resolve", (_req, params) => {
+  const d = db();
+  d.alerts = d.alerts.filter((a) => a.id !== params.id);
+  save();
+  return { ok: true };
+});
+
 route("GET", "/api/ops/overview", (): OpsOverviewDto => {
   const d = db();
   const outbox: Record<string, number> = { ready: 0, sending: 0, waiting_payee: 0, needs_invoice: 0, needs_capacity: 0, paid: 0, failed_final: 0 };
@@ -1490,6 +1497,18 @@ route("GET", "/api/ops/overview", (): OpsOverviewDto => {
     hubFunds: { shannons: (180_800n * 100_000_000n).toString(), channelsLeft: 29 },
     openAppeals: d.submissions.filter((x) => x.appeal?.status === "open" && x.appeal.route === "operator").length,
     openReports: openReports(),
+    alertBrowsers: 0,
+    chain: { node: "testnet.ckb.dev", ok: true },
+    siteCheck: {
+      at: new Date(Date.now() - 6 * 60_000).toISOString(),
+      checks: [
+        { name: "testnet.proba.example", ok: true, detail: "opens" },
+        { name: "testnet.proba.example API", ok: true, detail: "answers, 8 on the list" },
+        { name: "Hub connection", ok: true, detail: "takes connections" },
+        { name: "/c/harbor-pay-k3m9", ok: true, detail: "open, 4 of 12 places free" },
+        { name: "testnet.proba.example certificate", ok: true, detail: "certificate good for 82 days" },
+      ],
+    },
   };
 });
 
