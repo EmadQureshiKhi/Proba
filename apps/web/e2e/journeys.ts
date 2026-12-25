@@ -14,10 +14,12 @@
  *            holds and takes one off the list; a report, an operator's decision and what everybody reads of it
  *   wallet:  a channel closes with the page open: a new one opens by itself and its owner is told; the old balance is on
  *            its way back, then back; a cash-out takes what lies at the wallet's address along
- * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market|wallet]
+ *   play:    a Google Play run: the test's link, a tester's Google account, the builder's list, the first step and day
+ *            one on a phone, and several days approved together
+ * Run the mock dev server first, then:  npx tsx apps/web/e2e/journeys.ts [review|custom|app|running|limits|market|wallet|play]
  * PROBA_BROWSER=webkit|firefox walks them in another engine.
  */
-import { chromium, expect, firefox, webkit, type Page } from "@playwright/test";
+import { chromium, devices, expect, firefox, webkit, type Page } from "@playwright/test";
 
 const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
 
@@ -83,7 +85,8 @@ async function review(page: Page) {
   await page.getByRole("button", { name: "Approve and pay" }).click();
   await expect(page.getByText(/Approved\. Paying/)).toBeVisible();
   await page.getByRole("link", { name: "Harbor Pay: first run and checkout" }).click();
-  await page.getByRole("button", { name: "Close campaign" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Close campaign" }).click();
   await page.getByRole("button", { name: "Close and return unused budget" }).click();
   await expect(page.getByText(/Closed, \d+ submissions? in review/)).toBeVisible();
   console.log("builder: approved, closed with submissions in review");
@@ -253,7 +256,9 @@ async function running(page: Page) {
   await page.getByRole("button", { name: "Tell them" }).click();
   await expect(page.getByText(/reports that your app isn't working/)).toHaveCount(0);
   await page.getByRole("button", { name: "Continue campaign" }).click();
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Pause campaign" })).toBeVisible();
+  await page.keyboard.press("Escape");
   console.log("running: problem told, paused, answered and going on");
 
   await page.goto(`${BASE}/tasks?mock-as=tester`);
@@ -390,13 +395,13 @@ async function market(page: Page) {
   await page.getByRole("button", { name: /^Blockchain/ }).click();
   await page.getByLabel("Sort").selectOption("pay");
   await page.getByLabel("Search campaigns").fill("transaction");
-  await expect(page.getByText("1 of 9 open campaigns")).toBeVisible();
+  await expect(page.getByText("1 of 10 open campaigns")).toBeVisible();
   await expect(page).toHaveURL(/q=transaction/);
   await page.getByRole("link", { name: "CellScope: find a transaction" }).click();
   await expect(page.getByRole("heading", { name: "CellScope: find a transaction" })).toBeVisible();
   await page.getByRole("link", { name: "CKB", exact: true }).click();
   await expect(page.getByRole("button", { name: "Remove the tag CKB" })).toBeVisible();
-  await expect(page.getByText("2 of 9 open campaigns")).toBeVisible();
+  await expect(page.getByText("2 of 10 open campaigns")).toBeVisible();
   await page.goBack();
   await page.goBack();
   await expect(page.getByLabel("Search campaigns")).toHaveValue("transaction");
@@ -570,12 +575,93 @@ async function wallet(page: Page) {
   await page.goto(`${BASE}/?mock-clear=1`);
 }
 
+async function play(page: Page) {
+  // The form knows the difference between a store page, an internal test and a closed test.
+  await page.goto(`${BASE}/build/new/play_pass?mock-reset=1&mock-as=builder&mock-speed=fast`);
+  const link = page.getByLabel("Your closed test's web link");
+  await page.getByLabel("Campaign title").fill("Fernpath: second run");
+  await link.fill("https://play.google.com/apps/internaltest/4701234567890");
+  await link.blur();
+  await expect(page.getByText(/That is an internal test/)).toBeVisible();
+  await link.fill("https://play.google.com/store/apps/details?id=app.fernpath.trails&hl=en");
+  await page.getByRole("button", { name: "Use this app's test link" }).click();
+  await expect(link).toHaveValue("https://play.google.com/apps/testing/app.fernpath.trails");
+  await expect(page.locator("article.step-card")).toHaveCount(2);
+  await page.getByRole("switch", { name: /Demo clock/ }).check();
+  await expect(page.locator("article.step-card")).toHaveCount(1);
+  await page.getByRole("switch", { name: /Demo clock/ }).uncheck();
+  await expect(page.locator("article.step-card")).toHaveCount(2);
+  await page.getByRole("button", { name: "Save and fund" }).click();
+  await expect(page.getByRole("heading", { name: "Lock the budget" })).toBeVisible();
+  await expect(page.getByText(/A Play run is longer than a hold/)).toBeVisible();
+  console.log("play: the closed test's own link, then the budget");
+
+  // A tester joins and gives their Google account; nothing opens before the builder has added it.
+  await page.goto(`${BASE}/c/fernpath-play-run-h5r2?mock-as=fresh&mock-speed=fast`);
+  await expect(page.getByRole("button", { name: "Join the test" })).toBeVisible();
+  const id = (await page.evaluate(() => (window as unknown as { probaMock: { db: () => { campaigns: Array<{ id: string; slug: string }> } } }).probaMock.db().campaigns.find((c) => c.slug === "fernpath-play-run-h5r2")!.id)) as string;
+  await page.getByRole("button", { name: "Join the test" }).click();
+  await page.waitForURL(/welcome/);
+  const account = page.getByLabel(/Which Google account/);
+  await account.fill("ama.phone");
+  await page.getByRole("button", { name: "Ask to be added" }).click();
+  await expect(page.getByText(/Write the whole address/)).toBeVisible();
+  await account.fill("kofia.phone@example.com");
+  await page.getByRole("button", { name: "Ask to be added" }).click();
+  await expect(page.getByText(/Another tester of this campaign gave this Google account/)).toBeVisible();
+  await account.fill("ama.phone@example.com");
+  await page.getByRole("button", { name: "Ask to be added" }).click();
+  await expect(page.getByText("Harbor Labs has to add you to the test")).toBeVisible();
+
+  // The builder copies the new addresses, says so, and approves a day's pictures together.
+  await page.goto(`${BASE}/build/${id}/play?mock-as=builder&mock-speed=fast`);
+  await expect(page.getByRole("list", { name: "New Google accounts" }).getByText("ama.phone@example.com")).toBeVisible();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Whole list as a file" }).click()]);
+  expect(file.suggestedFilename()).toBe("fernpath-play-run-h5r2-testers.csv");
+  await page.getByRole("button", { name: "I added these 3 testers" }).click();
+  await expect(page.getByText("Everybody who gave a Google account is on your test's list.")).toBeVisible();
+  await page.getByRole("checkbox", { name: /Ayu P\./ }).check();
+  await page.getByRole("checkbox", { name: /Kofi A\./ }).check();
+  await page.getByRole("button", { name: "Approve and pay 2" }).click();
+  await expect(page.getByText(/2 days approved and being paid/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Select all 4" })).toBeVisible();
+  console.log("play: accounts added, two days approved together");
+
+  // On an Android phone the first step opens, and the daily one after it.
+  const phone = await page.context().browser()!.newContext({ ...devices["Pixel 7"], storageState: await page.context().storageState() });
+  const p = await phone.newPage();
+  p.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
+  await p.goto(`${BASE}/tasks?mock-as=fresh&mock-speed=fast`);
+  await expect(p.getByText("You are on the test's list")).toBeVisible();
+  await expect(p.getByRole("link", { name: "Open the test" })).toHaveAttribute("href", "https://play.google.com/apps/testing/app.fernpath.trails");
+  await expect(p.getByText("After step 1")).toBeVisible();
+  const picture = async (n: number) => ({ name: `test-${n}.png`, mimeType: "image/png", buffer: await p.screenshot({ clip: { x: 0, y: 0, width: 300 + n, height: 500 } }) });
+  const handIn = async (title: string, pictures: number, note: string) => {
+    await p.getByRole("link", { name: `Start: ${title}` }).click();
+    await p.getByRole("button", { name: "Start this step" }).click();
+    const files = [];
+    for (let i = 0; i < pictures; i++) files.push(await picture(title.length * 3 + i));
+    await p.locator('input[type=file][accept*="image"]').first().setInputFiles(files);
+    await expect(p.getByText(new RegExp(`^${pictures} added`))).toBeVisible({ timeout: 15_000 });
+    await p.getByRole("textbox", { name: "Your answer" }).fill(note);
+    await p.getByRole("button", { name: "Submit step" }).click();
+    await expect(p.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 10_000 });
+    await p.goto(`${BASE}/tasks`);
+  };
+  await handIn("Join the test and open the app", 2, "I expected a map. Starting a trail was not clear at first.");
+  await expect(p.getByText(/Google counts days in a row/)).toBeVisible();
+  await handIn("Open the app today", 1, "Logged my first walk, nothing looked wrong.");
+  await expect(p.getByText("1 of 14 done")).toBeVisible();
+  await phone.close();
+  console.log("play: joined the test and handed in day one");
+}
+
 const browser = await { chromium, webkit, firefox }[(process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox"].launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
   const only = process.argv[2];
-  const parts = { review, custom, app, running, limits, market, wallet };
+  const parts = { review, custom, app, running, limits, market, wallet, play };
   if (!only) await tester(page, await builder(page));
   for (const [name, run] of Object.entries(parts)) if (!only || only === name) await run(page);
   console.log("journeys passed");

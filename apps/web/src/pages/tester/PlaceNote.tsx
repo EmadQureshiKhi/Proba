@@ -1,4 +1,4 @@
-import type { PublicCampaignDto } from "@proba/shared";
+import type { LostPlaceDto, PublicCampaignDto } from "@proba/shared";
 import { fmtWhen } from "../../lib/format";
 import { Icon } from "../../ui/Icon";
 
@@ -20,4 +20,9 @@ export function PlaceNote({ c }: { c: PublicCampaignDto }) {
       <span>{Date.parse(until) > Date.now() ? `Your place is kept until ${fmtWhen(until)}. Start a step to keep it.` : "Somebody else can take your place now. Start a step to keep it."}</span>
     </p>
   );
+}
+
+/** Why a place went to somebody else. `final`: the days of a Play run count only in a row, so there is no coming back. */
+export function lostText(l: Pick<LostPlaceDto, "final">): string {
+  return l.final ? "Nothing was handed in for three days, and Google counts days in a row, so the next tester starts afresh. What you handed in is still decided and paid." : "Nothing was handed in for too long, so the next tester took it.";
 }

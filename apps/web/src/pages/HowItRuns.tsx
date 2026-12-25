@@ -14,7 +14,7 @@ const LIVE: Array<[string, string]> = [
 const DEMO: Array<[IconName, string, string]> = [
   ["coins", "Dollar labels", `Amounts move as ${UNIT}, shown in dollars at a CKB/USD rate frozen per campaign.`],
   ["clock", "Demo clock", "Demo campaigns run one real second as one hour, so a 48-hour review timeout passes in 48 seconds. Every such campaign says so."],
-  ["flask", "Play daily-open check", "The daily-open step runs in demo mode, labelled on the step."],
+  ["flask", "Play daily-open check", "On the demo clock a day in a Play test is confirmed in demo mode, labelled on the step. On the real clock testers hand in a screenshot a day."],
   ["flask", "Sample merchant", "The demo campaign's app is Proba's own sample shop and Fiber node, labelled as such."],
   ["wallet", "Custodial wallet", "Wherever the in-browser wallet cannot start, one tap switches to a labelled wallet that Proba holds on its custody node."],
   ["globe", "Real-value pilots", "Pilot builders fund rounds in mainnet CKB, and testers' verified earnings are settled in mainnet CKB at close."],
@@ -23,7 +23,7 @@ const DEMO: Array<[IconName, string, string]> = [
 const ROADMAP: Array<[IconName, string, string]> = [
   ["coins", "Stablecoin payouts", "Dollar prices settled in a stablecoin once one is live on Fiber mainnet."],
   ["layers", "More ways to fund and cash out", "Card or USDT funding for builders outside CKB, and cash-out to local money."],
-  ["flask", "Play Integrity", "Daily-open checks verified with Google Play Integrity tokens from the builder's app."],
+  ["flask", "Play Integrity", "Days in a closed test verified with Google Play Integrity tokens from the builder's app, with no screenshot."],
 ];
 
 function Section({ title, items, tone }: { title: string; items: Array<[IconName, string, string]>; tone?: "ok" }) {

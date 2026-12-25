@@ -6,8 +6,8 @@ Runs happened between 13 and 25 December 2026, on a local stack and on the hoste
 
 ## Automated suites
 
-- Server: 635 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
-- Web: 199 unit tests (including the channel-key backup, the choice of a public CKB node that answers, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 100 screens).
+- Server: 709 tests against a real PostgreSQL and a fake hub, covering the payout outbox, tranches, review, appeals, evidence, signed confirmations from apps, pauses and late work, a Google Play closed test over its 14 days, the public list and its tags, reminders, sponsorship, channels that close by themselves, reconciliation, the network switch, mainnet rules, the read-only MCP endpoint and passkeys on more than one domain.
+- Web: 212 unit tests (including the channel-key backup, the choice of a public CKB node that answers, a claim matched against a real testnet settlement, a wallet whose channel closes in every state it can be in, which passkey route each browser gets, and what the notification worker shows), plus screenshots of every screen at 1440 and 390 pixels wide in mock mode (more than 170 screens), and a check of every one of them at six widths from 1440 down to 360 pixels that nothing sticks out sideways.
 - `pnpm verify`: typecheck, lint, both suites, the production build (no mock code shipped), no secrets tracked, no em dashes, ports in range, isolation headers, and the latest kill-test verdict.
 - A flaky tranche test turned out to be a real race (two tranches fronted while a builder was offline); it was fixed by reading the totals and the next tranche in one SQL statement, then passed 45 of 45 runs under heavy CPU load.
 
@@ -20,6 +20,17 @@ Runs happened between 13 and 25 December 2026, on a local stack and on the hoste
 - A tab closed 40, 120 and 250 ms after the hub started a payout, offline for 25 s: one send each time, paid on reopen, no force-close.
 - A burst of 30 approvals at once: 1.4 s median and 2.7 s p95 from approval to paid, no HTTP 429.
 
+## Fourteen days in a Google Play closed test (25 Dec)
+
+- `journey-real.ts play-run` on local testnet, on the real clock with the days moved back one by one in the local database: a campaign for 2 testers with wallets on phones.
+- Both testers gave their Google account. The database held neither address in clear text, and the builder read both, downloaded them as a file and said that they were added.
+- Both joined the test with two pictures of the app, and each step was paid 0.4 s or less after approval.
+- One tester handed in a new picture every day for 14 days. The builder approved each day from its picture, and all 14 days and the bonus were paid.
+- The other one stayed away. After three days the page said so and named what was missing; the builder locked one more hold, and a new tester took the place. The first one could not take the run up again.
+- On day 10 the three first holds ran out: 1,650 testnet CKB were collected, because the testers could still earn it, and the fourth hold stayed locked.
+- At the close the fourth hold was cancelled. Collected: 1,650 CKB. Paid: 905 CKB. Set aside as the builder's refund: 745 CKB.
+- Server tests run the same 14 days with 12 testers, and cover one account written in two ways, an address corrected after the builder copied the list, a run on pause, a first step refused for good, a budget that does not pay for a whole new run, and addresses deleted with the place or 30 days after the close.
+
 ## The hub restarted with budgets locked (25 Dec)
 
 `tests/e2e/hub-restart.ts` restarts the hub's node on CKB testnet while campaigns hold money in it, the way the hosted hub gets a new setting.
@@ -29,6 +40,7 @@ Runs happened between 13 and 25 December 2026, on a local stack and on the hoste
 - After the restart one hold was settled, one was cancelled, and a new campaign locked its budget and went live.
 - The relay was taken away for 30 s: the hub kept running and payments went on.
 - A second restart with holds older than the first one: the same result, and a hold that lived through both was settled.
+- Then the hosted hub: 45 channels with 18 held payments were identical before and after, and it answered again after 6 s. A new builder and a new tester went through a whole campaign on it afterwards.
 
 ## Forged payment proofs (22 Dec)
 

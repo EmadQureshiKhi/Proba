@@ -1,4 +1,4 @@
-import { campaignEvents, type BuilderCampaignDto, type TrancheDto } from "@proba/shared";
+import { PLAY_DAYS, campaignEvents, isPlayRun, type BuilderCampaignDto, type TrancheDto } from "@proba/shared";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -18,6 +18,7 @@ import { ErrorState, PageLoading } from "../../ui/States";
 import { OLD_CHANNEL_CLOSING } from "../../ui/Status";
 import { BudgetBuckets, CampaignMeta, SettlingBanner, TrancheList, WalletGate, type TrancheProgress } from "./parts";
 import { ChangeBudgetDialog, DeleteCampaign } from "./CampaignActions";
+import { PlayBudget, PlayHoldNote, usePlayRun } from "./playParts";
 
 export function Funding() {
   const { id = "" } = useParams();
@@ -139,6 +140,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
     }
   }
 
+  const play = usePlayRun(c.id, isPlayRun(c) && isLive).state.data;
   const allSent = requested.length > 0 && requested.every((t) => progress[t.id]?.state === "sent");
   // Mainnet rules: the builder brings their own CKB. What the unlocked tranches need beyond the wallet's channels,
   // and what to send to the wallet address for it: the shortfall plus a new channel's overhead, less what already
@@ -215,6 +217,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                   <p className="ink-2">
                     Split the payout budget of <strong>{fmtUsd(usdOf(payoutBudget, c.ckbUsdRate))}</strong> into tranches. Proba settles one tranche at a time as payouts need it, so at most one tranche is ever exposed.
                   </p>
+                  <PlayHoldNote c={c} />
                   <div className="tranche-picker">
                     <label className="field-label" htmlFor="tranche-count">
                       Number of tranches
@@ -270,12 +273,18 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                 </WalletGate>
               </div>
             ) : isLive ? (
-              <div className="card-foot row row-between">
-                <p className="small ink-2 grow">Running low? Add a tranche to keep steps open.</p>
-                <button type="button" className="btn" onClick={() => void requestTranches(1)} disabled={requesting}>
-                  <Icon name="plus" size={16} />
-                  Add a tranche
-                </button>
+              <div className={`card-foot${play ? "" : " row row-between"}`}>
+                {play ? (
+                  <PlayBudget c={c} run={play} onLock={() => void requestTranches(1)} busy={requesting} />
+                ) : (
+                  <>
+                    <p className="small ink-2 grow">Running low? Add a tranche to keep steps open.</p>
+                    <button type="button" className="btn" onClick={() => void requestTranches(1)} disabled={requesting}>
+                      <Icon name="plus" size={16} />
+                      Add a tranche
+                    </button>
+                  </>
+                )}
               </div>
             ) : null}
           </section>
@@ -299,7 +308,9 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
                 )}
                 {c.clockSpeed === 1 && c.durationDays ? (
                   <p className="small ink-2">
-                    It runs for {plural(c.durationDays, "day")} from now and ends by itself. You can pause it, or close it sooner.
+                    {isPlayRun(c)
+                      ? `New testers can join for ${plural(c.durationDays, "day")}, and each one gets ${PLAY_DAYS} days of their own. It ends by itself after the last of them. You can pause it, or close it sooner.`
+                      : `It runs for ${plural(c.durationDays, "day")} from now and ends by itself. You can pause it, or close it sooner.`}
                   </p>
                 ) : null}
                 <label className="check">
@@ -358,6 +369,7 @@ function FundingView({ c, onChange, reload }: { c: BuilderCampaignDto; onChange:
               <li>Each tranche is a Fiber hold invoice. Paying it locks the money in your channel; Proba cannot spend it without settling, and settles only once receipts cover it.</li>
               <li>At close, tranches nobody needed are cancelled and the money never leaves you. A partly used tranche is settled and the rest refunded.</li>
               <li>Your browser must be online for a tranche to settle, so keep Proba open while testers work.</li>
+              {isPlayRun(c) ? <li>A hold lasts 8 days at most. When one runs out in a Play run, Proba collects what your testers can still earn, and what nobody earned comes back at close.</li> : null}
             </ul>
           </section>
         </aside>

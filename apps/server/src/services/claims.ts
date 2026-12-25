@@ -22,7 +22,8 @@ import { othersInBrowser } from "./devices.js";
 import { claimOpen, expireOverdue, lateUntil } from "./late.js";
 import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
-import { freePlaces, makeRoomInTx, placesOf } from "./places.js";
+import { freePlacesOf, makeRoomInTx } from "./places.js";
+import { PLAY_BLOCKED_WORDS, ownPlayPlace, playBlocked, playPlaces, playRun, rejectedForGood, runBroken } from "./play.js";
 import { approvedSteps, blockedBy, isBlocked } from "./testers.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
@@ -79,9 +80,10 @@ export async function enroll(ctx: Ctx, account: Account, campaignId: string, met
     // Whoever had a place before met the builder's terms of that day.
     const tooFew = c.min_approved && !existing ? tooFewApproved(c.min_approved, await approvedSteps(tx, account.id)) : null;
     if (tooFew) throw conflict("too_few_approved", tooFew);
+    if (existing && playRun(c) && (await runBroken(tx, existing.id))) throw conflict("run_over", "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.");
     if (!(await makeRoomInTx(tx, c, now))) throw conflict("campaign_full", "This campaign has all the testers it needs.");
     if (existing) {
-      const again = await tx.updateTable("enrollment").set({ status: "active", active_since: now, released_at: null, ip: meta.ip, ip_country: meta.country }).where("id", "=", existing.id).returningAll().executeTakeFirstOrThrow();
+      const again = await tx.updateTable("enrollment").set({ status: "active", active_since: now, released_at: null, email_at: null, added_at: null, ip: meta.ip, ip_country: meta.country }).where("id", "=", existing.id).returningAll().executeTakeFirstOrThrow();
       return { enrollment: again, created: true };
     }
     const enrollment = await tx
@@ -167,7 +169,7 @@ export function planOccurrence(step: StepDef, campaign: Campaign, claims: Claim[
     const dayOne = dayOneOf(claims, now, pauses);
     const day = campaignDay(dayOne, campaign.clock_speed, now);
     // A tester who starts late in a campaign with an end gets the days that are left.
-    const endsAt = campaign.auto_end && campaign.template !== "play_pass" ? campaign.closes_at : null;
+    const endsAt = campaign.auto_end && !playRun(campaign) ? campaign.closes_at : null;
     const times = endsAt ? Math.min(step.max_per_tester, campaignDay(dayOne, campaign.clock_speed, new Date(endsAt.getTime() - 1))) : step.max_per_tester;
     const dayEnd = campaignDayEnd(dayOne, campaign.clock_speed, day);
     if (day > times && !active) return { key: null, remaining: 0, blocked: submitted.size >= times ? "done" : "ended" };
@@ -267,7 +269,7 @@ async function reservationFor(tx: Tx, step: StepDef, campaign: Campaign, enrollm
 
 // ---------- Claims ----------
 
-const placeLost = () => conflict("place_lost", "Your place went to somebody else after a day without a step. Join again while there is a place.");
+const placeLost = () => conflict("place_lost", "Your place went to somebody else, because nothing was handed in for too long.");
 
 export async function createClaim(ctx: Ctx, account: Account, body: { stepId: string; occurrenceKey?: string; device?: "phone" | "desktop" }, now: Date): Promise<{ claim: Claim; created: boolean }> {
   const step = await ctx.db.selectFrom("step_def").selectAll().where("id", "=", body.stepId).executeTakeFirst();
@@ -294,10 +296,16 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     if (active) return { claim: active, created: false, staleUploads: [] as string[] };
     if (c.status !== "live") throw conflict("not_live", "This campaign is not taking new steps.");
     if (c.paused_at) throw conflict("paused", "The builder has paused this campaign. You can start steps again when it goes on.");
-    // A Play pass tester who has begun goes on to their last day; nobody else starts anything after the end.
-    if (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0)) throw conflict("not_live", "This campaign has ended, so no new steps start.");
+    // Everybody who joined a Play run in time has all of their days; elsewhere nobody starts anything after the end.
+    if (pastEnd(c, now) && !playRun(c)) throw conflict("not_live", "This campaign has ended, so no new steps start.");
     // What they began to do once a day goes on to its last day; anything else a blocked tester cannot start.
     if (!(isDaily(step) && mine.length > 0) && (await isBlocked(tx, c.builder_id, account.id))) throw conflict("blocked", "This builder takes no new steps from you. What you handed in is still decided and paid.");
+    if (playRun(c)) {
+      const [here] = (await playPlaces(tx, [c.id], now)).filter((p) => p.enrollmentId === enrollment.id);
+      const [steps, claims] = await Promise.all([campaignSteps(tx, c.id), tx.selectFrom("claim").selectAll().where("enrollment_id", "=", enrollment.id).execute()]);
+      const why = playBlocked(here!.standing, step, steps, claims, await rejectedForGood(tx, enrollment.id, now));
+      if (why) throw conflict(`play_${why}`, PLAY_BLOCKED_WORDS[why]);
+    }
     // Two campaigns do not lock each other, so the count of running steps has its own lock.
     await sql`SELECT pg_advisory_xact_lock(hashtext(${`tester:${account.id}`}))`.execute(tx);
     if ((await openSteps(tx, account.id, now)) >= MAX_OPEN_STEPS) throw conflict("too_many_open", `You have ${MAX_OPEN_STEPS} steps running. Hand one in or stop one first.`);
@@ -334,7 +342,7 @@ export async function createClaim(ctx: Ctx, account: Account, body: { stepId: st
     if (tries.over) throw conflict("ended", `You started this step ${MAX_STARTS} times today without handing it in, and today was its last day.`);
     if (tries.again) throw conflict("try_later", `You started this step ${MAX_STARTS} times without handing it in. Your tasks page shows when you can start it again.`, { at: tries.again.toISOString() });
     // The campaign's end cuts every step short, so the tester sees the real time from the start.
-    if (c.auto_end && c.closes_at && c.template !== "play_pass") {
+    if (c.auto_end && c.closes_at && !playRun(c)) {
       const last = closeGraceEnd(c.closes_at, c.clock_speed);
       if (last < expiresAt) expiresAt = last;
     }
@@ -422,6 +430,8 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
         pausesOf(ctx.db, c.id),
         ctx.db.selectFrom("app_problem").selectAll().where("campaign_id", "=", c.id).where("tester_id", "=", account.id).orderBy("created_at", "desc").execute(),
       ]);
+      const play = playRun(c) ? ((await playPlaces(ctx.db, [c.id], now)).find((p) => p.enrollmentId === e.id) ?? null) : null;
+      const playRejected = play ? await rejectedForGood(ctx.db, e.id, now) : new Set<string>();
       const cheapest = steps.reduce<bigint | null>((m, s) => (m === null || s.tester_payout_shannons < m ? s.tester_payout_shannons : m), null);
       const out: TaskFeedStepDto[] = [];
       for (const step of steps) {
@@ -449,10 +459,12 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
         const fixedAt = problems.reduce<Date | null>((m, p) => (p.step_def_id === step.id && p.resolved_at && (!m || p.resolved_at > m) ? p.resolved_at : m), null);
         const tries = triesOf(step, c, mine, { key: next, remaining, dayEnd }, fixedAt, now);
         if (!active && blocked === null) {
-          if (c.status !== "live" || (pastEnd(c, now) && !(c.template === "play_pass" && isDaily(step) && mine.length > 0))) blocked = "not_live";
+          if (c.status !== "live" || (pastEnd(c, now) && !playRun(c))) blocked = "not_live";
           else if (c.paused_at) blocked = "paused";
           else if (card.place?.state === "blocked" && !(isDaily(step) && mine.length > 0)) blocked = "blocked";
-          else if (budget.available < step.tester_payout_shannons) blocked = cheapest !== null && budget.available < cheapest ? "campaign_full" : "budget";
+          else if (play && (blocked = playBlocked(play.standing, step, steps, claims, playRejected))) {
+            // Said on the page, with what to do about it.
+          } else if (budget.available < step.tester_payout_shannons) blocked = cheapest !== null && budget.available < cheapest ? "campaign_full" : "budget";
           else {
             if (tries.over) blocked = "ended";
             else if (tries.again) {
@@ -480,7 +492,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           problem: problem ? { kind: problem.kind, note: problem.note, createdAt: problem.created_at.toISOString(), resolvedAt: problem.resolved_at?.toISOString() ?? null, answer: problem.answer } : null,
         });
       }
-      return { campaign: card, steps: out };
+      return { campaign: card, steps: out, play: play ? await ownPlayPlace(ctx, c, e, play.standing) : null };
     }),
   );
   return { campaigns, lost: await lostPlaces(ctx.db, account.id, now) };
@@ -498,7 +510,8 @@ async function lostPlaces(db: Db, testerId: string, now: Date): Promise<LostPlac
   const rows = await db
     .selectFrom("enrollment as e")
     .innerJoin("campaign as c", "c.id", "e.campaign_id")
-    .select(["c.id", "c.slug", "c.title", "c.tester_cap", "c.builder_id", "e.released_at"])
+    .selectAll("c")
+    .select(["e.id as enrollment_id", "e.released_at"])
     .where("e.tester_id", "=", testerId)
     .where("e.status", "=", "released")
     .where("e.released_at", ">", new Date(now.getTime() - 7 * 86_400_000))
@@ -510,6 +523,6 @@ async function lostPlaces(db: Db, testerId: string, now: Date): Promise<LostPlac
   // A blocked tester cannot come back, so there is nothing to offer them.
   const blocked = await blockedBy(db, testerId);
   const open = rows.filter((r) => !blocked.has(r.builder_id));
-  const places = await placesOf(db, open.map((r) => r.id), now);
-  return open.map((r) => ({ campaignId: r.id, slug: r.slug, title: r.title, at: r.released_at!.toISOString(), slotsLeft: freePlaces(r, places, now) }));
+  const free = await freePlacesOf(db, open, now);
+  return Promise.all(open.map(async (r) => ({ campaignId: r.id, slug: r.slug, title: r.title, at: r.released_at!.toISOString(), slotsLeft: free.get(r.id)!, final: playRun(r) && (await runBroken(db, r.enrollment_id)) })));
 }

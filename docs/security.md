@@ -67,6 +67,8 @@ What each side trusts Proba to do, and how it is checked:
 - An answer Proba checks by itself has five tries, and each is taken before the answer is compared, so sending many at once does not help.
 - The server re-checks evidence hashes and lengths, refuses evidence it has seen before, and keeps a hash-chained ledger anyone can verify from its export.
 - Recordings and pictures are personal data: testers can delete their own once the step is decided, operators can delete one on request, and every file is deleted 30 days after its campaign closes. The evidence hash stays on the public report.
+- The Google account a tester gives for a closed test is stored encrypted, apart from everything else, and read only for that tester and that campaign's builder: not for operators, the public report, the ledger or the agents' interface.
+  It is deleted with the tester's place, or 30 days after the campaign closes, and one account cannot take two places of a campaign.
 - Location, camera details and any other data hidden in a picture are removed in the tester's browser, and again on the server.
 - An uploaded file is judged by its first bytes, never by its name or the type the browser claims: only video containers and PNG, JPEG or WebP pictures are kept, and they are served with a fixed type and `nosniff`.
 - `ffprobe` and `ffmpeg` read recordings with a time limit, a memory limit and no network access or outside files, so a crafted file cannot make the server open anything else.

@@ -8,6 +8,7 @@ import { useWallet } from "../../wallet/WalletProvider";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { PlaceNote } from "./PlaceNote";
+import { PlayNote } from "./PlayNote";
 import { ErrorState, PageLoading } from "../../ui/States";
 import { PageHead } from "../../ui/PageHead";
 
@@ -42,7 +43,7 @@ export function Onboarding() {
   return (
     <div className="page page-narrow tp-page">
       <PageHead eyebrow={c.builderName} title={`You joined ${c.title}`}>
-        {ready ? "Your wallet is ready, so approved steps are paid in about a second." : "Your wallet is setting up in the background. Start your first step now; anything approved before it is ready waits and then lands."}
+        {ready ? "Your wallet is ready, so approved steps are paid in about a second." : entry?.play ? "Your wallet is setting up in the background. Give your Google account now, and your first step opens when the builder has added you." : "Your wallet is setting up in the background. Start your first step now; anything approved before it is ready waits and then lands."}
       </PageHead>
       <div className="stack stack-6">
         <section className="card card-pad">
@@ -53,7 +54,7 @@ export function Onboarding() {
           <h2 id="next-h" className="section-title">
             Your steps
           </h2>
-          {entry ? <PlaceNote c={entry.campaign} /> : null}
+          {entry?.play ? <PlayNote c={entry.campaign} play={entry.play} onChange={res.reload} /> : entry ? <PlaceNote c={entry.campaign} /> : null}
           <ol className="card tp-list">
             {steps.map(({ step }, i) => (
               <li key={step.id} className="tp-row">

@@ -1,4 +1,4 @@
-import { REFERENCE_CKB_USD_RATE, STEP_RULES, TEMPLATES, TEMPLATE_IDS, templateBudgetUsd, templateStepsFor, type TemplateId } from "@proba/shared";
+import { PLAY_DAYS, REFERENCE_CKB_USD_RATE, STEP_RULES, TEMPLATES, TEMPLATE_IDS, templateBudgetUsd, templateStepsFor, type TemplateId } from "@proba/shared";
 import { Link } from "react-router";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
@@ -80,7 +80,7 @@ function TemplateCard({ id }: { id: TemplateId }) {
         </div>
         <ul className="template-steps" aria-label="Steps and pay per approved step">
           {steps.map((s) => (
-            <li key={s.kind}>
+            <li key={s.title}>
               <span className="step-icon" aria-hidden="true">
                 <Icon name={STEP_ICON[s.kind]} size={16} />
               </span>
@@ -107,7 +107,7 @@ function TemplateCard({ id }: { id: TemplateId }) {
             <Icon name="users" size={15} /> {t.testers} testers
           </span>
           <span>
-            <Icon name="calendar" size={15} /> {t.durationDays} days
+            <Icon name="calendar" size={15} /> {id === "play_pass" ? `${PLAY_DAYS} days each` : `${t.durationDays} days`}
           </span>
           <span title={steps.map((s) => STEP_RULES[s.kind].label).join(", ")}>
             <Icon name="shield" size={15} /> {steps.some((s) => STEP_RULES[s.kind].reviewer === "automatic") ? "Some steps verify themselves" : "You review each step"}

@@ -8,6 +8,7 @@ export * from "./running.js";
 export * from "./limits.js";
 export * from "./tags.js";
 export * from "./market.js";
+export * from "./play.js";
 export * from "./templates.js";
 export * from "./api.js";
 export * from "./api-extra.js";

@@ -1,8 +1,8 @@
 /**
- * At-rest encryption for tranche preimages (AES-256-GCM). The key lives outside the database:
+ * At-rest encryption for tranche preimages, app keys and testers' Google accounts (AES-256-GCM). The key lives outside the database:
  * env PROBA_PREIMAGE_KEY (64 hex chars) or keys/preimage.key, generated on first use.
  */
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { KEYS_DIR } from "../config/paths.js";
@@ -36,5 +36,10 @@ export class SecretBox {
     const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(sealed.subarray(12, sealed.length - 16)), decipher.final()]);
+  }
+
+  /** Tells two equal texts apart from two different ones without keeping either. `use` keeps the hashes of one purpose to itself. */
+  mark(use: string, text: string): string {
+    return createHmac("sha256", createHmac("sha256", this.key).update(`proba/${use}`).digest()).update(text).digest("hex");
   }
 }

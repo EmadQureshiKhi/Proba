@@ -1,5 +1,6 @@
 import type { CustomStep } from "./custom.js";
 import type { Network } from "./network.js";
+import { PLAY_DAYS, PLAY_JOIN_DAYS } from "./play.js";
 import type { StepKind } from "./steps.js";
 
 export const TEMPLATE_IDS = ["validation_pack", "bug_bash", "play_pass", "custom"] as const;
@@ -57,12 +58,50 @@ export const TEMPLATES: Record<TemplateId, Template> = {
   play_pass: {
     id: "play_pass",
     name: "Play 12-tester pass",
-    pitch: "14 testers open your closed-test Android app every day for 14 days, paid per verified day, with a day-14 bonus. Unverified days are never charged.",
+    pitch: "14 testers join your closed test and open your Android app every day for 14 days, with a bonus on day 14. Whoever drops out is replaced, and a day nobody opened the app is never charged.",
     testers: 14,
-    durationDays: 14,
+    // How long new testers can join; each one has their own 14 days from then on.
+    durationDays: PLAY_JOIN_DAYS,
     completionBonusUsd: 0.5,
     steps: [
-      { kind: "daily_open", title: "Daily open", instructions: "Install from the closed-test opt-in link once, then open the app every day. Each day's open is attested on the device.", priceUsd: 0.12, maxPerTester: 14 },
+      {
+        kind: "custom",
+        title: "Join the test and open the app",
+        instructions: "On your Android phone, signed in with the Google account you gave: open the test's link and tap \"Become a tester\". Then install the app from the link on that page, open it and look around for a few minutes.",
+        priceUsd: 0.5,
+        maxPerTester: 1,
+        custom: {
+          doneRule: "One picture shows the page that says you are a tester, another shows the app open on your phone.",
+          proofs: [
+            { id: "p1", type: "screenshot", label: "The page that says you are a tester, and the app open", min: 2, max: 3, showCode: false },
+            { id: "p2", type: "text", label: "What did you expect the app to do, and what was unclear at first?", format: "free" },
+          ],
+          review: "builder",
+          claimWindowS: 24 * 3600,
+          reviewWindowS: 24 * 3600,
+          device: "phone",
+          daily: false,
+        },
+      },
+      {
+        kind: "custom",
+        title: "Open the app today",
+        instructions: "Open the app, use it for a few minutes and try something you have not tried yet. Take a screenshot while you are at it. Stay in the test, with the app installed, until the campaign closes.",
+        priceUsd: 0.12,
+        maxPerTester: PLAY_DAYS,
+        custom: {
+          doneRule: "The screenshot was taken today and shows a screen of the app you used.",
+          proofs: [
+            { id: "p1", type: "screenshot", label: "The app, open today", min: 1, max: 2, showCode: false },
+            { id: "p2", type: "text", label: "What did you do today, and did anything look wrong?", format: "free" },
+          ],
+          review: "builder",
+          claimWindowS: 2 * 3600,
+          reviewWindowS: 24 * 3600,
+          device: "phone",
+          daily: true,
+        },
+      },
     ],
   },
   custom: {
@@ -75,31 +114,17 @@ export const TEMPLATES: Record<TemplateId, Template> = {
   },
 };
 
-/**
- * The daily open runs on a demo attestation, so it exists only with testnet money. Where real money is paid, each day is
- * proven with a screenshot the builder can look at.
- */
-const DAILY_SCREENSHOT: Omit<TemplateStep, "priceUsd" | "maxPerTester"> = {
-  kind: "custom",
-  title: "Daily open",
-  instructions: "Install from the closed-test opt-in link once. Then every day: open the app, use it for a minute, and take a screenshot of what you did.",
-  custom: {
-    doneRule: "The screenshot was taken today and shows the app open on a screen you used.",
-    proofs: [{ id: "p1", type: "screenshot", label: "The app, open today", min: 1, max: 2, showCode: false }],
-    review: "builder",
-    claimWindowS: 2 * 3600,
-    reviewWindowS: 24 * 3600,
-    device: "phone",
-    daily: true,
-  },
-};
+/** A Play pass on the demo clock: a day is over in seconds, so each open is attested instead of photographed. */
+const DEMO_PLAY_STEPS: TemplateStep[] = [
+  { kind: "daily_open", title: "Daily open", instructions: "Install from the closed-test opt-in link once, then open the app every day. Each day's open is attested on the device.", priceUsd: 0.12, maxPerTester: PLAY_DAYS },
+];
 
 /** Steps that pay only testnet money, because nothing real proves them. */
 export const DEMO_KINDS: StepKind[] = ["daily_open"];
 
-/** A template's steps under the rules of `policy`. */
-export function templateStepsFor(id: TemplateId, policy: Network): TemplateStep[] {
-  return TEMPLATES[id].steps.map((s) => (policy === "mainnet" && s.kind === "daily_open" ? { ...DAILY_SCREENSHOT, priceUsd: s.priceUsd, maxPerTester: s.maxPerTester } : s));
+/** A template's steps under the rules of `policy`; `demo` is the demo clock, which only testnet money can use for a Play pass. */
+export function templateStepsFor(id: TemplateId, policy: Network, demo = false): TemplateStep[] {
+  return id === "play_pass" && demo && policy === "testnet" ? DEMO_PLAY_STEPS : TEMPLATES[id].steps;
 }
 
 /** Builder price = tester payouts plus Proba's 20% fee, minimum $5 per campaign. */

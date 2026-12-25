@@ -9,6 +9,7 @@ import type { Db } from "../db/index.js";
 import type { Account, StepDef } from "../db/types.js";
 import { campaignBudgets } from "./budget.js";
 import { freePlaces, placesOf } from "./places.js";
+import { runCost } from "./play.js";
 import { isSampleMerchant } from "./sample-merchant.js";
 import { tagsNow, tagsOf } from "./tags.js";
 import { approvedSteps, blockedBy } from "./testers.js";
@@ -50,10 +51,10 @@ export async function openCampaigns(db: Db, now: Date): Promise<Listed[]> {
   ]);
   return rows.flatMap((c): Listed[] => {
     const steps = allSteps.filter((s) => s.campaign_id === c.id);
-    const free = freePlaces(c, places, now);
+    const free = freePlaces(c, places, now, { steps, available: budgets.get(c.id)!.available });
     const price = firstPrice(steps);
     if (free <= 0 || price === null || budgets.get(c.id)!.available < price) return [];
-    const perTester = steps.reduce((a, s) => a + s.tester_payout_shannons * BigInt(s.max_per_tester), 0n);
+    const perTester = runCost(c, steps);
     return [
       {
         builderId: c.builder_id,

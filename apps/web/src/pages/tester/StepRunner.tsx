@@ -1,4 +1,4 @@
-import { CLAIM_WINDOW_S, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, STEP_RULES, appFinishes, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskBlockedReason, type TaskFeedDetailDto } from "@proba/shared";
+import { CLAIM_WINDOW_S, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, STEP_RULES, appFinishes, isPlayRun, stepPayoutDescription, withClaimCode, type ClaimDto, type PublicCampaignDto, type ReproductionTargetDto, type StepDto, type SubmissionDto, type SubmittedProof, type TaskBlockedReason, type TaskFeedDetailDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { me as meApi, tester } from "../../api/endpoints";
@@ -26,6 +26,7 @@ import { PageHead } from "../../ui/PageHead";
 import { stepFacts, stepLabel, stepSummary, windowWords } from "../../lib/step-facts";
 import { ProblemAnswer, ReportProblem, StoppedNote } from "./AppProblem";
 import { Capture } from "./Capture";
+import { lostText } from "./PlaceNote";
 import { handsInLate } from "./late";
 import { CodeCard, ProofCards, handIn, missingText } from "./CustomProofs";
 import { PaymentEvidence } from "./PaymentEvidence";
@@ -70,12 +71,12 @@ export function StepRunner() {
             icon="users"
             title="Your place went to somebody else"
             action={
-              <Link to={`/c/${lost.slug}`} className="btn btn-primary">
-                {lost.slotsLeft > 0 ? "Join again" : "Look at the campaign"}
+              <Link to={lost.final ? "/campaigns" : `/c/${lost.slug}`} className="btn btn-primary">
+                {lost.final ? "Find another campaign" : lost.slotsLeft > 0 ? "Join again" : "Look at the campaign"}
               </Link>
             }
           >
-            Nothing was handed in for a day in {lost.title}, so the next tester took your place. {lost.slotsLeft > 0 ? "There is a place free now." : "When one is free again, you can take it."}
+            {lost.title}: {lostText(lost)} {lost.final ? null : lost.slotsLeft > 0 ? "There is a place free now." : "When one is free again, you can take it."}
           </EmptyState>
         </div>
       </div>
@@ -122,6 +123,14 @@ function stateNote(reason: TaskBlockedReason, c: PublicCampaignDto, s: StepEntry
       return { tone: "info", icon: "users", title: `${c.builderName} takes no new steps from you`, text: "What you handed in is still decided and paid. Other campaigns are open to you." };
     case "too_many_open":
       return { tone: "info", icon: "list", title: `You have ${MAX_OPEN_STEPS} steps running`, text: "Hand one in or stop one, then start this one. Your tasks page shows which are running." };
+    case "email":
+      return { tone: "info", icon: "users", title: "Give your Google account first", text: `${c.builderName} has to add it to the closed test before you can join. Your tasks page asks for it.` };
+    case "not_added":
+      return { tone: "info", icon: "clock", title: `${c.builderName} has to add you to the test`, text: "This step opens as soon as your Google account is on the test's list. Your place is yours while you wait." };
+    case "earlier":
+      return { tone: "info", icon: "list", title: "The first step comes first", text: "It shows that you have joined the test. This one opens as soon as you have handed it in." };
+    case "earlier_rejected":
+      return { tone: "info", icon: "info", title: "This step stays closed", text: `${c.builderName} did not approve your first step, so the daily one does not open. Other campaigns are open to you.` };
     case "try_later":
       return { tone: "info", icon: "clock", title: s.availableAt ? `You can start this again from ${fmtWhen(s.availableAt)}` : "You can start this again tomorrow", text: `You started it ${MAX_STARTS} times without handing it in, so others get it first.` };
     default:
@@ -175,7 +184,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
         ? attest ? null : "Run today's check first."
         : upload ? null : "Upload your recording first.";
   // An app reads the tester's code from this address, so its invoice can be tied to this claim.
-  const appUrl = step.proofs && claim ? withClaimCode(c.appUrl, claim.sessionCode) : c.appUrl;
+  const appUrl = step.proofs && claim && !isPlayRun(c) ? withClaimCode(c.appUrl, claim.sessionCode) : c.appUrl;
   const wrongDevice = (step.device ?? "any") !== "any" && step.device !== deviceKind();
   const [noTries, setNoTries] = useState(s.blocked === "no_tries");
 
@@ -461,7 +470,7 @@ function Runner({ c, s, all, reload }: { c: PublicCampaignDto; s: StepEntry; all
               <h2 className="section-title">What to do</h2>
               {step.proofs && (!claim || appAlone) ? null : (
                 <a className="btn btn-sm" href={appUrl} target="_blank" rel="noreferrer">
-                  Open the app
+                  {isPlayRun(c) ? "Open the test" : "Open the app"}
                   <Icon name="external" size={15} />
                 </a>
               )}

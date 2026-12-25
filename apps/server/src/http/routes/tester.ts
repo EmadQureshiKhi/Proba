@@ -9,6 +9,7 @@ import {
   AppealBody,
   CreateClaimBody,
   PaymentCheckBody,
+  PlayEmailBody,
   ReportProblemBody,
   SubmitClaimBody,
   attestationEvidenceSha256,
@@ -26,6 +27,7 @@ import { browserOf, rememberBrowser } from "../../services/devices.js";
 import { trackRecords } from "../../services/testers.js";
 import { finishConfirmed } from "../../services/app-confirm.js";
 import { claimOpen } from "../../services/late.js";
+import { giveEmail } from "../../services/play.js";
 import { reportProblem } from "../../services/running.js";
 import { claimConfirmation } from "../../services/confirmations.js";
 import { claimDto } from "../../services/dto.js";
@@ -68,6 +70,13 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     reply.status(created ? 201 : 200);
     const dto: EnrollmentDto = { id: enrollment.id, campaignId: enrollment.campaign_id, status: enrollment.status, createdAt: enrollment.active_since.toISOString() };
     return dto;
+  });
+
+  /** The Google account a tester uses on their phone, for the builder's list of testers in Play Console. */
+  app.post("/api/campaigns/:id/play/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const account = await requireAccount(ctx, req, "tester");
+    await giveEmail(ctx, account, idParam(req, "Campaign not found"), PlayEmailBody.parse(req.body).email, new Date());
+    return reply.status(204).send();
   });
 
   app.get("/api/me/tasks", async (req) => {

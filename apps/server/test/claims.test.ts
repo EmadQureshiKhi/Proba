@@ -154,8 +154,7 @@ describe("claims", () => {
 
   it("allows one daily open per campaign day, keyed d1, d2, ...", async () => {
     const live = await liveCampaign(env.h, builder, {
-      template: "play_pass",
-      appUrl: "https://play.google.com/apps/testing/com.acme",
+      template: "validation_pack",
       steps: [{ kind: "daily_open", title: "Daily open", instructions: "Open the app every day.", priceUsd: 0.12, maxPerTester: 14 }],
     });
     const t = await makeTester(env.h);
@@ -183,8 +182,7 @@ describe("claims", () => {
 
   it("starts each tester's daily run at their first open, so a late joiner still gets a full run", async () => {
     const live = await liveCampaign(env.h, builder, {
-      template: "play_pass",
-      appUrl: "https://play.google.com/apps/testing/com.acme",
+      template: "validation_pack",
       steps: [{ kind: "daily_open", title: "Daily open", instructions: "Open the app every day.", priceUsd: 0.12, maxPerTester: 3 }],
     });
     // The campaign has run for 10 days before this tester joins.

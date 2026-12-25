@@ -1,11 +1,12 @@
 /** Places, tries, blocks and what a builder sees about testers, played by the mock: the same rules as the server. */
-import { MAX_OPEN_STEPS, MAX_STARTS, PLACE_IDLE_S, START_AGAIN_S, type CampaignTesterDto, type LostPlaceDto, type PlaceDto, type StepDto, type TrackRecordDto } from "@proba/shared";
+import { MAX_OPEN_STEPS, MAX_STARTS, PLACE_IDLE_S, START_AGAIN_S, isPlayRun, type CampaignTesterDto, type LostPlaceDto, type PlaceDto, type StepDto, type TrackRecordDto } from "@proba/shared";
 import { getDb, type MCampaign, type MClaim } from "./db";
+import { playMoney, runOver, standingOf } from "./play";
 
 const latest = (...at: Array<string | null | undefined>) => new Date(Math.max(...at.filter((x): x is string => Boolean(x)).map((x) => Date.parse(x)))).toISOString();
 const claimsOf = (c: MCampaign, testerId: string): MClaim[] => getDb().claims.filter((cl) => cl.campaignId === c.id && cl.testerId === testerId);
 const submitted = (c: MCampaign, testerId: string) => getDb().submissions.filter((s) => s.campaignId === c.id && s.testerId === testerId);
-const joinedAt = (c: MCampaign, testerId: string) => c.since?.[testerId] ?? c.publishedAt ?? c.createdAt;
+export const joinedAt = (c: MCampaign, testerId: string) => c.since?.[testerId] ?? c.publishedAt ?? c.createdAt;
 
 const isDaily = (step: Pick<StepDto, "kind" | "daily">) => step.kind === "daily_open" || step.daily;
 const pastEnd = (c: MCampaign) => Boolean(c.closesAt && Date.parse(c.closesAt) <= Date.now());
@@ -26,6 +27,10 @@ export function keptUntil(c: MCampaign, testerId: string): string | null {
     const appeals = submitted(c, testerId).flatMap((s) => (s.appealUntil ? [s.appealUntil] : []));
     return latest(new Date(0).toISOString(), ...(ended.length ? [after(latest(...ended))] : []), ...appeals);
   }
+  if (isPlayRun(c)) {
+    const until = running ? null : standingOf(c, testerId).keptUntil;
+    return until === null ? null : new Date(until).toISOString();
+  }
   if (submitted(c, testerId).length || running || (c.problems ?? []).some((p) => p.testerId === testerId && !p.resolvedAt)) return null;
   return after(latest(joinedAt(c, testerId), ...ended));
 }
@@ -37,7 +42,8 @@ function idleTesters(c: MCampaign): string[] {
     .map((x) => x.id);
 }
 export const idleCount = (c: MCampaign) => idleTesters(c).length;
-export const slotsLeft = (c: MCampaign) => Math.max(0, c.testerCap - c.enrolled.length) + idleCount(c);
+/** A new tester of a Play run needs their whole run paid for. */
+export const slotsLeft = (c: MCampaign) => (isPlayRun(c) && c.status === "live" ? playMoney(c).covers : Math.max(0, c.testerCap - c.enrolled.length) + idleCount(c));
 export const isBlocked = (builderId: string, testerId: string) => (getDb().blocks ?? []).some((b) => b.builderId === builderId && b.testerId === testerId);
 
 /** Room for one more, taking the longest unused place when the campaign is full. */
@@ -51,6 +57,7 @@ export function makeRoom(c: MCampaign): boolean {
 function leave(c: MCampaign, testerId: string) {
   c.enrolled = c.enrolled.filter((id) => id !== testerId);
   c.gone = { ...c.gone, [testerId]: new Date().toISOString() };
+  if (c.players) delete c.players[testerId];
 }
 export function join(c: MCampaign, testerId: string) {
   c.enrolled.push(testerId);
@@ -62,12 +69,12 @@ export function placeOf(c: MCampaign, testerId: string): PlaceDto | null {
   const joined = c.enrolled.includes(testerId);
   if (isBlocked(c.builderId, testerId)) return { state: "blocked", keptUntil: null };
   if (joined) return { state: "held", keptUntil: keptUntil(c, testerId) };
-  return c.gone?.[testerId] ? { state: "released", keptUntil: null } : null;
+  return c.gone?.[testerId] ? { state: "released", keptUntil: null, ...(runOver(c, testerId) ? { final: true } : {}) } : null;
 }
 export function lostPlaces(testerId: string): LostPlaceDto[] {
   return getDb()
     .campaigns.filter((c) => c.status === "live" && c.gone?.[testerId] && !c.enrolled.includes(testerId) && !isBlocked(c.builderId, testerId))
-    .map((c) => ({ campaignId: c.id, slug: c.slug, title: c.title, at: c.gone![testerId]!, slotsLeft: slotsLeft(c) }));
+    .map((c) => ({ campaignId: c.id, slug: c.slug, title: c.title, at: c.gone![testerId]!, slotsLeft: slotsLeft(c), final: runOver(c, testerId) }));
 }
 
 /** How often a step can still be started, and from when after too many tries: as soon as the oldest stop counting. */

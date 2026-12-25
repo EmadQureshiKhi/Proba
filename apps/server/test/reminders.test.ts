@@ -279,7 +279,7 @@ describe("reminders for testers", () => {
   });
 
   it("say that a new day is open, once per day, and only to those who began", async () => {
-    const c = await liveCampaign(env.h, builder, { template: "play_pass", testers: 5 });
+    const c = await liveCampaign(env.h, builder, { testers: 5, steps: [{ kind: "daily_open", title: "Daily open", instructions: "Open the app every day.", priceUsd: 0.12, maxPerTester: 14 }] });
     const daily = stepOf(c, "daily_open");
     const [t, idle] = [await joined(c), await joined(c)];
     const [at, idleAt] = [await on(t), await on(idle)];

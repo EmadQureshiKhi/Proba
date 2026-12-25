@@ -12,7 +12,7 @@ import type { Campaign } from "../db/types.js";
 import type { FiberRpc } from "../fiber/rpc.js";
 import { currentCkbUsdRate } from "./rates.js";
 import { closeCampaign, createCampaign, publishCampaign } from "./campaigns.js";
-import { freePlaces, placesOf } from "./places.js";
+import { freePlacesOf } from "./places.js";
 import type { TrancheService } from "./tranches.js";
 
 const CKB = 100_000_000n;
@@ -211,9 +211,8 @@ export class StandingCampaigns {
   }
 
   private async look(c: Campaign, room: number | null, now: Date): Promise<void> {
-    const places = await placesOf(this.ctx.db, [c.id], now);
     // Full, and nobody has just come, is in the middle of a step or waits for a decision: make room for the next one.
-    if (freePlaces(c, places, now) <= 0 && !(await this.busy(c.id, now))) {
+    if ((await freePlacesOf(this.ctx.db, [c], now)).get(c.id)! <= 0 && !(await this.busy(c.id, now))) {
       await closeCampaign(this.ctx, c.id, now, "builder");
       return;
     }

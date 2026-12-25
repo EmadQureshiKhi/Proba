@@ -52,6 +52,8 @@ export async function runEvidenceRetention(ctx: Ctx, now: Date): Promise<{ reten
   await sweepUnknownFiles(ctx, now);
   // Addresses are only there to compare testers while a campaign runs.
   await sql`UPDATE enrollment e SET ip = NULL FROM campaign k WHERE k.id = e.campaign_id AND e.ip IS NOT NULL AND k.closed_at + make_interval(secs => ${EVIDENCE_RETENTION_S}::float8) <= ${now}`.execute(ctx.db);
+  // Google accounts were needed to be on the test's list.
+  await sql`DELETE FROM tester_email t USING campaign k WHERE k.id = t.campaign_id AND k.closed_at + make_interval(secs => ${EVIDENCE_RETENTION_S}::float8) <= ${now}`.execute(ctx.db);
   await forgetOldBrowsers(ctx.db, now);
   await forgetVisitors(ctx.db, now);
   return { retention, orphans: orphaned };

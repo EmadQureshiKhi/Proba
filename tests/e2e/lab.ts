@@ -31,6 +31,23 @@ export function moveTime(statement: string): string {
   return execFileSync("psql", [process.env.DATABASE_URL ?? "postgres://proba@127.0.0.1:42010/proba", "-v", "ON_ERROR_STOP=1", "-Atc", statement], { encoding: "utf8" }).trim();
 }
 
+/** Let hours pass for one campaign: everything that has happened in it, and every deadline, moves that far into the past. */
+export function passHours(campaignId: string, hours: number): void {
+  const move = (...columns: string[]) => columns.map((c) => `${c} = ${c} - interval '${hours} hours'`).join(", ");
+  const mine = `(SELECT id FROM enrollment WHERE campaign_id = '${campaignId}')`;
+  moveTime(
+    [
+      "BEGIN",
+      `UPDATE campaign SET ${move("published_at", "closes_at", "paused_at")} WHERE id = '${campaignId}'`,
+      `UPDATE enrollment SET ${move("created_at", "active_since", "released_at", "email_at", "added_at")} WHERE campaign_id = '${campaignId}'`,
+      `UPDATE claim SET ${move("created_at", "started_at", "expires_at")} WHERE enrollment_id IN ${mine}`,
+      `UPDATE submission SET ${move("created_at", "decided_at", "review_due_at", "appeal_until")} WHERE campaign_id = '${campaignId}'`,
+      `UPDATE tranche SET ${move("created_at", "received_at", "settle_deadline_at", "tlc_expiry_at", "settle_requested_at", "settled_at")} WHERE campaign_id = '${campaignId}'`,
+      "COMMIT",
+    ].join("; "),
+  );
+}
+
 export class LabUser {
   private constructor(readonly cookie: string) {}
 
@@ -76,9 +93,10 @@ export interface LabCampaign {
 /** Pay a campaign's hold invoices from the local builder node and wait until every one is held. */
 export async function fundHolds(builder: LabUser, campaignId: string): Promise<void> {
   const check = async () => (await builder.call<{ tranches: Tranche[] }>("POST", `/api/campaigns/${campaignId}/tranches/check`, {})).tranches;
-  for (const t of await check()) await rpc("builder", "send_payment", t.sendParams);
+  const asked = (await check()).filter((t) => t.status === "requested");
+  for (const t of asked) await rpc("builder", "send_payment", t.sendParams);
   for (let i = 0; ; i++) {
-    const tranches = await check();
+    const tranches = (await check()).filter((t) => asked.some((a) => a.id === t.id));
     if (tranches.every((t) => t.status === "received")) return;
     if (i > 60) throw new Error(`tranches not locked: ${tranches.map((t) => t.status).join(", ")}`);
     await sleep(1000);

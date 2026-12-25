@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useMatch, useNavigate, useRouteError } from "react-router";
-import { campaignEvents, type BuilderCampaignDto } from "@proba/shared";
+import { campaignEvents, isPlayRun, type BuilderCampaignDto } from "@proba/shared";
 import { useOnline, useStreamEvents, useStreamStatus } from "../api/stream";
 import { campaigns as campaignsApi } from "../api/endpoints";
 import { useResource } from "../api/useResource";
@@ -136,7 +136,7 @@ function useBuilderCampaign(enabled: boolean) {
   const id = urlId ?? localStorage.getItem(LAST_CAMPAIGN);
   const found = list.find((c) => c.id === id) ?? list[0] ?? null;
   const known = urlId ? (found?.id === urlId ? found : null) : found;
-  const current = urlId || found ? { id: urlId ?? found!.id, slug: known && known.status !== "draft" ? known.slug : null, pendingReview: known?.counts.pendingReview ?? 0, connects: known ? campaignEvents(known.steps).length > 0 : false } : null;
+  const current = urlId || found ? { id: urlId ?? found!.id, slug: known && known.status !== "draft" ? known.slug : null, pendingReview: known?.counts.pendingReview ?? 0, connects: known ? campaignEvents(known.steps).length > 0 : false, play: known ? isPlayRun(known) && known.status !== "draft" && known.status !== "funding" : false } : null;
   return { list, current };
 }
 
@@ -165,14 +165,20 @@ function SideNav({ groups, onNavigate }: { groups: NavGroup[]; onNavigate?: () =
           ) : null}
         </div>
       ))}
-      <div className="side-group">
-        <p className="side-group-label caps">
-          <span className="num">{String(groups.length + 1).padStart(2, "0")}</span>
-          Network
-        </p>
-        <NetworkToggle />
-      </div>
     </>
+  );
+}
+
+/** The last numbered section. It stays in view under the links, however many there are. */
+function SideNetwork({ n }: { n: number }) {
+  return (
+    <div className="side-network">
+      <p className="side-group-label caps">
+        <span className="num">{String(n).padStart(2, "0")}</span>
+        Network
+      </p>
+      <NetworkToggle />
+    </div>
   );
 }
 
@@ -249,6 +255,7 @@ function Sidebar({ groups }: { groups: NavGroup[] }) {
       <nav className="side-nav" aria-label="Main">
         <SideNav groups={groups} />
       </nav>
+      <SideNetwork n={groups.length + 1} />
       <SideFoot />
     </aside>
   );
@@ -298,6 +305,7 @@ function PhoneBar({ groups }: { groups: NavGroup[] }) {
             <nav className="side-nav" aria-label="Main">
               <SideNav groups={groups} onNavigate={() => setOpen(false)} />
             </nav>
+            <SideNetwork n={groups.length + 1} />
             <SideFoot />
           </div>
         </div>

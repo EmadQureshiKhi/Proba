@@ -37,7 +37,8 @@ Each approved step is paid within about a second to an invoice the tester's own 
 Unused budget is cancelled and never leaves the builder.
 
 The first use case is Google Play's rule that personal developer accounts created after 13 November 2023 must run a closed test with at least 12 testers opted in continuously for 14 days before they can apply for production access.
-Proba pays per verified day of use, so a tester who stops opening the app stops earning and the builder stops paying.
+Proba pays per verified day of use, so a tester who stops opening the app stops earning and the builder stops paying, and somebody new takes their place.
+It collects the testers' Google accounts for the test's list and shows the builder the day they can apply ([how a run works](docs/builders.md#a-google-play-closed-test)).
 Hard policy line, enforced in code: no step may ever reward a rating, a review, a follow or a public install.
 
 <p align="center"><img src="assets/readme/pipeline.png" alt="How one step gets paid: the builder locks budget as Fiber hold invoices from their own browser node, the tester submits evidence and a payout invoice that binds its hash, then approval pays it over Fiber in about a second, settles the tranche and refunds unused budget at close" width="960"></p>
@@ -236,6 +237,7 @@ Against testnet (needs `pnpm dev` with `PROBA_LAB=1`):
 - `npx tsx tests/e2e/journey-real.ts failures <app-node-pubkey>`: a payout approved while the tester's tab is closed lands when they reopen Proba; a rejected step shows its reason and takes an appeal, which an operator decides on the appeals screen; the public report keeps the rejection and the appeal's outcome.
 - `npx tsx tests/e2e/journey-real.ts bugbash <app-node-pubkey>`: a bug filed with a recording, rejected, appealed, reproduced by a second tester, then both testers paid.
 - `npx tsx tests/e2e/journey-real.ts playpass <app-node-pubkey>`: three daily opens on the demo clock, each paid, then the completion bonus.
+- `npx tsx tests/e2e/journey-real.ts play-run`: a Google Play closed test with 14 days moved back one by one: two phone wallets, their Google accounts, a day's pictures approved each day and paid, a tester who stays away and is replaced, budget holds that run out on the way, the bonus, and a close where what was collected equals what was paid plus what goes back.
 - `npx tsx tests/e2e/journey-real.ts custodial <app-node-pubkey>`: a tester on the custodial wallet earns a payout, then pays the app from that balance.
 - `npx tsx tests/e2e/journey-real.ts record <app-node-pubkey>`: a step recorded in the page with Chrome's screen capture, reviewed and paid.
 - `npx tsx tests/e2e/journey-real.ts signin`: sign out and back in with the same passkey; the same wallet returns.
@@ -262,7 +264,7 @@ README figures: `tools/.venv/bin/python -m tools.make_readme_art` redraws them f
 ## Roadmap
 
 - Dollar prices settled in a stablecoin once one is live on Fiber mainnet (prices are shown in dollars and paid in CKB at a frozen rate).
-- Play Integrity tokens from the builder's app for the daily-open step (on testnet it runs in a labelled demo mode, on mainnet testers hand in a screenshot a day).
+- Play Integrity tokens from the builder's app, so that a day in a closed test needs no screenshot.
 - Channel keys derived from the passkey itself once Fiber accepts externally derived channel keys, so recovery needs no backup.
 - Recovery after cleared browser data for a channel with payments or campaign holds in flight, which today waits for them to settle.
 - A hosted LSP once Fiber v0.11 is stable, so payouts reach testers while their browser is closed.

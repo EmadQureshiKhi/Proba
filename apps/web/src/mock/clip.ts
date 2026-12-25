@@ -120,14 +120,20 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 }
 
 /** Mock mode only: a sample phone screenshot for the review screens. */
-const pictures = new Map<number, string>();
-export function samplePicture(n: number): string {
-  const known = pictures.get(n);
+const pictures = new Map<string, string>();
+export function samplePicture(n: number, app: "game" | "trails" = "game"): string {
+  const known = pictures.get(`${app}:${n}`);
   if (known) return known;
   const canvas = document.createElement("canvas");
   canvas.width = 390;
   canvas.height = 720;
   const ctx = canvas.getContext("2d")!;
+  if (app === "trails") {
+    trails(ctx, n);
+    const url = canvas.toDataURL("image/png");
+    pictures.set(`${app}:${n}`, url);
+    return url;
+  }
   ctx.fillStyle = "#f6f3ec";
   ctx.fillRect(0, 0, 390, 720);
   ctx.fillStyle = "#18201d";
@@ -143,6 +149,46 @@ export function samplePicture(n: number): string {
   ctx.fillStyle = "#e4dfd3";
   for (let i = 0; i < 4; i++) roundRect(ctx, 28, 320 + i * 62, 334 - i * 40, 40, 10);
   const url = canvas.toDataURL("image/png");
-  pictures.set(n, url);
+  pictures.set(`${app}:${n}`, url);
   return url;
+}
+
+/** A hiking log: a small map with today's route, and the week's trails under it. */
+function trails(ctx: CanvasRenderingContext2D, n: number) {
+  const names = [["Fern Ridge", "6.2 km"], ["Mill Creek", "3.8 km"], ["Old Quarry", "9.1 km"], ["Lakeside", "4.4 km"], ["Pine Gap", "7.5 km"], ["Heron Loop", "5.0 km"]] as const;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 390, 720);
+  ctx.fillStyle = "#1f3327";
+  ctx.font = "700 28px system-ui, sans-serif";
+  ctx.fillText(names[n % 6]![0], 28, 72);
+  ctx.fillStyle = "#e4eee2";
+  roundRect(ctx, 28, 100, 334, 260, 18);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(28, 100, 334, 260, 18);
+  ctx.clip();
+  ctx.strokeStyle = "#c4d8c1";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.ellipse(120 + ((n * 47) % 150), 230, 40 + i * 34, 26 + i * 24, 0.4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "#d1622f";
+  ctx.lineWidth = 6;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  for (let i = 0; i <= 8; i++) ctx.lineTo(56 + i * 34, 230 + Math.sin(i * 0.9 + n * 1.3) * 62);
+  ctx.stroke();
+  ctx.restore();
+  ctx.font = "600 20px system-ui, sans-serif";
+  for (let i = 0; i < 4; i++) {
+    const [name, km] = names[(n + i + 1) % 6]!;
+    ctx.fillStyle = "#f3f6f2";
+    roundRect(ctx, 28, 386 + i * 76, 334, 62, 12);
+    ctx.fillStyle = "#1f3327";
+    ctx.fillText(name, 48, 424 + i * 76);
+    ctx.fillStyle = "#5c7263";
+    ctx.fillText(km, 280, 424 + i * 76);
+  }
 }

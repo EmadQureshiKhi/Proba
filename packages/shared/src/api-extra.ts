@@ -8,6 +8,7 @@ import type { ClaimDto, PublicCampaignDto, StepDto, SubmissionDto, TaskFeedDto }
 import { payoutDescription, sha256Hex } from "./invoice.js";
 import type { OwnProblemDto } from "./running.js";
 import type { LostPlaceDto } from "./limits.js";
+import type { PlayPlaceDto } from "./play.js";
 
 // ---------- Evidence hashes ----------
 
@@ -116,7 +117,7 @@ export interface TaskFeedStepDto {
 
 /** GET /api/me/tasks */
 export interface TaskFeedDetailDto {
-  campaigns: Array<{ campaign: PublicCampaignDto; steps: TaskFeedStepDto[] }>;
+  campaigns: Array<{ campaign: PublicCampaignDto; steps: TaskFeedStepDto[]; /** A Google Play run: where this tester stands. */ play?: PlayPlaceDto | null }>;
   /** Places that went to somebody else in the past week. */
   lost?: LostPlaceDto[];
 }

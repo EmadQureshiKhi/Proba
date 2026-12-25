@@ -3,9 +3,9 @@
  * Access: role builder (or operator) and, per campaign, the owner (or an operator).
  */
 import type { FastifyInstance } from "fastify";
-import { BlockTesterBody, CreateCampaignBody, MarkBody, PauseCampaignBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type RejectReason } from "@proba/shared";
+import { ApproveManyBody, BlockTesterBody, CreateCampaignBody, MarkBody, PauseCampaignBody, PlayAddedBody, PublishCampaignBody, RejectBody, ResolveProblemsBody, type AppNodeDto, type ApproveManyDto, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../../context.js";
-import type { Account, DecidedBy } from "../../db/types.js";
+import type { Account, Campaign, DecidedBy } from "../../db/types.js";
 import {
   builderCampaignDto,
   closeCampaign,
@@ -15,12 +15,13 @@ import {
   updateCampaign,
 } from "../../services/campaigns.js";
 import { addMark, campaignFindings, campaignMarks, removeMark } from "../../services/findings.js";
+import { markAdded, playRun, playRunDto } from "../../services/play.js";
 import { approveSubmission, rejectSubmission } from "../../services/review.js";
 import { assertWords, campaignProblems, pauseCampaign, resolveProblems, resumeCampaign } from "../../services/running.js";
 import { submissionDetails } from "../../services/submission-view.js";
 import { blockTester, campaignTesters, unblockTester } from "../../services/testers.js";
 import { isSampleMerchant } from "../../services/sample-merchant.js";
-import { badRequest, forbidden, notFound } from "../errors.js";
+import { ApiError, badRequest, forbidden, notFound } from "../errors.js";
 import { requireAccount } from "../session.js";
 import { idParam, stringParam } from "./params.js";
 
@@ -159,6 +160,46 @@ export function campaignRoutes(app: FastifyInstance, ctx: Ctx): void {
     const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
     await unblockTester(ctx, c, idParam(req, "Tester not found", "testerId"));
     return reply.status(204).send();
+  });
+
+  /** A Google Play run: who is where, and the accounts for the test's list, which only the campaign's builder gets. */
+  const playDto = (account: Account, c: Campaign, now = new Date()) => playRunDto(ctx, c, c.builder_id === account.id, now);
+  app.get("/api/campaigns/:id/play", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    if (!playRun(c)) throw notFound("This is not a Google Play run.");
+    return playDto(account, c);
+  });
+
+  app.post("/api/campaigns/:id/play/added", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    if (!playRun(c)) throw notFound("This is not a Google Play run.");
+    if (c.builder_id !== account.id) throw forbidden("Only the campaign's builder can say who is on the test's list.");
+    const { testers, added } = PlayAddedBody.parse(req.body);
+    const now = new Date();
+    await markAdded(ctx, c.id, testers, added, now);
+    return playDto(account, c, now);
+  });
+
+  /** Approve what the builder has looked at in one go. What was decided in the meantime stays as it is. */
+  app.post("/api/campaigns/:id/approve", async (req) => {
+    const account = await requireAccount(ctx, req, "builder");
+    const c = await ownedCampaign(ctx.db, account, idParam(req, "Campaign not found"));
+    const { submissionIds } = ApproveManyBody.parse(req.body);
+    const mine = await ctx.db.selectFrom("submission").select(["id", "status"]).where("campaign_id", "=", c.id).where("id", "in", submissionIds).execute();
+    const out: ApproveManyDto = { approved: 0, skipped: submissionIds.length - mine.length };
+    for (const s of mine) {
+      try {
+        const done = s.status === "pending_review" && (await approveSubmission(ctx, s.id, c.builder_id === account.id ? "builder" : "operator", new Date(), { onlyIf: (now) => now.status === "pending_review" })).changed;
+        if (done) out.approved++;
+        else out.skipped++;
+      } catch (err) {
+        if (!(err instanceof ApiError)) throw err;
+        out.skipped++;
+      }
+    }
+    return out;
   });
 
   /** Submissions waiting for the builder (pending_review) or under appeal, oldest first. */

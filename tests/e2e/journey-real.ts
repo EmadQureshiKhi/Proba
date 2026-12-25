@@ -28,7 +28,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, payFrom, rpc, sleep } from "./lab.js";
+import { templateStepsFor } from "../../packages/shared/src/index.js";
+import { LabUser, appInvoice, fundHolds, labCampaign, moveTime, nodePubkey, passHours, payFrom, rpc, sleep } from "./lab.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = process.env.PROBA_JOURNEY_OUT ?? path.join(ROOT, ".data", "journey");
@@ -45,11 +46,12 @@ async function snap(page: Page, name: string) {
 /** Notifications need Google Chrome itself, with the connection to its push service that test runs normally cut. */
 const PUSH = { channel: "chrome", ignoreDefaultArgs: ["--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync"] };
 
-async function profile(name: string, opts: { push?: boolean } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+async function profile(name: string, opts: { push?: boolean; device?: string } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
   const dir = path.join(OUT, `profile-${name}`);
   rmSync(dir, { recursive: true, force: true });
-  const device = process.env.PROBA_DEVICE ? devices[process.env.PROBA_DEVICE] : undefined;
-  if (process.env.PROBA_DEVICE && !device) throw new Error(`unknown device ${process.env.PROBA_DEVICE}`);
+  const wanted = opts.device ?? process.env.PROBA_DEVICE;
+  const device = wanted ? devices[wanted] : undefined;
+  if (wanted && !device) throw new Error(`unknown device ${wanted}`);
   // Chromium for every device: WebKit has no virtual authenticator. defaultBrowserType is not a context option.
   const { defaultBrowserType: _engine, ...emulation } = device ?? { defaultBrowserType: "chromium", viewport: { width: 1280, height: 900 } };
   // Screen capture without a picker: Chrome's own getDisplayMedia path, answered by its fake capture source.
@@ -561,8 +563,8 @@ async function budgetChange(appPubkey: string) {
 }
 
 /** A new tester joins a campaign with a passkey and waits until their wallet can be paid. */
-async function joinCampaign(slug: string, profileName: string, displayName: string, walletFirst = true) {
-  const { ctx, page } = await profile(profileName);
+async function joinCampaign(slug: string, profileName: string, displayName: string, walletFirst = true, device?: string) {
+  const { ctx, page } = await profile(profileName, { device });
   await page.goto(`${BASE}/c/${slug}`);
   await page.getByRole("link", { name: "Join with a passkey" }).click();
   await page.getByLabel("Display name").fill(displayName);
@@ -633,7 +635,8 @@ async function builderReviewAndClose(b: { page: Page; campaignPath: string }, tP
   await snap(tPage, "t-earnings");
   await page.goto(`${BASE}${b.campaignPath}`);
   await waitWalletReady(page);
-  await page.getByRole("button", { name: "Close campaign" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Close campaign" }).click();
   await page.getByRole("button", { name: "Close and return unused budget" }).click();
   await expect(page.getByText(/Closing|Closed/).first()).toBeVisible({ timeout: 30_000 });
   // The closer settles what testers earned and cancels the rest; the page follows it to Closed on its own.
@@ -1974,7 +1977,8 @@ async function running() {
 
   await bp.goto(`${BASE}/build/${c.id}`);
   await expect(bp.getByText('"The shop shows a white page."')).toBeVisible({ timeout: 30_000 });
-  await bp.getByRole("button", { name: "Pause", exact: true }).click();
+  await bp.getByRole("button", { name: "More actions" }).click();
+  await bp.getByRole("menuitem", { name: "Pause campaign" }).click();
   await bp.getByLabel(/A note for testers/).fill("Leave us five stars and we go faster.");
   await bp.getByRole("button", { name: "Pause campaign" }).last().click();
   await expect(bp.getByRole("dialog").getByRole("alert")).toBeVisible();
@@ -2006,7 +2010,9 @@ async function running() {
   await bp.getByRole("button", { name: "Tell the tester" }).click();
   await expect(bp.getByText(/your app isn't working/)).toHaveCount(0, { timeout: 15_000 });
   await bp.getByRole("button", { name: "Continue campaign" }).click();
-  await expect(bp.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 15_000 });
+  await bp.getByRole("button", { name: "More actions" }).click();
+  await expect(bp.getByRole("menuitem", { name: "Pause campaign" })).toBeVisible({ timeout: 15_000 });
+  await bp.keyboard.press("Escape");
   const moved = (end() - wasEnd) / 3_600_000;
   expect(moved).toBeGreaterThan(23.9);
   expect(moved).toBeLessThan(24.2);
@@ -2493,6 +2499,174 @@ async function practice() {
 }
 
 /**
+ * A Google Play run for real, with the days moved back one by one. Two testers with phone wallets give their Google
+ * accounts, the builder adds them, both join the test. One comes every day for 14 days and gets every day and the bonus
+ * over Fiber; the other stays away, so the builder locks what a replacement's whole run needs and somebody new takes the
+ * place. The budget holds run out on the way: what the testers can still earn is collected, and comes back at the close
+ * as far as nobody earned it.
+ */
+async function playRun() {
+  const c = await labCampaign({
+    template: "play_pass",
+    title: "Journey: 14 days in the closed test",
+    appUrl: "https://play.google.com/apps/testing/app.fernpath.trails",
+    demoClock: false,
+    testers: 2,
+    steps: templateStepsFor("play_pass", "testnet", false).map((s) => ({ ...s, priceUsd: s.custom?.daily ? 0.03 : 0.1 })),
+  });
+  const run = Date.now().toString(36);
+  const sql = (q: string) => moveTime(q);
+  const bp = (await labPage(c.builder, "play-builder")).page;
+  const bUrl = `${BASE}/build/${c.id}/play`;
+
+  const people = await Promise.all(
+    ["Stays Fourteen", "Leaves Early"].map(async (name, i) => {
+      const t = await joinCampaign(c.slug, `play-tester-${i}`, name, false, "Pixel 7");
+      const email = `${name.toLowerCase().replace(" ", ".")}.${run}@example.com`;
+      await t.page.getByLabel(/Which Google account/).fill(email);
+      await t.page.getByRole("button", { name: "Ask to be added" }).click();
+      await expect(t.page.getByText(/has to add you to the test/)).toBeVisible({ timeout: 15_000 });
+      if (i === 0) await snap(t.page, "pl-t-waiting");
+      return { ...t, name, email };
+    }),
+  );
+  const [stays, leaves] = people as [(typeof people)[0], (typeof people)[0]];
+  expect(sql(`SELECT count(*) FROM tester_email WHERE campaign_id = '${c.id}' AND (encode(sealed, 'escape') LIKE '%example%' OR lookup LIKE '%example%')`)).toBe("0");
+
+  await bp.goto(bUrl);
+  for (const t of people) await expect(bp.getByRole("list", { name: "New Google accounts" }).getByText(t.email)).toBeVisible({ timeout: 15_000 });
+  await snap(bp, "pl-b-add");
+  const [file] = await Promise.all([bp.waitForEvent("download"), bp.getByRole("button", { name: "Whole list as a file" }).click()]);
+  const csv = readFileSync((await file.path())!, "utf8");
+  expect(csv.split("\n").filter(Boolean).sort()).toEqual(people.map((t) => t.email).sort());
+  await bp.getByRole("button", { name: "I added these 2 testers" }).click();
+  await expect(bp.getByText(/Everybody who gave a Google account/)).toBeVisible({ timeout: 15_000 });
+  console.log("  both Google accounts given, read by the builder alone, in the file and added");
+
+  await Promise.all(people.map((t) => waitWalletReady(t.page)));
+  /** A picture nobody has handed in before. */
+  const picture = async (page: Page, words: string) => {
+    const b64 = await page.evaluate((text) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 390;
+      canvas.height = 720;
+      const g = canvas.getContext("2d")!;
+      g.fillStyle = "#eef3ec";
+      g.fillRect(0, 0, 390, 720);
+      g.fillStyle = "#1f3327";
+      g.font = "600 26px sans-serif";
+      text.split("|").forEach((line, i) => g.fillText(line, 24, 80 + i * 44));
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    }, words);
+    return { name: "screen.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") };
+  };
+  const handIn = async (t: (typeof people)[0], title: string, pictures: string[], note: string) => {
+    await t.page.goto(`${BASE}/tasks`);
+    await waitWalletReady(t.page);
+    await t.page.getByRole("link", { name: `Start: ${title}` }).click();
+    await t.page.getByRole("button", { name: "Start this step" }).click();
+    const files = [];
+    for (const [i, words] of pictures.entries()) files.push(await picture(t.page, `${words}|${t.name}|${run}-${i}`));
+    await t.page.locator('input[type=file][accept*="image"]').first().setInputFiles(files);
+    await expect(t.page.getByText(new RegExp(`^${pictures.length} added`))).toBeVisible({ timeout: 60_000 });
+    await t.page.getByRole("textbox", { name: "Your answer" }).fill(note);
+    await t.page.getByRole("button", { name: "Submit step" }).click();
+    await expect(t.page.getByText(/Submitted for review|In review/).first()).toBeVisible({ timeout: 60_000 });
+  };
+  const allPaid = async (n: number) => {
+    await expect.poll(() => sql(`SELECT count(*) FROM payout WHERE campaign_id = '${c.id}' AND kind <> 'refund' AND status = 'paid'`), { timeout: 120_000 }).toBe(String(n));
+  };
+
+  await stays.page.goto(`${BASE}/tasks`);
+  await expect(stays.page.getByText("You are on the test's list")).toBeVisible({ timeout: 15_000 });
+  await snap(stays.page, "pl-t-invited");
+  for (const t of people) await handIn(t, "Join the test and open the app", ["You are a tester", "Fernpath, first screen"], `I expected a map, ${run}.`);
+  await handIn(stays, "Open the app today", ["Fernpath, day 1"], "Logged a first walk.");
+  await bp.goto(`${BASE}/build/${c.id}/review`);
+  for (let i = 0; i < 2; i++) {
+    await bp.locator("button.review-item").filter({ hasText: "Join the test" }).first().click();
+    await bp.getByRole("button", { name: "Approve and pay" }).click();
+    await expect.poll(() => sql(`SELECT count(*) FROM submission WHERE campaign_id = '${c.id}' AND status = 'approved'`), { timeout: 30_000 }).toBe(String(i + 1));
+  }
+  await bp.goto(bUrl);
+  await bp.getByRole("checkbox", { name: /Stays Fourteen/ }).check();
+  await snap(bp, "pl-b-day-1");
+  await bp.getByRole("button", { name: "Approve and pay 1" }).click();
+  await allPaid(3);
+  console.log("  both in the test; day 1 approved from its picture and paid");
+
+  let paid = 3;
+  for (let day = 2; day <= 14; day++) {
+    passHours(c.id, 24);
+    await handIn(stays, "Open the app today", [`Fernpath, day ${day}`], `Day ${day}: walked and logged it.`);
+    if (day === 5) {
+      // Three days without the other one: their place is open, but the money for a whole new run is not there yet.
+      await bp.goto(bUrl);
+      await expect(bp.getByText("One tester stopped coming")).toBeVisible({ timeout: 15_000 });
+      await snap(bp, "pl-b-stopped");
+      const next = await LabUser.login("tester", "Comes Later");
+      const full = await next.raw("POST", `/api/campaigns/${c.id}/enroll`, {});
+      expect(full.status).toBe(409);
+      await bp.getByRole("link", { name: "Go to the budget" }).click();
+      await bp.getByRole("button", { name: "Lock what is missing" }).click();
+      await expect.poll(() => sql(`SELECT count(*) FROM tranche WHERE campaign_id = '${c.id}' AND status = 'requested'`), { timeout: 15_000 }).toBe("1");
+      await fundHolds(c.builder, c.id);
+      await next.call("POST", `/api/campaigns/${c.id}/enroll`, {});
+      await next.call("POST", `/api/campaigns/${c.id}/play/email`, { email: `comes.later.${run}@example.com` });
+      await leaves.page.goto(`${BASE}/tasks`);
+      await expect(leaves.page.getByText(/Google counts days in a row, so the next tester starts afresh/)).toBeVisible({ timeout: 15_000 });
+      await snap(leaves.page, "pl-t-lost");
+      const again = await leaves.page.evaluate(async (id) => (await fetch(`/api/campaigns/${id}/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json(), c.id);
+      expect((again as { error: { code: string } }).error.code).toBe("run_over");
+      await bp.goto(bUrl);
+      await expect(bp.getByRole("list", { name: "New Google accounts" }).getByText(`comes.later.${run}@example.com`)).toBeVisible({ timeout: 15_000 });
+      await snap(bp, "pl-b-replaced");
+      console.log("  the place of the one who stayed away went on, once the new run was paid for");
+    }
+    const open = sql(`SELECT id FROM submission WHERE campaign_id = '${c.id}' AND status = 'pending_review'`).split("\n").filter(Boolean);
+    const done = await c.builder.call<{ approved: number; skipped: number }>("POST", `/api/campaigns/${c.id}/approve`, { submissionIds: open });
+    expect(done).toEqual({ approved: 1, skipped: 0 });
+    // The last day brings the bonus with it.
+    await allPaid((paid += day === 14 ? 2 : 1));
+    // A hold is good for 8 days and two hours.
+    if (day === 10) {
+      const holds = () => sql(`SELECT string_agg(status, ',' ORDER BY idx) FROM tranche WHERE campaign_id = '${c.id}'`);
+      await expect.poll(holds, { timeout: 180_000 }).not.toContain("received,received,received");
+      console.log(`  day 10, the first holds are over: ${holds()}`);
+    }
+  }
+  console.log("  14 days handed in, approved and paid over Fiber, and the bonus");
+
+  passHours(c.id, 24);
+  await stays.page.goto(`${BASE}/tasks`);
+  await expect(stays.page.getByText(/You did your 14 days/)).toBeVisible({ timeout: 15_000 });
+  await snap(stays.page, "pl-t-done");
+  await nav(stays.page, "My payouts");
+  await expect(stays.page.getByText("Completion bonus").first()).toBeVisible({ timeout: 15_000 });
+  await snap(stays.page, "pl-t-payouts");
+  await bp.goto(bUrl);
+  await expect(bp.getByText("14 days done").first()).toBeVisible({ timeout: 15_000 });
+  await snap(bp, "pl-b-done");
+
+  await bp.goto(`${BASE}/build/${c.id}`);
+  await bp.getByRole("button", { name: "More actions" }).click();
+  await bp.getByRole("menuitem", { name: "Close campaign" }).click();
+  await expect(bp.getByText(/Apply for production in Play Console before you close/)).toBeVisible();
+  await snap(bp, "pl-b-close");
+  await bp.getByRole("button", { name: "Close and return unused budget" }).click();
+  await expect.poll(() => sql(`SELECT status FROM campaign WHERE id = '${c.id}'`), { timeout: 180_000 }).toBe("closed");
+  await expect.poll(() => sql(`SELECT count(*) FROM tranche WHERE campaign_id = '${c.id}' AND status IN ('received', 'settling', 'requested')`), { timeout: 120_000 }).toBe("0");
+  // Every shannon collected went to a tester or goes back to the builder.
+  await expect
+    .poll(() => sql(`SELECT (SELECT coalesce(sum(amount_shannons), 0) FROM tranche WHERE campaign_id = '${c.id}' AND status = 'settled') - (SELECT coalesce(sum(amount_shannons), 0) FROM payout WHERE campaign_id = '${c.id}')`), { timeout: 60_000 })
+    .toBe("0");
+  const sums = sql(`SELECT string_agg(kind || ' ' || n || ' x ' || ckb || ' CKB', ', ') FROM (SELECT kind, count(*) n, round(sum(amount_shannons) / 100000000, 2) ckb FROM payout WHERE campaign_id = '${c.id}' GROUP BY kind) x`);
+  console.log(`  closed; collected equals paid plus returned: ${sums}`);
+  for (const t of people) await t.ctx.close();
+  await bp.context().close();
+}
+
+/**
  * Four people join at the same second, and one of them reloads the page while the hub and the wallet are still agreeing
  * on the channel. Every wallet has to get ready by itself: no error, no button to press, and nothing left behind on
  * the hub. Hardest with one coin in the hub's wallet and PROBA_HUB_CELLS=0 on the API (nobody splits it).
@@ -2560,6 +2734,7 @@ else if (mode === "running") await running();
 else if (mode === "limits") await limits();
 else if (mode === "market") await market();
 else if (mode === "practice") await practice();
+else if (mode === "play-run") await playRun();
 else if (mode === "crowd") await crowd();
 else if (mode === "closed-mainnet") await closedMainnet();
 else if (mode === "cash-out") await cashOutOnChain();

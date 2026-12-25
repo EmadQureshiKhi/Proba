@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { startAgain } from "./StopStep";
 
-const c = { status: "live" as const, pause: null, place: { state: "held" as const, keptUntil: null }, builderName: "Acme", closesAt: null, template: "custom" as const };
+const c = { status: "live" as const, pause: null, place: { state: "held" as const, keptUntil: null }, builderName: "Acme", closesAt: null, template: "custom" as const, demo: false };
 const step = { kind: "custom" as const, daily: false };
 const daily = { kind: "custom" as const, daily: true };
 const NO = /cannot start it again/;

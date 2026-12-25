@@ -18,6 +18,10 @@ import {
   shannonsToUsd,
   stepTerms,
   templateStepsFor,
+  PLAY_DAYS,
+  isPlayRun,
+  optInFromStoreLink,
+  playLinkProblem,
   usdToShannons,
   type BuilderCampaignDto,
   type CreateCampaignBody,
@@ -40,6 +44,7 @@ import { budgetDto, campaignDto, trancheDto } from "./dto.js";
 import { campaignDays, closeGraceEnd, closesAtFor } from "./clock.js";
 import { appendLedger } from "./ledger.js";
 import { endPauseInTx } from "./pause.js";
+import { playRun, runBroken } from "./play.js";
 import { freePlaces, isIdle, placesOf } from "./places.js";
 import { campaignTags, setTags } from "./tags.js";
 import { currentCkbUsdRate } from "./rates.js";
@@ -69,9 +74,9 @@ export interface CampaignDraft {
 }
 
 /** Template default steps, minus Fiber-app-only steps when the builder gave no app node. */
-export function templateSteps(template: TemplateId, appNodePubkey: string | null, policy: Network = "testnet"): StepInput[] {
+export function templateSteps(template: TemplateId, appNodePubkey: string | null, policy: Network = "testnet", demo = false): StepInput[] {
   const fiberOnly = new Set(TEMPLATES[template].fiberAppOnly ?? []);
-  return templateStepsFor(template, policy)
+  return templateStepsFor(template, policy, demo)
     .filter((s) => appNodePubkey || !fiberOnly.has(s.kind))
     .map((s) => ({ kind: s.kind, title: s.title, instructions: s.instructions, priceUsd: s.priceUsd, maxPerTester: s.maxPerTester, ...(s.custom ? { custom: s.custom } : {}) }));
 }
@@ -91,7 +96,8 @@ export function policyViolations(d: Pick<CampaignDraft, "title" | "appUrl" | "st
   });
   const out = [...checkStepPolicy(fields), ...events];
   if (PUBLIC_LISTING_RE.test(d.appUrl)) {
-    out.push({ field: "appUrl", term: "public install", message: "Link the closed-test opt-in page, not a public store listing." });
+    const test = optInFromStoreLink(d.appUrl);
+    out.push({ field: "appUrl", term: "public install", message: `Link the closed-test opt-in page, not a public store listing.${test ? ` For this app that is ${test}` : ""}` });
   }
   return out;
 }
@@ -139,7 +145,7 @@ function assertCustomSteps(d: CampaignDraft): void {
 
 /**
  * The campaign's days, the longest review and a day of grace must fit in one hold. Only what the builder can change is
- * held to it: their own days on the custom template, their own review times on the others. The Play pass renews its holds.
+ * held to it: their own days on the custom template, their own review times on the others. A Play pass outlives its holds.
  */
 function assertHoldFits(d: CampaignDraft, terms: StepTerms[]): void {
   if (d.template === "play_pass") return;
@@ -151,10 +157,22 @@ function assertHoldFits(d: CampaignDraft, terms: StepTerms[]): void {
   throw badRequest("too_long", `A locked budget can be held for ${MAX_HELD_DAYS} days. With ${hours} hours to review, ${fix}.`, { maxDays: most });
 }
 
+/** A Play run stands on Google's rule: a closed test's own link, and one step done once a day for 14 days. */
+function assertPlayRun(d: CampaignDraft): void {
+  if (!isPlayRun(d)) return;
+  const link = playLinkProblem(d.appUrl);
+  if (link) throw badRequest("play_link", link, { problems: [{ field: "appUrl", message: link }] });
+  const i = d.steps.findIndex((s) => s.custom?.daily);
+  if (d.steps.some((s) => s.kind === "daily_open")) throw badRequest("play_steps", "The attested daily open is for the demo clock. On the real clock testers hand in a screenshot each day.");
+  if (i < 0 || d.steps.filter((s) => s.custom?.daily).length > 1) throw badRequest("play_steps", "A Play run has one step done once a day. Use a custom campaign for anything else.");
+  if (d.steps[i]!.maxPerTester !== PLAY_DAYS) throw badRequest("play_steps", `Google counts ${PLAY_DAYS} days in a row, so the daily step is done ${PLAY_DAYS} times.`, { problems: [{ field: `steps.${i}.maxPerTester`, message: `Google counts ${PLAY_DAYS} days in a row.` }] });
+}
+
 /** Validate a draft and build its step rows at the campaign's frozen rate. Throws ApiError. */
 export function buildStepRows(campaignId: string, d: CampaignDraft, rate: number): Array<Insertable<StepDefTable>> {
   assertPolicy(d);
   if (!d.steps.length) throw badRequest("no_steps", "Add at least one step.");
+  assertPlayRun(d);
   assertCustomSteps(d);
   const kinds = new Set(d.steps.map((s) => s.kind));
   if (kinds.has("make_payment") && !d.appNodePubkey) {
@@ -227,7 +245,7 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
     title: body.title,
     appUrl: body.appUrl,
     appNodePubkey,
-    steps: body.steps ?? templateSteps(body.template, appNodePubkey, ctx.env.PROBA_POLICY),
+    steps: body.steps ?? templateSteps(body.template, appNodePubkey, ctx.env.PROBA_POLICY, body.demoClock),
     testers: body.testers,
     durationDays: body.template === "custom" ? (body.durationDays ?? TEMPLATES.custom.durationDays) : null,
     demo: body.demoClock,
@@ -605,21 +623,22 @@ export async function publicCampaignDto(db: Db, c: Campaign, viewer: Pick<Accoun
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),
     placesOf(db, [c.id], now),
     campaignBudget(db, c.id),
-    viewerId ? db.selectFrom("enrollment").select("status").where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).executeTakeFirst() : undefined,
+    viewerId ? db.selectFrom("enrollment").select(["id", "status"]).where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).executeTakeFirst() : undefined,
     viewerId ? isBlocked(db, c.builder_id, viewerId) : false,
     campaignTags(db, c.id),
     c.min_approved && viewer?.role === "tester" ? approvedSteps(db, viewer.id) : null,
   ]);
   const own = places.find((p) => p.testerId === viewerId);
+  const final = !own && mine?.status === "released" && playRun(c) && (await runBroken(db, mine.id));
   const keptUntil = own && !own.busy && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
   return {
     ...campaignDto(c, steps),
     tags,
     builderName: c.standing_key ? PRACTICE_BUILDER : builder.display_name,
-    slotsLeft: freePlaces(c, places, now),
+    slotsLeft: freePlaces(c, places, now, { steps, available: budget.available }),
     fundedUsd: Math.round(shannonsToUsd(budget.funded, Number(c.ckb_usd_rate)) * 100) / 100,
     enrolled: Boolean(own),
     viewerApproved: approved,
-    place: blocked || mine?.status === "removed" ? { state: "blocked", keptUntil: null } : mine ? { state: own ? "held" : "released", keptUntil } : null,
+    place: blocked || mine?.status === "removed" ? { state: "blocked", keptUntil: null } : mine ? { state: own ? "held" : "released", keptUntil, ...(final ? { final } : {}) } : null,
   };
 }

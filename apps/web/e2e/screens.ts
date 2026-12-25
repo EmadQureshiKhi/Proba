@@ -4,6 +4,8 @@
  * Then:  npx tsx apps/web/e2e/screens.ts [filter,filter...]
  * Output: apps/web/e2e/screenshots/<width>/<name>.png (git-ignored).
  * PROBA_BROWSER=webkit|firefox takes them in another engine, into screenshots/<engine>/<width>.
+ * PROBA_LAYOUT=1 takes no pictures: it opens every screen from 1440 down to 390 and 360 wide, says what sticks out
+ * sideways and where each page's content begins, and fails when something sticks out.
  */
 import { chromium, devices, firefox, webkit, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
@@ -14,6 +16,7 @@ const BASE = process.env.PROBA_WEB_URL ?? "http://127.0.0.1:42050";
 const ENGINE = (process.env.PROBA_BROWSER ?? "chromium") as "chromium" | "webkit" | "firefox";
 const OUT = join(process.env.PROBA_SHOTS ?? join(dirname(fileURLToPath(import.meta.url)), "screenshots"), ENGINE === "chromium" ? "" : ENGINE);
 const PHONE = ENGINE === "webkit" ? devices["iPhone 14"]!.userAgent : "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const LAYOUT = process.env.PROBA_LAYOUT === "1";
 /** Optional comma-separated name filters, e.g. "builder,card-full". */
 const filters = (process.argv[2] ?? "").split(",").filter(Boolean);
 
@@ -206,7 +209,8 @@ const SHOTS: Shot[] = [
     persona: "builder",
     path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}`,
     after: async (p) => {
-      await p.getByRole("button", { name: "Close campaign" }).click();
+      await p.getByRole("button", { name: "More actions" }).click();
+      await p.getByRole("menuitem", { name: "Close campaign" }).click();
       await p.waitForTimeout(300);
     },
     full: false,
@@ -225,6 +229,44 @@ const SHOTS: Shot[] = [
   },
   { name: "builder-dashboard-closed", persona: "builder", path: (ids) => `/build/${ids.c["kettle-beta-m4t6"]}` },
   { name: "builder-dashboard-wallet-locked", persona: "builder", path: (ids) => `/build/${ids.c["tally-play-test-a71c"]}`, params: "mock-wallet=locked" },
+  { name: "play-builder", persona: "builder", path: (ids) => `/build/${ids.c["fernpath-play-run-h5r2"]}/play` },
+  {
+    name: "play-builder-picked",
+    persona: "builder",
+    path: (ids) => `/build/${ids.c["fernpath-play-run-h5r2"]}/play`,
+    after: async (p) => {
+      await p.getByRole("button", { name: /I added these/ }).click();
+      await p.getByText(/Everybody who gave a Google account/).waitFor();
+      await p.getByRole("button", { name: /Select all/ }).click();
+    },
+  },
+  { name: "play-dashboard", persona: "builder", path: (ids) => `/build/${ids.c["fernpath-play-run-h5r2"]}` },
+  { name: "play-fund", persona: "builder", path: (ids) => `/build/${ids.c["fernpath-play-run-h5r2"]}/fund` },
+  { name: "play-card", persona: "fresh", path: "/c/fernpath-play-run-h5r2" },
+  { name: "play-tester-day", persona: "tester", path: "/tasks" },
+  {
+    name: "play-tester-account",
+    persona: "fresh",
+    path: "/c/fernpath-play-run-h5r2",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Join the test" }).click();
+      await p.waitForURL(/welcome/);
+      await p.goto(p.url().replace(/\/c\/.*$/, "/tasks"));
+      await p.getByLabel(/Which Google account/).waitFor();
+    },
+  },
+  {
+    name: "play-tester-waiting",
+    persona: "fresh",
+    path: "/c/fernpath-play-run-h5r2",
+    after: async (p) => {
+      await p.getByRole("button", { name: "Join the test" }).click();
+      await p.waitForURL(/welcome/);
+      await p.getByLabel(/Which Google account/).fill("ama.phone@example.com");
+      await p.getByRole("button", { name: "Ask to be added" }).click();
+      await p.getByText(/has to add you to the test/).waitFor();
+    },
+  },
   { name: "builder-review", persona: "builder", path: (ids) => `/build/${ids.c["harbor-pay-k3m9"]}/review` },
   {
     name: "builder-review-detail",
@@ -584,7 +626,8 @@ const SHOTS: Shot[] = [
     path: (ids) => `/build/${ids.c["lantern-levels-t5n7"]}`,
     full: false,
     after: async (p) => {
-      await p.getByRole("button", { name: "Pause", exact: true }).click();
+      await p.getByRole("button", { name: "More actions" }).click();
+      await p.getByRole("menuitem", { name: "Pause campaign" }).click();
       await p.getByLabel(/A note for testers/).fill(PAUSE_NOTE);
     },
   },
@@ -1195,6 +1238,41 @@ const VIEWPORTS = [
   { label: "mobile", width: 390, height: 844, mobile: true },
 ];
 
+/** What reaches past the right edge of the window, except inside something that scrolls sideways itself. */
+function sticksOut(page: Page): Promise<{ out: string[]; left: number; width: number }> {
+  return page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const out = [...document.querySelectorAll("body *")]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.right <= vw + 1 || getComputedStyle(el).position === "fixed") return false;
+        for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) if (["auto", "scroll", "hidden", "clip"].includes(getComputedStyle(e).overflowX)) return false;
+        return true;
+      })
+      .slice(0, 3)
+      .map((el) => `${el.tagName.toLowerCase()}.${String(el.className).split(" ").slice(0, 2).join(".")} +${Math.round(el.getBoundingClientRect().right - vw)}`);
+    if (document.documentElement.scrollWidth > vw) out.unshift(`page scrolls ${document.documentElement.scrollWidth - vw}`);
+    const content = document.querySelector("main .page-head, main h1")?.getBoundingClientRect();
+    const box = document.querySelector("main .page")?.getBoundingClientRect();
+    return { out, left: Math.round(content?.left ?? 0), width: Math.round(box?.width ?? 0) };
+  });
+}
+let stickingOut = 0;
+async function layout(page: Page, name: string, mobile: boolean, errors: string[]) {
+  const seen: string[] = [];
+  for (const width of mobile ? [390, 360] : [1440, 1280, 1024, 768]) {
+    await page.setViewportSize({ width, height: mobile ? 844 : 800 });
+    await page.waitForTimeout(120);
+    const r = await sticksOut(page);
+    seen.push(`${width}: ${r.left}/${r.width}`);
+    if (r.out.length) {
+      stickingOut++;
+      console.log(`OUT ${name} at ${width}: ${r.out.join(", ")}`);
+    }
+  }
+  console.log(`${name.padEnd(44)} ${seen.join("  ")}${errors.length ? `  ERRORS: ${errors.join(" | ").slice(0, 200)}` : ""}`);
+}
+
 async function idsFor(page: Page): Promise<Ids> {
   return page.evaluate(() => {
     const db = (window as unknown as { probaMock: { db: () => { campaigns: Array<{ slug: string; id: string; steps: Array<{ id: string }> }> } } }).probaMock.db();
@@ -1244,6 +1322,11 @@ async function run(browser: Browser) {
       } catch (e) {
         errors.push(`after(): ${(e as Error).message.split("\n")[0]}`);
       }
+      if (LAYOUT) {
+        await layout(page, shot.name, vp.mobile, errors);
+        await ctx.close();
+        continue;
+      }
       if (shot.full !== false) await page.evaluate(() => window.scrollTo(0, 0));
       const file = join(OUT, vp.label, `${shot.name}.png`);
       await page.screenshot({ path: file, fullPage: shot.full !== false });
@@ -1256,6 +1339,7 @@ async function run(browser: Browser) {
 const browser = await { chromium, webkit, firefox }[ENGINE].launch();
 try {
   await run(browser);
+  if (stickingOut) process.exitCode = 1;
 } finally {
   await browser.close();
 }

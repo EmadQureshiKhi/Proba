@@ -1,4 +1,4 @@
-import { DEMO_KINDS, REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, stepTerms, type StepKind, type TemplateId } from "@proba/shared";
+import { DEMO_KINDS, PLAY_DAYS, PLAY_TESTERS, REFERENCE_CKB_USD_RATE, type BuilderCampaignDto, STEP_KINDS, STEP_RULES, TEMPLATES, TEMPLATE_IDS, isPlayRun, optInFromStoreLink, stepTerms, type StepKind, type TemplateId } from "@proba/shared";
 import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -90,6 +90,9 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
   useEffect(() => {
     if (submitted && errorCount > 0) summaryRef.current?.focus();
   }, [submitted, errorCount]);
+
+  const playRun = isPlayRun({ template: draft.template, demo: draft.demoClock });
+  const storeLink = optInFromStoreLink(draft.appUrl);
 
   const typedTag = useRef("");
   const termsChanged = draftTerms(draft) !== draftTerms(initial);
@@ -196,9 +199,15 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
               <Field label="Campaign title" hint="Testers see this on the campaign card." error={shown("title")}>
                 <input className="input" value={draft.title} onChange={(e) => dispatch({ type: "field", field: "title", value: e.target.value })} onBlur={touch("title")} maxLength={100} placeholder="Harbor Pay: first run and checkout" />
               </Field>
-              <Field label="App address" hint="Testers open it in a new tab. Use the build you want tested." error={shown("appUrl")}>
-                <input className="input" type="url" inputMode="url" disabled={live} value={draft.appUrl} onChange={(e) => dispatch({ type: "field", field: "appUrl", value: e.target.value })} onBlur={touch("appUrl")} placeholder="https://" autoComplete="url" />
+              <Field label={playRun ? "Your closed test's web link" : "App address"} hint={playRun ? "In Play Console: Testing, Closed testing, your track, Testers, then \"Copy link\". It appears once Google has published the test." : "Testers open it in a new tab. Use the build you want tested."} error={shown("appUrl")}>
+                <input className="input" type="url" inputMode="url" disabled={live} value={draft.appUrl} onChange={(e) => dispatch({ type: "field", field: "appUrl", value: e.target.value })} onBlur={touch("appUrl")} placeholder={playRun ? "https://play.google.com/apps/testing/..." : "https://"} autoComplete="url" />
               </Field>
+              {playRun && storeLink ? (
+                <button type="button" className="btn btn-sm fit" onClick={() => dispatch({ type: "field", field: "appUrl", value: storeLink })}>
+                  <Icon name="link" size={15} />
+                  Use this app's test link
+                </button>
+              ) : null}
               {needsAppNode(draft) ? (
                 <Field label="App's Fiber node public key" hint="Testers pay an invoice from this node, and the preimage proves they paid it." error={shown("appNodePubkey")}>
                   <input className="input mono-input" disabled={live} value={draft.appNodePubkey} onChange={(e) => dispatch({ type: "field", field: "appNodePubkey", value: e.target.value })} onBlur={touch("appNodePubkey")} spellCheck={false} autoCapitalize="off" placeholder="02 or 03, then 64 hex characters" />
@@ -215,7 +224,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
               </h2>
             </div>
             <div className="panel-body stack stack-4">
-              <Field label="How many testers" hint={draft.template === "play_pass" ? "Google Play asks for at least 12 opted in continuously for 14 days. 14 leaves room for drop-outs." : "Each tester can do each step up to the times you set below."} error={shown("testers")}>
+              <Field label="How many testers" hint={draft.template === "play_pass" ? `Google asks for at least ${PLAY_TESTERS} who stay in the test for ${PLAY_DAYS} days in a row. 14 leaves room for drop-outs, and a place that comes free goes to a new tester.` : "Each tester can do each step up to the times you set below."} error={shown("testers")}>
                 <input className="input input-short" type="number" inputMode="numeric" min={1} max={500} disabled={live} value={draft.testers} onChange={(e) => dispatch({ type: "field", field: "testers", value: e.target.value })} onBlur={touch("testers")} />
               </Field>
               {draft.template === "custom" ? (
@@ -228,7 +237,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
                 <span className="stack stack-1">
                   <span className="strong">Demo clock: 1 s = 1 h</span>
                   <span className="small ink-2" id="demo-clock-hint">
-                    Review timeouts run 3,600 times faster so a demo fits in minutes. Every screen that shows this campaign says so.
+                    Review timeouts run 3,600 times faster so a demo fits in minutes. Every screen that shows this campaign says so.{draft.template === "play_pass" ? " A demo has steps of its own and does not count for Google." : ""}
                   </span>
                   {errors.demoClock ? (
                     <span className="field-error" role="alert">

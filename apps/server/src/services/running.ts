@@ -11,10 +11,10 @@ import type { Job } from "../workers/runner.js";
 import { campaignSteps, startClosingInTx } from "./campaigns.js";
 import { claimOpen } from "./late.js";
 import { ownedClaim } from "./claims.js";
-import { CLOSE_GRACE_S, campaignDay, realMs, systemNow, type Now } from "./clock.js";
+import { CLOSE_GRACE_S, realMs, systemNow, type Now } from "./clock.js";
 import { appendLedger } from "./ledger.js";
-import { endPauseInTx, pauseEndsAt, pausedMs, pausesOf, startPauseInTx } from "./pause.js";
-import { isDaily } from "./proofs.js";
+import { endPauseInTx, pauseEndsAt, startPauseInTx } from "./pause.js";
+import { playRun, playStillRunning } from "./play.js";
 import { testerLabels } from "./pseudonym.js";
 
 /** Words a builder sends to testers follow the same line as the steps. */
@@ -62,12 +62,12 @@ export async function resumeCampaign(ctx: Ctx, campaignId: string, now: Date): P
 
 /**
  * The end moves by as long as the pause took, as far as the locked budget allows: a hold cannot be made longer, and
- * everything handed in on the last day still needs its time to be decided. A Play pass renews its holds anyway.
+ * everything handed in on the last day still needs its time to be decided. A Play run outlives its holds anyway.
  */
 async function laterEnd(tx: Tx, c: Campaign, now: Date): Promise<Date | null> {
   if (!c.auto_end || !c.closes_at || !c.paused_at) return null;
   const wanted = c.closes_at.getTime() + (now.getTime() - c.paused_at.getTime());
-  if (c.template === "play_pass") return new Date(wanted);
+  if (playRun(c)) return new Date(wanted);
   const [hold, steps] = await Promise.all([
     tx.selectFrom("tranche").select((eb) => eb.fn.min("settle_deadline_at").as("at")).where("campaign_id", "=", c.id).where("status", "=", "received").executeTakeFirst(),
     campaignSteps(tx, c.id),
@@ -79,28 +79,6 @@ async function laterEnd(tx: Tx, c: Campaign, now: Date): Promise<Date | null> {
 }
 
 // ---------- Ending by itself ----------
-
-/** Testers of a Play pass who are still opening the app every day finish their days after the campaign stopped taking new ones. */
-async function daysStillRunning(tx: Tx, c: Campaign, now: Date): Promise<boolean> {
-  if (c.template !== "play_pass") return false;
-  const pauses = await pausesOf(tx, c.id);
-  for (const step of (await campaignSteps(tx, c.id)).filter(isDaily)) {
-    const rows = await tx
-      .selectFrom("claim")
-      .innerJoin("enrollment", "enrollment.id", "claim.enrollment_id")
-      .select((eb) => [eb.fn.min("claim.created_at").as("first"), eb.fn.max("claim.created_at").as("last")])
-      .where("claim.step_def_id", "=", step.id)
-      .where("enrollment.status", "=", "active")
-      .groupBy("claim.enrollment_id")
-      .execute();
-    for (const { first, last } of rows) {
-      const dayOf = (at: Date) => campaignDay(new Date(first.getTime() + pausedMs(pauses, first, at)), c.clock_speed, at);
-      // Somebody who stopped coming does not hold the campaign open.
-      if (dayOf(now) <= step.max_per_tester && dayOf(now) - dayOf(last) <= 2) return true;
-    }
-  }
-  return false;
-}
 
 /** End campaigns whose days are over, and those paused for as long as a pause can last. */
 export async function endDueCampaigns(ctx: Ctx, now: Date): Promise<string[]> {
@@ -117,7 +95,7 @@ export async function endDueCampaigns(ctx: Ctx, now: Date): Promise<string[]> {
   for (const { id } of candidates.filter(isDue)) {
     const done = await ctx.db.transaction().execute(async (tx) => {
       const c = await tx.selectFrom("campaign").selectAll().where("id", "=", id).forUpdate().executeTakeFirstOrThrow();
-      if (!isDue(c) || (!c.paused_at && (await daysStillRunning(tx, c, now)))) return false;
+      if (!isDue(c) || (!c.paused_at && playRun(c) && (await playStillRunning(tx, c.id, now)))) return false;
       await startClosingInTx(tx, c, now, c.paused_at ? "pause" : "schedule");
       return true;
     });

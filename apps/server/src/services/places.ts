@@ -6,11 +6,16 @@
  * An open report that the app does not work, a running step and a paused campaign all keep the place. A blocked tester's
  * place is free as soon as nothing of theirs is open, also after work was handed in. A rejection they can still appeal is
  * open: the campaign has money for one tester per place, so the place and the money for the appeal go together.
+ *
+ * A Google Play run has its own times (services/play.ts), since a tester who stops coming breaks the 14 days in a row. There
+ * a place is free only as far as the locked budget pays for another whole run.
  */
 import { PLACE_IDLE_S } from "@proba/shared";
 import { sql, type Db, type Tx } from "../db/index.js";
-import type { Campaign } from "../db/types.js";
+import type { Campaign, StepDef } from "../db/types.js";
+import { campaignBudgets } from "./budget.js";
 import { blockedFor } from "./devices.js";
+import { forgetEmail, playPlaces, playRun, runCost, type PlayPlace } from "./play.js";
 
 interface PlaceRow {
   enrollmentId: string;
@@ -20,6 +25,8 @@ interface PlaceRow {
   keptUntil: Date | null;
   /** A step is running right now. */
   busy: boolean;
+  /** In a Google Play run. */
+  play: PlayPlace | null;
 }
 
 export async function placesOf(db: Db | Tx, campaignIds: string[], now: Date): Promise<PlaceRow[]> {
@@ -51,30 +58,73 @@ export async function placesOf(db: Db | Tx, campaignIds: string[], now: Date): P
       ) m
     ) k ON true
     WHERE e.campaign_id = ANY(${campaignIds}::uuid[]) AND e.status = 'active'`.execute(db);
+  const play = new Map((await playPlaces(db, campaignIds, now)).map((p) => [p.enrollmentId, p]));
   const day = (from: Date) => new Date(from.getTime() + PLACE_IDLE_S * 1000);
   return rows.map((r) => {
+    const inPlay = play.get(r.id) ?? null;
     let keptUntil: Date | null = null;
     // A place matters only while somebody could take it.
     if (r.joinable) {
       // A blocked tester can only finish what is running, hand it in late, wait for a decision, or go on with daily steps.
       if (r.blocked) keptUntil = r.undecided || r.daily ? null : new Date(Math.max(r.ended ? day(r.ended).getTime() : 0, r.appeal_until?.getTime() ?? 0));
-      else if (!r.handed_in && !r.waiting) keptUntil = day(r.last);
+      else if (inPlay) {
+        const until = inPlay.standing.keptUntil;
+        // A step that is running keeps the place until its time is over.
+        keptUntil = until === null || r.waiting ? null : new Date(Math.max(until, r.busy ? r.ended!.getTime() : 0));
+      } else if (!r.handed_in && !r.waiting) keptUntil = day(r.last);
     }
-    return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, busy: r.busy, keptUntil };
+    return { enrollmentId: r.id, campaignId: r.campaign_id, testerId: r.tester_id, busy: r.busy, keptUntil, play: inPlay };
   });
 }
 
 export const isIdle = (p: PlaceRow, now: Date): boolean => p.keptUntil !== null && p.keptUntil <= now;
 
-export const freePlaces = (c: Pick<Campaign, "id" | "tester_cap">, places: PlaceRow[], now: Date): number =>
-  Math.max(0, c.tester_cap - places.filter((p) => p.campaignId === c.id && !isIdle(p, now)).length);
+/** What a Play run needs besides the places themselves: its steps and what its budget has left. */
+interface Room {
+  steps: StepDef[];
+  available: bigint;
+}
 
-/** Make room for one more tester; false when every place is in use. The caller holds the campaign row lock. */
+/** Whole runs the budget pays for on top of what `held` can still earn. */
+function runsPaidFor(c: Campaign, held: PlaceRow[], room: Room): number {
+  const cost = runCost(c, room.steps);
+  const free = room.available - held.reduce((a, p) => a + (p.play?.owed ?? 0n), 0n);
+  return cost > 0n && free > 0n ? Number(free / cost) : 0;
+}
+
+export function freePlaces(c: Campaign, places: PlaceRow[], now: Date, room: Room): number {
+  const held = places.filter((p) => p.campaignId === c.id && !isIdle(p, now));
+  const free = Math.max(0, c.tester_cap - held.length);
+  return playRun(c) ? Math.min(free, runsPaidFor(c, held, room)) : free;
+}
+
+/** freePlaces for campaigns whose steps and budgets the caller has not read. */
+export async function freePlacesOf(db: Db | Tx, campaigns: Campaign[], now: Date): Promise<Map<string, number>> {
+  if (!campaigns.length) return new Map();
+  const ids = campaigns.map((c) => c.id);
+  const [places, steps, budgets] = await Promise.all([placesOf(db, ids, now), db.selectFrom("step_def").selectAll().where("campaign_id", "in", ids).execute(), campaignBudgets(db, ids)]);
+  return new Map(campaigns.map((c) => [c.id, freePlaces(c, places, now, { steps: steps.filter((s) => s.campaign_id === c.id), available: budgets.get(c.id)!.available })]));
+}
+
+/** Make room for one more tester; false when every place is in use, or the budget pays for no other. The caller holds the campaign row lock. */
 export async function makeRoomInTx(tx: Tx, c: Campaign, now: Date): Promise<boolean> {
   const places = await placesOf(tx, [c.id], now);
-  if (places.length < c.tester_cap) return true;
-  const longest = places.filter((p) => isIdle(p, now)).sort((a, b) => a.keptUntil!.getTime() - b.keptUntil!.getTime())[0];
-  if (!longest) return false;
-  await tx.updateTable("enrollment").set({ status: "released", released_at: now }).where("id", "=", longest.enrollmentId).execute();
-  return true;
+  const idle = places.filter((p) => isIdle(p, now)).sort((a, b) => a.keptUntil!.getTime() - b.keptUntil!.getTime());
+  const room: Room | null = playRun(c)
+    ? { steps: await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute(), available: (await campaignBudgets(tx, [c.id])).get(c.id)!.available }
+    : null;
+  // The longest idle go first, and only as many as it takes.
+  for (let n = 0; n <= idle.length; n++) {
+    const gone = new Set(idle.slice(0, n));
+    const rest = places.filter((p) => !gone.has(p));
+    if (rest.length >= c.tester_cap || (room && runsPaidFor(c, rest, room) < 1)) continue;
+    for (const p of gone) await releaseInTx(tx, p.enrollmentId, now);
+    return true;
+  }
+  return false;
+}
+
+async function releaseInTx(tx: Tx, enrollmentId: string, now: Date): Promise<void> {
+  await tx.updateTable("enrollment").set({ status: "released", released_at: now }).where("id", "=", enrollmentId).execute();
+  await forgetEmail(tx, enrollmentId);
 }

@@ -1,4 +1,4 @@
-import type { BuilderCampaignDto, CampaignTesterDto } from "@proba/shared";
+import { isPlayRun, type BuilderCampaignDto, type CampaignTesterDto } from "@proba/shared";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -58,7 +58,7 @@ function TestersView({ c, testers, error, reload }: { c: BuilderCampaignDto; tes
 
       <div className="stack stack-5">
         <section className="kpis kpis-3" aria-label="Totals">
-          <Kpi label="Places taken" value={c.counts.testers} sub={`of ${c.testerCap}${idle ? `, ${idle} unused for a day` : ""}`} />
+          <Kpi label="Places taken" value={c.counts.testers} sub={`of ${c.testerCap}${idle ? `, ${idle} ${isPlayRun(c) ? "to fill again" : "unused for a day"}` : ""}`} />
           <Kpi label="Handed in a step" value={testers ? active.length : "-"} sub={testers && notYet ? `${notYet} not yet` : undefined} />
           <Kpi label="Paid to testers" value={<Money shannons={paidTotal} rate={c.ckbUsdRate} />} />
         </section>
@@ -123,7 +123,7 @@ function TestersView({ c, testers, error, reload }: { c: BuilderCampaignDto; tes
                         ) : null}
                       </div>
                       {t.blocked ? <BlockedNote blocked={t.blocked} /> : null}
-                      {t.place === "released" ? <div className="xsmall muted">Their place went to somebody else</div> : t.place === "idle" ? <div className="xsmall muted">{t.blocked ? "Their place is free for the next tester" : "Nothing for a day: their place is free for the next tester"}</div> : null}
+                      {t.place === "released" ? <div className="xsmall muted">Their place went to somebody else</div> : t.place === "idle" ? <div className="xsmall muted">{t.blocked ? "Their place is free for the next tester" : isPlayRun(c) ? "Nothing for days: their place is free for the next tester" : "Nothing for a day: their place is free for the next tester"}</div> : null}
                       <TesterFlags flags={t.flags} />
                     </td>
                     <td data-label="All campaigns" className="small">

@@ -335,11 +335,11 @@ const PATHS = {
 
 export type IconName = keyof typeof PATHS;
 
-export function Icon({ name, size = 18, title, strokeWidth = 1.75, ...rest }: { name: IconName; size?: number; title?: string; strokeWidth?: number } & SVGProps<SVGSVGElement>) {
+export function Icon({ name, size = 18, title, strokeWidth = 1.75, className, ...rest }: { name: IconName; size?: number; title?: string; strokeWidth?: number } & SVGProps<SVGSVGElement>) {
   const filled = name === "play" || name === "record" || name === "stop";
   return (
     <svg
-      className="icon"
+      className={className ? `icon ${className}` : "icon"}
       width={size}
       height={size}
       viewBox="0 0 24 24"

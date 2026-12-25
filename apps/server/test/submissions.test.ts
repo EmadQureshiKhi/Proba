@@ -295,10 +295,11 @@ describe("daily_open (simulated Play Integrity)", () => {
 
   beforeAll(async () => {
     play = await liveCampaign(env.h, builder, {
-      template: "play_pass",
-      appUrl: "https://play.google.com/apps/testing/com.acme",
+      template: "validation_pack",
       steps: [{ kind: "daily_open", title: "Daily open", instructions: "Open the app every day.", priceUsd: 0.12, maxPerTester: DAYS }],
     });
+    // A Play pass on the demo clock, with a day that is a day.
+    await env.h.db.updateTable("campaign").set({ template: "play_pass", demo: true }).where("id", "=", play.id).execute();
   });
 
   /** One day passes: daily days run from each tester's first open. */

@@ -22,6 +22,7 @@ const Dashboard = named(() => import("../pages/builder/Dashboard"), "Dashboard")
 const ConnectApp = named(() => import("../pages/builder/ConnectApp"), "ConnectApp");
 const ReviewQueue = named(() => import("../pages/builder/ReviewQueue"), "ReviewQueue");
 const Findings = named(() => import("../pages/builder/Findings"), "Findings");
+const PlayTest = named(() => import("../pages/builder/PlayTest"), "PlayTest");
 const Payouts = named(() => import("../pages/builder/Payouts"), "Payouts");
 const Testers = named(() => import("../pages/builder/Testers"), "Testers");
 const Settings = named(() => import("../pages/Settings"), "Settings");
@@ -72,6 +73,7 @@ export const routes: RouteObject[] = [
       { path: "build/:id/fund", element: builder(<Funding />) },
       { path: "build/:id/connect", element: builder(<ConnectApp />) },
       { path: "build/:id/review", element: builderOrOperator(<ReviewQueue />) },
+      { path: "build/:id/play", element: builder(<PlayTest />) },
       { path: "build/:id/findings", element: builderOrOperator(<Findings />) },
       { path: "build/:id/payouts", element: builder(<Payouts />) },
       { path: "build/:id/testers", element: builder(<Testers />) },

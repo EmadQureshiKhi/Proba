@@ -306,29 +306,6 @@ describe("ending by itself", () => {
     const cl = await claim(env.h, t, stepOf(c, "first_run").id);
     expect(new Date(cl.expiresAt).getTime()).toBeLessThanOrEqual(end.getTime() + 2 * HOUR);
   });
-
-  it("lets Play pass testers finish the days they began, and nobody else start", async () => {
-    const c = await liveCampaign(env.h, builder, { template: "play_pass", testers: 5 });
-    const daily = stepOf(c, "daily_open");
-    const [going, stopped, idle] = [await joined(c.id), await joined(c.id), await joined(c.id)];
-    const at = (days: number) => new Date(Date.now() - days * DAY);
-    for (const [t, days] of [[going, [3, 2, 1]], [stopped, [9, 8]]] as const) {
-      for (const [i, d] of days.entries()) {
-        const enrollment = await db().selectFrom("enrollment").select("id").where("tester_id", "=", t.accountId).where("campaign_id", "=", c.id).executeTakeFirstOrThrow();
-        await db()
-          .insertInto("claim")
-          .values({ enrollment_id: enrollment.id, step_def_id: daily.id, occurrence_key: `d${i + 1}`, reserved_shannons: 1n, session_code: `PRB-${t.accountId.slice(0, 4)}${i}`, status: "expired", expires_at: at(d - 0.1), created_at: at(d) })
-          .execute();
-      }
-    }
-    await db().updateTable("campaign").set({ closes_at: new Date(Date.now() - 1000) }).where("id", "=", c.id).execute();
-    expect(await endDueCampaigns(env.h.ctx, new Date())).not.toContain(c.id);
-    expect((await claim(env.h, going, daily.id)).occurrenceKey).toBe("d4");
-    expect(errorCode(await call(env.h, "POST", "/api/claims", { user: idle, body: { stepId: daily.id } }))).toBe("not_live");
-    expect((await feedStep(going, c.id, daily.id)).activeClaim).not.toBeNull();
-    // Once the last of them has stopped coming, or finished, it closes.
-    expect(await endDueCampaigns(env.h.ctx, new Date(Date.now() + 4 * DAY))).toContain(c.id);
-  });
 });
 
 describe("the app isn't working", () => {
@@ -523,7 +500,7 @@ describe("late work", () => {
   });
 
   it("is not offered for a day that has passed", async () => {
-    const c = await liveCampaign(env.h, builder, { template: "play_pass", testers: 2 });
+    const c = await liveCampaign(env.h, builder, { testers: 2, steps: [{ kind: "daily_open", title: "Daily open", instructions: "Open the app every day.", priceUsd: 0.12, maxPerTester: 14 }] });
     const t = await joined(c.id);
     const daily = stepOf(c, "daily_open");
     const cl = await claim(env.h, t, daily.id);
@@ -553,13 +530,13 @@ describe("the daily open on real money", () => {
     const main = await setup({ env: { PROBA_POLICY: "mainnet" } });
     try {
       const b = await main.h.login("builder");
-      const c = await createDraft(main.h, b, { template: "play_pass", testers: 5 });
+      const c = await createDraft(main.h, b, { template: "play_pass", appUrl: "https://play.google.com/apps/testing/com.acme", testers: 5 });
       expect(c.steps.map((s) => s.kind)).not.toContain("daily_open");
       const day = c.steps.find((s) => s.daily)!;
       expect(day).toMatchObject({ kind: "custom", reviewer: "builder", maxPerTester: 14 });
       expect(day.proofs?.[0]).toMatchObject({ type: "screenshot" });
       const steps: StepInput[] = [{ kind: "daily_open", title: "Daily open", instructions: "Open the app once a day.", priceUsd: 0.12, maxPerTester: 14 }];
-      const demo = await call(main.h, "POST", "/api/campaigns", { user: b, body: { template: "play_pass", title: "Closed test", appUrl: "https://app.example", testers: 5, demoClock: false, steps } });
+      const demo = await call(main.h, "POST", "/api/campaigns", { user: b, body: { template: "play_pass", title: "Closed test", appUrl: "https://play.google.com/apps/testing/com.acme", testers: 5, demoClock: false, steps } });
       expect(errorCode(demo)).toBe("demo_step");
     } finally {
       await main.close();

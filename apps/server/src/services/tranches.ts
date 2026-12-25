@@ -34,6 +34,7 @@ import { activeNode, walletAway } from "./nodes.js";
 import { campaignBudget } from "./budget.js";
 import { campaignDays } from "./clock.js";
 import { badRequest, conflict } from "../http/errors.js";
+import { playMoney, playOwed, playRun } from "./play.js";
 
 const MIN_MS = 60_000n;
 const HOUR_MS = 60n * MIN_MS;
@@ -148,6 +149,13 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     const activeCount = existing.filter((t) => !ENDED.includes(t.status)).length;
     if (activeCount + count > MAX_TRANCHES_TOTAL) throw conflict("too_many_tranches", "This campaign has the maximum number of tranches.");
     let size = campaign.tranche_shannons > 0n ? campaign.tranche_shannons : ceilCkb(budget / BigInt(count) + (budget % BigInt(count) === 0n ? 0n : 1n));
+    if (campaign.status === "live" && playRun(campaign)) {
+      // A replacement in a Play run costs a run, not a third of the campaign: ask for what the free places need, no more.
+      const { missing } = await playMoney(this.db, campaign, this.now());
+      if (missing <= 0n) throw conflict("covered", "Your locked budget already pays for every place in this campaign.");
+      const each = ceilCkb(missing / BigInt(count) + 1n);
+      if (each < size) size = each;
+    }
     if (size < largestStep) size = largestStep;
     const created: Tranche[] = [];
     let idx = (existing[0]?.idx ?? 0) + 1;
@@ -194,7 +202,7 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
       .set({
         status: campaign.status === "draft" ? "funding" : campaign.status,
         tranche_count: activeCount + count,
-        tranche_shannons: size,
+        tranche_shannons: campaign.status === "live" ? campaign.tranche_shannons : size,
         hold_ms: plan.holdMs,
         updated_at: this.now(),
       })
@@ -675,7 +683,8 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
 
   /**
    * Deadline guard: a hold nearing its fail-back point is settled if approved or still-undecided work needs it,
-   * otherwise cancelled. A live campaign then gets one replacement tranche the builder funds next time they open Proba.
+   * otherwise cancelled. A live campaign then gets one replacement tranche the builder funds next time they open Proba; a
+   * Play run only if a place in it is free and not paid for.
    */
   async guardDeadlines(): Promise<number> {
     // Earliest deadline first, then tranche order, so the outcome never depends on row order.
@@ -691,10 +700,12 @@ export class TrancheService implements CampaignFunding, PayoutGuard {
     for (const t of due) {
       const a = await this.amounts(this.db, t.campaign_id);
       const { reserved } = await campaignBudget(this.db, t.campaign_id);
-      const needed = a.committedAll + reserved > a.settled + a.settling;
+      const campaign = await this.db.selectFrom("campaign").select(["status", "builder_id", "template", "demo"]).where("id", "=", t.campaign_id).executeTakeFirstOrThrow();
+      // Testers in the middle of their 14 days were promised the rest, and no hold lasts that long.
+      const owed = campaign.status === "live" && playRun(campaign) ? await playOwed(this.db, t.campaign_id, this.now()) : 0n;
+      const needed = a.committedAll + reserved + owed > a.settled + a.settling;
       const resolved = needed ? ["settling", "settled"].includes(await this.settle(t, "deadline")) : await this.cancelHold(t, "deadline");
       if (!resolved) continue;
-      const campaign = await this.db.selectFrom("campaign").select(["status", "builder_id"]).where("id", "=", t.campaign_id).executeTakeFirstOrThrow();
       if (campaign.status === "live") await this.requestTranches(t.campaign_id, campaign.builder_id, 1).catch(() => undefined);
     }
     return due.length;

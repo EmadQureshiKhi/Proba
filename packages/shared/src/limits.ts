@@ -75,6 +75,8 @@ export interface PlaceDto {
   state: "held" | "released" | "blocked";
   /** Held with nothing handed in and no step running: when it can go to somebody else. */
   keptUntil: string | null;
+  /** Released, and there is no coming back: the days of a Play run count only in a row. */
+  final?: boolean;
 }
 
 /** A campaign whose place this tester lost in the past week. */
@@ -84,4 +86,6 @@ export interface LostPlaceDto {
   title: string;
   at: string;
   slotsLeft: number;
+  /** A Google Play run that had begun: Google counts days in a row, so it cannot be picked up again. */
+  final?: boolean;
 }

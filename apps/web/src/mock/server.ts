@@ -62,14 +62,21 @@ import {
   type ReportProblemBody,
   type TaskBlockedReason,
   type TaskFeedDetailDto,
+  ApproveManyBody,
   MarkBody,
+  PlayAddedBody,
+  PlayEmailBody,
   findingsOf,
+  isPlayRun,
+  templateStepsFor,
+  type ApproveManyDto,
   tooFewApproved,
   type FindingsDto,
 } from "@proba/shared";
 import { publish } from "./bus";
 import { decideTag, market, openReports, opsCampaigns, ownTags, pickTags, report, settleReports, tagsOf } from "./market";
 import { campaignTesters, isBlocked, join, lostPlaces, makeRoom, placeOf, slotsLeft, tooManyOpen, trackRecord, triesOf } from "./places";
+import { PLAY_BLOCKED_WORDS, giveEmail, markAdded, ownPlace, playBlocked, playDay, playRun, runOver } from "./play";
 import { sampleClipUrl, samplePicture } from "./clip";
 import { IDS, SAMPLE_MERCHANT_PUBKEY, budgetOf, countsOf, getDb, hexToBytes, makeStepFrom, makeTranche, rulesOfStep, save, type MCampaign, type MClaim, type MPayout, type MSubmission } from "./db";
 import { fakeInvoice, isoIn, liveRandomHex, liveUuid, sessionCode, sha256HexOf, sleep, slugify } from "./util";
@@ -506,23 +513,30 @@ route("GET", "/api/me/tasks", (): TaskFeedDetailDto => {
     .filter((c) => c.enrolled.includes(a.id) && (c.status === "live" || c.status === "closing"))
     .map((c) => {
       const avail = BigInt(budgetOf(c).availableShannons);
+      const play = isPlayRun(c);
       return {
         campaign: publicDto(c),
+        play: play ? ownPlace(c, a.id) : null,
         steps: c.steps.map(publicStep).map((step) => {
           const mine = d.submissions.filter((s) => s.stepId === step.id && s.testerId === a.id && s.status !== "rejected");
           const completed = mine.length;
           const daily = step.kind === "daily_open" || step.daily;
-          const remaining = Math.max(0, step.maxPerTester - completed);
+          // Real days are counted from the tester's first one; a day nobody opened the app is over.
+          const today = play && daily ? playDay(c, a.id) : null;
+          const handedToday = today ? d.claims.some((cl) => cl.stepId === step.id && cl.testerId === a.id && cl.status === "submitted" && cl.occurrenceKey === `d${today.day}`) : false;
+          const remaining = today ? Math.max(0, step.maxPerTester - today.day + (handedToday ? 0 : 1)) : Math.max(0, step.maxPerTester - completed);
           const activeClaim = d.claims.find((cl) => cl.stepId === step.id && cl.testerId === a.id && cl.status === "active") ?? null;
           let blocked: TaskBlockedReason | null = null;
           if (!activeClaim && c.status !== "live") blocked = "not_live";
-          else if (remaining === 0) blocked = "done";
+          else if (remaining === 0) blocked = today && completed < step.maxPerTester ? "ended" : "done";
+          else if (play && !activeClaim && playBlocked(c, step, a.id)) blocked = playBlocked(c, step, a.id);
+          else if (handedToday) blocked = "wait_next_day";
           else if (outOfTries(step.id, a.id)) blocked = "no_tries";
-          else if (daily && mine.some((s) => s.occurrenceKey === `d${completed}` && Date.now() - Date.parse(s.createdAt) < 20_000)) blocked = "wait_next_day";
+          else if (daily && !today && mine.some((s) => s.occurrenceKey === `d${completed}` && Date.now() - Date.parse(s.createdAt) < 20_000)) blocked = "wait_next_day";
           else if (!activeClaim && c.pause) blocked = "paused";
           else if (!activeClaim && isBlocked(c.builderId, a.id) && !(daily && completed)) blocked = "blocked";
           else if (!activeClaim && avail < BigInt(step.payoutShannons)) blocked = "budget";
-          const nextOccurrenceKey = remaining === 0 ? null : daily ? `d${completed + 1}` : step.maxPerTester > 1 ? `n${completed + 1}` : "once";
+          const nextOccurrenceKey = remaining === 0 ? null : today ? `d${today.day + (handedToday ? 1 : 0)}` : daily ? `d${completed + 1}` : step.maxPerTester > 1 ? `n${completed + 1}` : "once";
           const tries = triesOf(c, step, a.id, nextOccurrenceKey);
           if (!activeClaim && !blocked) blocked = tries.again ? "try_later" : tooManyOpen(a.id) ? "too_many_open" : null;
           const late = lateClaim(c, step, a.id);
@@ -535,7 +549,7 @@ route("GET", "/api/me/tasks", (): TaskFeedDetailDto => {
             activeClaim: activeClaim ? claimDto(activeClaim) : null,
             blocked,
             nextOccurrenceKey,
-            availableAt: blocked === "try_later" ? tries.again : null,
+            availableAt: blocked === "try_later" ? tries.again : blocked === "wait_next_day" && today?.endsAt ? new Date(today.endsAt).toISOString() : null,
             startsLeft: tries.left,
             targets: step.kind === "reproduction" ? [] : null,
             late: late ? { claim: claimDto(late), until: lateEnd(c, late.expiresAt) } : null,
@@ -602,8 +616,7 @@ route("POST", "/api/campaigns", (req) => {
   const parsed = CreateCampaignBody.safeParse(req.body);
   if (!parsed.success) throw bad("invalid_request", "The campaign is not valid.", parsed.error.issues);
   const body = parsed.data;
-  const t = TEMPLATES[body.template];
-  const steps = body.steps ?? t.steps;
+  const steps = body.steps ?? templateStepsFor(body.template, RULES, body.demoClock);
   const appNodePubkey = body.appNodePubkey?.replace(/^0x/, "") ?? null;
   assertSteps(steps, { testers: body.testers, node: appNodePubkey });
   const rate = 0.00122651;
@@ -1063,7 +1076,8 @@ route("POST", "/api/campaigns/:id/enroll", (_r, p) => {
   if (c.pause) throw conflict("paused", "This campaign is paused. Come back a little later.");
   const tooFew = c.gone?.[a.id] ? null : tooFewApproved(c.minApproved ?? 0, trackRecord(a.id).approved);
   if (tooFew) throw conflict("too_few_approved", tooFew);
-  if (!makeRoom(c)) throw new MockHttpError(409, "campaign_full", "Campaign full.");
+  if (runOver(c, a.id)) throw conflict("run_over", "You were away from this test for three days, so your place went to somebody else. Google counts 14 days in a row, so a run cannot be picked up again.");
+  if ((isPlayRun(c) && !slotsLeft(c)) || !makeRoom(c)) throw new MockHttpError(409, "campaign_full", "Campaign full.");
   join(c, a.id);
   emitCampaign(c);
   return { id: liveUuid(), campaignId: c.id, status: "active", createdAt: new Date().toISOString() };
@@ -1080,6 +1094,8 @@ route("POST", "/api/claims", (req) => {
     return claimDto(existing);
   }
   if (c.pause) throw conflict("paused", "This campaign is paused. You can start this step when it goes on.");
+  const why = isPlayRun(c) ? playBlocked(c, step, a.id) : null;
+  if (why) throw conflict(`play_${why}`, PLAY_BLOCKED_WORDS[why]);
   if (outOfTries(stepId, a.id)) throw conflict("no_tries", "You have used every try for this answer, so this step is closed for you.");
   if (step.device && step.device !== "any" && device !== step.device) throw conflict("wrong_device", `This step is for ${step.device === "phone" ? "phones" : "computers"} only.`);
   const begun = (step.kind === "daily_open" || step.daily) && db().submissions.some((s) => s.stepId === stepId && s.testerId === a.id);
@@ -1102,6 +1118,40 @@ route("POST", "/api/claims/:id/stop", (_r, p) => {
   Object.assign(claim, { status: "released", expiresAt: new Date().toISOString(), frozenLeftS: null });
   emitCampaign(campaignById(claim.campaignId));
   return claimDto(claim);
+});
+const playCampaign = (c: MCampaign): MCampaign => {
+  if (!isPlayRun(c)) throw notFound("Campaign not found");
+  return c;
+};
+const runOf = (c: MCampaign) => playRun(playCampaign(c), pseudonym, c.builderId === account().id);
+route("GET", "/api/campaigns/:id/play", (_r, p) => runOf(ownCampaign(p.id!)));
+route("POST", "/api/campaigns/:id/play/added", (req, p) => {
+  const c = playCampaign(ownCampaign(p.id!));
+  const b = PlayAddedBody.safeParse(req.body);
+  if (!b.success) throw bad("validation", b.error.issues[0]!.message);
+  markAdded(c, b.data.testers, b.data.added);
+  emitCampaign(c);
+  return runOf(c);
+});
+route("POST", "/api/campaigns/:id/play/email", (req, p) => {
+  const c = playCampaign(campaignById(p.id!));
+  const a = account();
+  const b = PlayEmailBody.safeParse(req.body);
+  if (!b.success) throw bad("validation", b.error.issues[0]!.message);
+  if (!c.enrolled.includes(a.id)) throw conflict("not_joined", "Join this campaign first.");
+  const no = giveEmail(c, a.id, b.data.email);
+  if (no) throw conflict(no.code, no.message);
+  emitCampaign(c);
+  return {};
+});
+route("POST", "/api/campaigns/:id/approve", (req, p): ApproveManyDto => {
+  const c = ownCampaign(p.id!);
+  const b = ApproveManyBody.safeParse(req.body);
+  if (!b.success) throw bad("validation", b.error.issues[0]!.message);
+  const subs = db().submissions.filter((s) => s.campaignId === c.id && b.data.submissionIds.includes(s.id));
+  const open = subs.filter((s) => s.status === "pending_review");
+  for (const s of open) decide(s, c, "approved", "builder");
+  return { approved: open.length, skipped: b.data.submissionIds.length - open.length };
 });
 route("GET", "/api/campaigns/:id/testers", (_r, p) => ({ testers: campaignTesters(ownCampaign(p.id!), pseudonym) }));
 route("POST", "/api/campaigns/:id/testers/:testerId/block", (req, p) => {
@@ -1565,13 +1615,15 @@ route("GET", "/api/ops/overview", (): OpsOverviewDto => {
 
 /** Fixture recordings point at one generated sample clip; uploads from this session play their own blob. */
 const liveBlobs = new Set<string>();
+/** Testers of the Play run show their hiking app, a different screen each day. */
+const picture = (s: SubmissionDto, i: number) => (isPlayRun(campaignById(s.campaignId)) ? samplePicture(i + (Number(s.occurrenceKey.slice(1)) || 0) + s.testerName.length, "trails") : samplePicture(i));
 async function resolveAll(list: SubmissionDto[]): Promise<SubmissionDto[]> {
   const out: SubmissionDto[] = [];
   for (const s of list) {
     let url = s.evidenceUrl;
     if (url === "mock:clip" || (url?.startsWith("blob:") && !liveBlobs.has(url))) url = await sampleClipUrl();
     const clip = url ?? null;
-    const proofs = s.proofs?.map((p) => (p.files ? { ...p, files: p.files.map((f, i) => ({ ...f, url: f.url && !liveBlobs.has(f.url) ? (p.type === "screenshot" ? samplePicture(i) : clip) : f.url })) } : p));
+    const proofs = s.proofs?.map((p) => (p.files ? { ...p, files: p.files.map((f, i) => ({ ...f, url: f.url && !liveBlobs.has(f.url) ? (p.type === "screenshot" ? picture(s, i) : clip) : f.url })) } : p));
     out.push({ ...s, evidenceUrl: url, ...(proofs ? { proofs } : {}) });
   }
   return out;

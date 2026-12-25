@@ -106,6 +106,17 @@ A campaign is news for testers who asked to hear about new ones from the moment 
 How many steps one tester has running is counted under a lock per tester, taken after the campaign's, because two campaigns do not lock each other.
 Every decision takes its locks in one order: campaign, enrollment, claim or submission, appeal, then the ledger's.
 
+## A Google Play run
+
+The rules live in `packages/shared/src/play.ts` for the server, the pages and the sample-data demo; `services/play.ts` reads the facts for them.
+Where a tester stands (gives an account, waits to be added, joins the test, day by day, done) and until when their place is kept follow from the times of five events, so nothing has to be updated as days go by.
+Days are 24-hour periods from each tester's own first open.
+The campaign takes a new tester only while unreserved money covers their whole run on top of what everybody in it can still earn, under the campaign's lock.
+A budget hold lasts 8 days at most, so at its settle deadline the guard asks what the run still owes: a hold that is needed for that is settled, any other is cancelled as usual.
+Settled money that nobody earns is refunded at the close like the rest of a partly used tranche.
+`closes_at` ends the time to join; the closer then waits until every run in it is over.
+The builder's "added" names the time of the address they saw, so an address a tester has just corrected is never taken for added.
+
 ## make_payment steps
 
 The tester's node pays the app's own invoice through the hub as a trampoline (a browser node has no network graph).

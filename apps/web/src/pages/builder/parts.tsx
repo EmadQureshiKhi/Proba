@@ -1,4 +1,4 @@
-import type { BudgetDto, BuilderCampaignDto, CampaignDto, TrancheDto } from "@proba/shared";
+import { isPlayRun, type BudgetDto, type BuilderCampaignDto, type CampaignDto, type TrancheDto } from "@proba/shared";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { campaigns as campaignsApi } from "../../api/endpoints";
@@ -47,9 +47,9 @@ export function CampaignMeta({ c, link = true, app = false }: { c: BuilderCampai
       <CampaignStatus c={c} />
       <CampaignTags c={c} />
       {app && c.status === "live" && c.closesAt && !c.pause ? (
-        <span className="ends-by" title="The campaign ends by itself: open steps can still be finished, then the unused budget returns to you.">
+        <span className="ends-by" title={isPlayRun(c) ? "After that nobody new can join. Everybody in the test finishes their own 14 days, then the unused budget returns to you." : "The campaign ends by itself: open steps can still be finished, then the unused budget returns to you."}>
           <Icon name="calendar" size={13} />
-          Ends {fmtWhen(c.closesAt)}
+          {isPlayRun(c) ? "Join until" : "Ends"} {fmtWhen(c.closesAt)}
         </span>
       ) : null}
       {app ? (
@@ -329,11 +329,11 @@ export function ShareCard({ c, highlight }: { c: BuilderCampaignDto; highlight?:
   return (
     <section className={`card share-card${highlight ? " share-highlight" : ""}`} aria-labelledby="share-h">
       <div className="share-body">
-        <div className="stack stack-3 grow">
-          <div className="stack stack-1">
-            <h2 id="share-h">{highlight ? "Your campaign is live" : "Share with testers"}</h2>
-            <p className="small ink-2">Testers open this link, create a passkey and start step 1 while their wallet sets up.</p>
-          </div>
+        <div className="share-text stack stack-1">
+          <h2 id="share-h">{highlight ? "Your campaign is live" : "Share with testers"}</h2>
+          <p className="small ink-2">Testers open this link, create a passkey and start step 1 while their wallet sets up.</p>
+        </div>
+        <div className="share-ways stack stack-3">
           <div className="share-link">
             <span className="share-url mono" title={url}>
               {url.replace(/^https?:\/\//, "")}
@@ -353,7 +353,7 @@ export function ShareCard({ c, highlight }: { c: BuilderCampaignDto; highlight?:
           </div>
         </div>
         <div className="share-qr">
-          <QrCode value={url} size={132} label={`QR code for ${url}`} />
+          <QrCode value={url} size={128} label={`QR code for ${url}`} />
         </div>
       </div>
     </section>

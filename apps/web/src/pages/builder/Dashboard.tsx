@@ -1,4 +1,4 @@
-import { campaignEvents, type BuilderCampaignDto, type ReportRowDto } from "@proba/shared";
+import { campaignEvents, isPlayRun, type BuilderCampaignDto, type ReportRowDto } from "@proba/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
@@ -11,6 +11,7 @@ import { useWallet } from "../../wallet/WalletProvider";
 import { Dialog } from "../../ui/Dialog";
 import { STEP_ICON } from "../../lib/campaignDraft";
 import { Icon } from "../../ui/Icon";
+import { Menu } from "../../ui/Menu";
 import { Money } from "../../ui/Money";
 import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, PageLoading } from "../../ui/States";
@@ -19,6 +20,7 @@ import { useToast } from "../../ui/Toast";
 import { holdsOf } from "./CampaignActions";
 import { ListingCard, OperatorNotes } from "./Listing";
 import { PauseDialog, PausedBanner, ProblemsCard } from "./Running";
+import { PlayCard } from "./playParts";
 import { BudgetBuckets, BudgetMeter, CampaignMeta, Kpi, SettlingBanner, ShareCard, TrancheList } from "./parts";
 
 export function Dashboard() {
@@ -105,6 +107,15 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
     }
   }
 
+  // How testers get here comes first until somebody has joined; after that the numbers do.
+  const justOpen = published || c.counts.testers === 0;
+  const reach = isLive ? (
+    <div className="reach-grid">
+      <ShareCard c={c} highlight={published} />
+      <ListingCard c={c} onChange={onChange} />
+    </div>
+  ) : null;
+
   return (
     <div className="page builder">
       <PageHead
@@ -116,24 +127,22 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
               Review queue
               {c.counts.pendingReview > 0 ? <span className="btn-count">{c.counts.pendingReview}</span> : null}
             </Link>
-            {!isClosed ? (
+            {!isClosed && !isLive ? (
               <Link to={`/build/${c.id}/edit`} className="btn">
                 <Icon name="edit" size={16} />
-                {isLive ? "Edit wording" : "Edit campaign"}
+                Edit campaign
               </Link>
             ) : null}
             {isLive ? (
-              <>
-                {c.pause ? null : (
-                  <button type="button" className="btn" onClick={() => setPausing(true)}>
-                    <Icon name="pause" size={16} />
-                    Pause
-                  </button>
-                )}
-                <button type="button" className="btn btn-danger" onClick={() => setConfirmClose(true)}>
-                  Close campaign
-                </button>
-              </>
+              <Menu
+                label="More actions"
+                className="head-menu"
+                items={[
+                  { label: "Edit wording", icon: "edit", to: `/build/${c.id}/edit` },
+                  ...(c.pause ? [] : [{ label: "Pause campaign", icon: "pause" as const, onSelect: () => setPausing(true) }]),
+                  { label: "Close campaign", icon: "x", danger: true, onSelect: () => setConfirmClose(true) },
+                ]}
+              />
             ) : null}
           </>
         }
@@ -184,12 +193,12 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
           </Banner>
         ) : null}
 
-        {isLive ? <ShareCard c={c} highlight={published} /> : null}
-        {isLive ? <ListingCard c={c} onChange={onChange} /> : null}
+        {isPlayRun(c) && c.status !== "draft" && c.status !== "funding" ? <PlayCard c={c} /> : null}
+        {justOpen ? reach : null}
         {isLive ? <ReminderOffer title="Know when a step waits for you">Proba tells you when a tester hands something in, when your app isn't working for them, and when your wallet is needed.</ReminderOffer> : null}
 
         <section className="kpis" aria-label="Counts">
-          <Kpi label="Testers" value={c.counts.testers} sub={`of ${c.testerCap} places${c.counts.idle ? `, ${c.counts.idle} unused for a day` : ""}`} />
+          <Kpi label="Testers" value={c.counts.testers} sub={`of ${c.testerCap} places${c.counts.idle ? `, ${c.counts.idle} ${isPlayRun(c) ? "to fill again" : "unused"}` : ""}`} />
           <Kpi label="In review" value={c.counts.pendingReview} sub={c.counts.pendingReview ? "Waiting for you" : "All caught up"} tone={c.counts.pendingReview ? "attention" : undefined} />
           <Kpi label="Approved" value={c.counts.approved} />
           <Kpi label="Rejected" value={c.counts.rejected} sub="Reasons are public" />
@@ -210,6 +219,8 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
             <BudgetBuckets budget={c.budget} rate={c.ckbUsdRate} />
           </div>
         </section>
+
+        {justOpen ? null : reach}
 
         <div className="overview-grid">
           <section className="card" aria-labelledby="feed-h">
@@ -318,6 +329,7 @@ function DashboardView({ c, rows, feedError, flash, onChange, reload }: { c: Bui
         }
       >
         <ul className="explain-list ink-2">
+          {isPlayRun(c) ? <li>Testers who have not done their 14 days cannot finish them, and Google starts counting from day one for new ones. Apply for production in Play Console before you close.</li> : null}
           <li>No new steps can start. Testers who are mid-step get 2 hours to submit.</li>
           <li>Tranches nobody needed are cancelled. {holdsOf(c).onChain ? "Their channel closed, so that money comes back to your wallet on chain when they run out." : "That money never left your channel and is free again at once."}</li>
           <li>A partly used tranche is settled and the unused part is refunded to your wallet.</li>

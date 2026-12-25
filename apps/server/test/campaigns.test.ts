@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { REFERENCE_CKB_USD_RATE, STEP_RULES, usdToShannons, type BuilderCampaignDto } from "@proba/shared";
+import { REFERENCE_CKB_USD_RATE, STEP_RULES, templateStepsFor, usdToShannons, type BuilderCampaignDto } from "@proba/shared";
 import { CKB, call, createDraft, errorCode, fund, liveCampaign, setup, stepOf, type TestEnv, type User } from "./fixtures.js";
 import { verifyLedger } from "../src/services/ledger.js";
 import { clearRateCache, currentCkbUsdRate } from "../src/services/rates.js";
@@ -80,9 +80,9 @@ describe("create", () => {
     const c = await createDraft(env.h, builder, {
       template: "play_pass",
       appUrl: "https://play.google.com/apps/testing/com.acme",
-      steps: [{ kind: "daily_open", title: "Daily open", instructions: "Install from the closed-test opt-in link, then open the app daily.", priceUsd: 0.12, maxPerTester: 14 }],
+      steps: templateStepsFor("play_pass", "testnet").map((s) => (s.custom?.daily ? { ...s, instructions: "Install from the closed-test opt-in link, then open the app daily." } : s)),
     });
-    expect(c.steps[0]!.kind).toBe("daily_open");
+    expect(c.steps[1]).toMatchObject({ daily: true, maxPerTester: 14 });
   });
 
   it.each([

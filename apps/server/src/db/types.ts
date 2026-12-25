@@ -318,6 +318,18 @@ export interface EnrollmentTable {
   active_since: Generated<Date>;
   /** 024: when it went to somebody else. */
   released_at: NullableTimestamp;
+  /** 033, Google Play runs: when the tester gave their Google account, and when the builder said it is on the test's list. */
+  email_at: NullableTimestamp;
+  added_at: NullableTimestamp;
+}
+
+/** 033: a tester's Google account for a Play run, sealed. */
+export interface TesterEmailTable {
+  enrollment_id: string;
+  campaign_id: string;
+  sealed: Buffer;
+  /** A keyed hash of the account, so one cannot fill two places. */
+  lookup: string;
 }
 
 /** 024: a browser an account was used in, by the hash of its cookie. */
@@ -611,6 +623,7 @@ export interface DB {
   step_def: StepDefTable;
   tranche: TrancheTable;
   enrollment: EnrollmentTable;
+  tester_email: TesterEmailTable;
   claim: ClaimTable;
   evidence_upload: EvidenceUploadTable;
   upload_session: UploadSessionTable;

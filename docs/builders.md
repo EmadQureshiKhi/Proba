@@ -147,6 +147,53 @@ The editor asks Fiber's public graph about it and tells you if testers' wallets 
 Your app has to show the tester the full invoice, and the preimage after a payment made inside the app.
 The tester pastes the invoice into Proba and pays it from their Proba wallet, or pastes the preimage of a payment they already made.
 
+## A Google Play closed test
+
+Google asks a personal developer account created after 13 November 2023 for a closed test with at least 12 testers who stay opted in for 14 days in a row, before the app can go to production.
+The **Play 12-tester pass** runs that test: 14 testers by default, so that two can drop out, each paid for joining and for every day they open the app, with a bonus for coming all 14 days.
+
+1. In Play Console make a closed test, not an internal one, and publish it.
+   Under Testing, Closed testing, your track, Testers, make an email list and copy the web link.
+2. Pick the template and paste that link as **Your closed test's web link**.
+   It starts with `https://play.google.com/apps/testing/`; the form recognises a store page and offers the right link for the same app.
+3. Lock the budget and publish. One tester costs $2.68 for the whole run at the template's prices.
+4. Testers who join give the Google account their Android phone uses.
+   You find the addresses under **Google Play test**: copy the new ones into your email list in Play Console, then press **I added these testers**.
+   If you upload a file instead, take **Whole list as a file**, because an upload replaces the addresses that are there.
+5. Each tester opens the test's link, taps "Become a tester", installs the app and hands in two pictures of it.
+   From then on they open the app once a day and hand in a screenshot and a line about what they did.
+6. **Days to approve** shows a day's screenshots side by side, so you can approve them together.
+   What you do not decide is approved after 24 hours.
+
+New testers can join for 28 days, and everybody who joined in time finishes their own 14 days, however late that is.
+
+### When somebody leaves
+
+Google counts days in a row, so a tester who leaves has to be replaced by somebody who starts at day one.
+
+- A place without a Google account is free again after a day.
+- Somebody you added has two days to join the test.
+- A tester who hands in nothing for three days can lose the place to somebody new, and cannot pick the run up again.
+- While it is your turn to add somebody, their place is safe.
+
+A new tester is taken only when your budget pays for their whole run on top of everybody else's.
+When it does not, the page says how much is missing, and **Lock what is missing** adds exactly that.
+
+### The budget lasts longer than a hold
+
+Fiber holds money for 8 days at most, and a run takes 14.
+When a hold runs out during a Play run, Proba collects as much as your testers can still earn, so nobody's days go unpaid.
+What nobody earned comes back to your wallet when the campaign closes.
+
+### When 12 testers have their 14 days
+
+The page shows the day you can apply for production if nobody leaves, and Play Console has the last word on the count.
+Google then asks how you found your testers, what they did, and what you changed because of them.
+**Copy the facts** gives you the numbers, and **Findings** has what testers wrote each day.
+Apply first and close the campaign afterwards: testers stay in the test until it closes.
+
+On the demo clock the same template is a rehearsal: a day takes 24 seconds, and each open is confirmed in demo mode instead of with a screenshot.
+
 ## Who can find and join it
 
 A new campaign is **Listed**: any tester can find it under **Find campaigns**, without an approval from Proba.
@@ -180,7 +227,7 @@ A campaign that harms testers is closed, with the reason shown to everybody: wor
 
 ### Pause it
 
-Press **Pause** when your app is down or you need time.
+Open the menu beside **Review queue** and press **Pause campaign** when your app is down or you need time.
 Nobody can join or start a step, and testers read your note at once.
 
 - A step somebody had started stands still, and goes on with the time it had left, at least 30 minutes.
@@ -223,6 +270,7 @@ Your campaign has as many places as you chose.
 A tester who does nothing for a day keeps no place from others: when the campaign is full, the next tester takes the place that was unused longest.
 A step in progress, a report that your app isn't working, a pause and anything handed in all keep the place.
 Somebody who lost their place can take one again while there is one.
+A [Google Play closed test](#when-somebody-leaves) has its own times for this.
 
 One tester has at most 3 steps in progress at a time, over all campaigns.
 A step started 3 times without being handed in opens for that tester again once those tries are a day old, or as soon as you answer their report that the app isn't working.
@@ -251,13 +299,14 @@ Your note about it is for you alone. You can unblock them at any time.
 A campaign ends by itself on the day shown at the top of its page.
 Steps in progress get up to two more hours, everything handed in is still decided, and the unused budget goes back to your wallet.
 If you rejected a step on the last day, the campaign waits until its tester can no longer appeal, a day at most.
-Testers of a Play 12-tester pass finish the days they began.
+A Play 12-tester pass takes no new testers after that day, and ends once everybody in it has finished their 14 days.
 A campaign on the demo clock stays open until you close it.
 
 ### Reminders
 
 Turn on notifications under **Settings**, or where a campaign offers them.
 Proba then tells you when a step waits for your decision, when its time is nearly over, when testers report your app, when your wallet is needed, and when the campaign is about to end.
+In a Play closed test it also says when a tester waits to be added, when somebody stopped coming, and when 12 testers have their 14 days.
 They come through your browser, also with Proba closed, in Chrome, Edge, Firefox and Safari on a computer and in Chrome on Android.
 News of the same kind about one campaign comes at most every half hour.
 

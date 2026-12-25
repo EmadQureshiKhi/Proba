@@ -11,12 +11,14 @@ describe("campaign draft", () => {
   it("starts from the template's steps and tester count", () => {
     const d = draftFromTemplate("play_pass");
     expect(d.testers).toBe("14");
-    expect(d.steps.map((s) => s.kind)).toEqual(["daily_open"]);
+    expect(d.steps.map((s) => [s.kind, s.maxPerTester])).toEqual([["custom", "1"], ["custom", "14"]]);
   });
 
-  it("proves each day of a Play pass with a screenshot where real money is paid", () => {
-    const d = { ...draftFromTemplate("play_pass", "mainnet"), title: "Tally closed test", appUrl: "https://play.google.com/apps/testing/x" };
-    expect(d.steps).toMatchObject([{ kind: "custom", maxPerTester: "14", custom: { daily: true, device: "phone", review: "builder", proofs: [{ type: "screenshot" }] } }]);
+  const play = (patch: Partial<Draft> = {}): Draft => ({ ...draftFromTemplate("play_pass"), title: "Tally closed test", appUrl: "https://play.google.com/apps/testing/app.tally.habits", ...patch });
+
+  it("proves each day of a Play run with a screenshot", () => {
+    const d = play();
+    expect(d.steps[1]).toMatchObject({ kind: "custom", maxPerTester: "14", custom: { daily: true, device: "phone", review: "builder", proofs: [{ type: "screenshot" }, { type: "text" }] } });
     expect(validateDraft(d)).toEqual({});
     expect(CreateCampaignBody.safeParse(draftToBody(d)).success).toBe(true);
     // The other templates are the same everywhere.
@@ -31,10 +33,32 @@ describe("campaign draft", () => {
     expect(body.steps?.[0]).toMatchObject({ kind: "first_run", priceUsd: 1, maxPerTester: 1 });
   });
 
+  it("needs the closed test's own link, and names it when the store page was pasted", () => {
+    expect(validateDraft(play({ appUrl: "https://tally.example" })).appUrl).toMatch(/Play Console/);
+    expect(validateDraft(play({ appUrl: "https://play.google.com/store/apps/details?id=app.tally.habits" })).appUrl).toContain("https://play.google.com/apps/testing/app.tally.habits");
+    // A few seconds long, the demo needs no test at Google.
+    expect(validateDraft(draftReducer(play({ appUrl: "https://tally.example" }), { type: "demoClock", value: true }))).toEqual({});
+  });
+
+  it("keeps the one daily step at Google's 14 days", () => {
+    const [join, daily] = play().steps;
+    expect(validateDraft(play({ steps: [join!] })).steps).toMatch(/once a day/);
+    expect(validateDraft(play({ steps: [join!, { ...daily!, maxPerTester: "10" }] }))[`steps.${daily!.key}.maxPerTester`]).toMatch(/14 days in a row/);
+  });
+
+  it("changes the steps of a Play pass with the clock, and brings the builder's own back", () => {
+    const d = play();
+    const mine = draftReducer(d, { type: "step", key: d.steps[0]!.key, patch: { title: "Join our test" } });
+    const demo = draftReducer(mine, { type: "demoClock", value: true });
+    expect(demo.steps.map((s) => s.kind)).toEqual(["daily_open"]);
+    expect(validateDraft(demo)).toEqual({});
+    expect(draftReducer(demo, { type: "demoClock", value: false }).steps[0]!.title).toBe("Join our test");
+  });
+
   it("asks for the real clock when a step is done once a day", () => {
-    const d = { ...draftFromTemplate("play_pass", "mainnet"), title: "Tally closed test", appUrl: "https://play.google.com/apps/testing/x", demoClock: true };
-    expect(Object.keys(validateDraft(d))).toEqual(["demoClock"]);
-    expect(validateDraft(draftReducer(d, { type: "demoClock", value: false }))).toEqual({});
+    const d = play({ template: "custom", durationDays: "14", demoClock: true, steps: [{ ...play().steps[1]!, maxPerTester: "3" }] });
+    expect(validateDraft(d).demoClock).toMatch(/real clock/);
+    expect(validateDraft({ ...d, demoClock: false }).demoClock).toBeUndefined();
     expect(validateDraft({ ...valid(), demoClock: true })).toEqual({});
   });
 
@@ -102,7 +126,7 @@ describe("campaign draft", () => {
     const small = { ...valid(), testers: "1" };
     expect(draftBudget(small)).toMatchObject({ payoutsUsd: 3, feeUsd: 5, totalUsd: 8 });
     const play = draftFromTemplate("play_pass");
-    expect(draftBudget(play).perTesterUsd).toBeCloseTo(0.12 * 14 + 0.5);
+    expect(draftBudget(play).perTesterUsd).toBeCloseTo(0.5 + 0.12 * 14 + 0.5);
   });
 
   it("lists a new campaign unless its builder says otherwise, and keeps that apart from the budget's terms", () => {

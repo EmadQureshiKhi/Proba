@@ -3,6 +3,7 @@
  * Shapes come from @proba/shared (the contract the server validates against).
  */
 import type {
+  ApproveManyDto,
   AppKeyDto,
   AppLinkDto,
   AppProblemDto,
@@ -34,6 +35,7 @@ import type {
   OpsEvidenceDto,
   OpsOverviewDto,
   PayoutDto,
+  PlayRunDto,
   PublicCampaignDto,
   PushKeyDto,
   PushSubscribeBody,
@@ -158,6 +160,12 @@ export const campaigns = {
   /** No new steps for this tester in any campaign of this builder; what they handed in is still decided and paid. */
   blockTester: (id: string, testerId: string, note: string) => api<void>(`/api/campaigns/${enc(id)}/testers/${enc(testerId)}/block`, { body: { note } }),
   unblockTester: (id: string, testerId: string) => api<void>(`/api/campaigns/${enc(id)}/testers/${enc(testerId)}/block`, { method: "DELETE" }),
+  /** A Google Play run: where each tester stands, their Google accounts, and what the budget covers. */
+  play: (id: string) => api<PlayRunDto>(`/api/campaigns/${enc(id)}/play`),
+  /** These accounts are on the test's list now; `added: false` takes it back. */
+  playAdded: (id: string, testers: Array<{ testerId: string; emailAt: string }>, added = true) => api<PlayRunDto>(`/api/campaigns/${enc(id)}/play/added`, { body: { testers, added } }),
+  /** Approve several submissions at once; what was decided in the meantime is skipped. */
+  approveMany: (id: string, submissionIds: string[]) => api<ApproveManyDto>(`/api/campaigns/${enc(id)}/approve`, { body: { submissionIds } }),
   report: (id: string) => api<ReportDto>(`/api/campaigns/${enc(id)}/report`),
   reportUrl: (id: string, format: "csv" | "json") => `/api/campaigns/${enc(id)}/report?format=${format}`,
 };
@@ -183,6 +191,8 @@ export const tester = {
   campaign: (slug: string) => api<PublicCampaignDto>(`/api/c/${enc(slug)}`),
   /** Tell Proba's operators that something is wrong with a campaign. Works signed out too. */
   reportCampaign: (slug: string, body: ReportCampaignBody) => api<void>(`/api/c/${enc(slug)}/report`, { body }),
+  /** The Google account the tester uses on their phone, for a closed test on Google Play. */
+  playEmail: (campaignId: string, email: string) => api<void>(`/api/campaigns/${enc(campaignId)}/play/email`, { body: { email } }),
   enroll: (campaignId: string) => api<EnrollmentDto>(`/api/campaigns/${enc(campaignId)}/enroll`, { body: {} }),
   claim: (stepId: string, occurrenceKey: string | undefined, device: "phone" | "desktop") => api<ClaimDto>("/api/claims", { body: { stepId, occurrenceKey, device } }),
   claimById: (claimId: string) => api<ClaimDto>(`/api/claims/${enc(claimId)}`),

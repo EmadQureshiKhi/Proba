@@ -3,6 +3,7 @@
  * Shapes follow the DTOs in @proba/shared exactly; derived fields (budget, counts) are computed on read.
  */
 import {
+  PLAY_DAYS,
   PRACTICE_BUILDER,
   type MarkDto,
   type MarketWatchDto,
@@ -11,6 +12,7 @@ import {
   TEMPLATES,
   payoutDescription,
   stepTerms,
+  templateStepsFor,
   usdToShannons,
   type AppCallDto,
   type AppProblemDto,
@@ -30,6 +32,7 @@ import {
   type TrancheDto,
 } from "@proba/shared";
 import type { MReport, MTag } from "./market";
+import { DAILY_NOTES, type MPlayer } from "./play";
 import { idleCount } from "./places";
 import { fakeCkbAddress, fakeInvoice, hex, isoAgo, isoIn, mulberry32, pubkey, reseed, sessionCode, sha256HexOf, uuid } from "./util";
 
@@ -73,6 +76,8 @@ export interface MCampaign {
   closesAt?: string | null;
   pause?: CampaignDto["pause"];
   problems?: MProblem[];
+  /** The Google accounts of a Play run. */
+  players?: Record<string, MPlayer>;
   /** On the public list, its tags as slugs, and what an operator decided. */
   listed?: boolean;
   tags?: string[];
@@ -121,7 +126,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 16;
+export const DB_VERSION = 17;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -364,7 +369,7 @@ async function seed(): Promise<MDB> {
   };
 
   // c3: Play pass on the demo clock with the simulated daily open.
-  const pp = TEMPLATES.play_pass.steps;
+  const pp = templateStepsFor("play_pass", "testnet", true);
   const c3Steps = pp.map((s, i) => makeStep(s.kind, s.title, s.instructions, s.priceUsd, s.maxPerTester, i, RATE, r));
   const c3: MCampaign = {
     id: uuid(r),
@@ -635,6 +640,49 @@ async function seed(): Promise<MDB> {
     tranches: [0, 1].map((i) => makeTranche(i, usd(6.5), "received", now, r)),
     enrolled: [],
   };
+  // c9: a Google Play run on the real clock, two weeks in, with testers at every point of the way.
+  const days = (n: number) => n * 86_400;
+  const player = (name: string, ago: number, added: number | null) => ({ [tid(name)]: { email: `${name.toLowerCase().replace(/[^a-z]+/g, "")}.phone@example.com`, emailAt: isoAgo(ago, now), addedAt: added === null ? null : isoAgo(added, now) } });
+  /** Who, how many days ago they first opened the app, and which of their days they missed. */
+  const RUNS: Array<{ who: string; from: number; missed?: number[]; until?: number }> = [
+    { who: "Linh T.", from: 14.6 },
+    { who: "Chidi O.", from: 14.4 },
+    { who: "Kofi A.", from: 11.4, missed: [6] },
+    { who: "Grace W.", from: 8.5 },
+    { who: "Ayu P.", from: 6.6 },
+    { who: "Wanjiru K.", from: 4.3 },
+    { who: "Mai N.", from: 4.4, missed: [3] },
+    { who: "Tunde B.", from: 2.5 },
+    { who: "Ana R.", from: 1.4 },
+    { who: "Rizal H.", from: 7.2, until: 3 },
+    { who: "Fatima B.", from: 12.2, until: 5 },
+  ];
+  const rp = mulberry32(91);
+  const c9: MCampaign = {
+    id: uuid(rp),
+    slug: "fernpath-play-run-h5r2",
+    template: "play_pass",
+    title: "Fernpath: 14 days in the closed test",
+    appUrl: "https://play.google.com/apps/testing/app.fernpath.trails",
+    appNodePubkey: null,
+    status: "live",
+    ckbUsdRate: RATE,
+    testerCap: 14,
+    clockSpeed: 1,
+    demo: false,
+    steps: templateStepsFor("play_pass", "testnet", false).map((s, i) => makeStepFrom(s, i, RATE, false, rp)),
+    createdAt: isoAgo(days(15.2), now),
+    publishedAt: isoAgo(days(15), now),
+    closedAt: null,
+    closesAt: isoIn(days(13), now),
+    builderId: IDS.builder,
+    builderName: "Harbor Labs",
+    tranches: [makeTranche(0, usd(13), "settled", now, rp), makeTranche(1, usd(13), "settled", now, rp), makeTranche(2, usd(13), "received", now, rp)],
+    enrolled: [...RUNS.filter((x) => x.who !== "Fatima B.").map((x) => tid(x.who)), tid("Otieno J."), tid("Bilal S."), tid("Siti R.")],
+    since: Object.fromEntries([...RUNS.map((x) => [tid(x.who), isoAgo(days(x.from + 0.3), now)]), [tid("Otieno J."), isoAgo(days(1.2), now)], [tid("Bilal S."), isoAgo(9 * 3600, now)], [tid("Siti R."), isoAgo(5400, now)]]),
+    gone: { [tid("Fatima B.")]: isoAgo(days(4.4), now) },
+    players: Object.assign({}, ...RUNS.filter((x) => x.who !== "Fatima B.").map((x) => player(x.who, days(x.from + 0.25), days(x.from + 0.1))), player("Otieno J.", days(1.1), 20 * 3600), player("Bilal S.", 8.5 * 3600, null), player("Siti R.", 5000, null)),
+  };
   c7.problems![0]!.stepId = c7.steps[4]!.id;
   Object.assign(c1, { listed: true, tags: ["web-app", "payments"] });
   Object.assign(c3, { listed: true, tags: ["google-play", "android", "habits"] });
@@ -642,7 +690,8 @@ async function seed(): Promise<MDB> {
   Object.assign(c6, { listed: true, tags: ["education"] });
   Object.assign(c7, { listed: true, tags: ["game", "fiber", "puzzle"] });
   Object.assign(c8, { listed: true, tags: ["game"] });
-  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8, ...otherCampaigns(now, testerIds));
+  Object.assign(c9, { listed: true, tags: ["google-play", "android"] });
+  d.campaigns.push(c1, c2, c3, c4, c5, c6, c7, c8, ...otherCampaigns(now, testerIds), c9);
   const ownTag = (slug: string, label: string, ago: number, more: Partial<MTag> = {}): MTag => ({ slug, label, group: null, mergedInto: null, removedAt: null, createdAt: isoAgo(ago, now), ...more });
   d.tags = [
     ownTag("puzzle", "Puzzle", 31 * 3600, { group: "games" }),
@@ -772,6 +821,28 @@ async function seed(): Promise<MDB> {
     { c: c7, step: 0, who: "Otieno J.", ago: 9000, status: "rejected", decidedBy: "builder", reason: "step_not_completed", duration: 61, proofs: [clip("p1", "Level one, from the title screen to the score", 61), { id: "p2", type: "text", label: "Your score", text: "880", checks: [{ ok: true, note: "Has the right form" }] }] },
   );
 
+  const shots = (n: number, label: string): SubmittedProofDto => ({
+    id: "p1",
+    type: "screenshot",
+    label,
+    files: Array.from({ length: n }, () => ({ uploadId: uuid(r), url: "mock:picture", mime: "image/png", sha256: hex(32, r), durationS: null, width: 390, height: 720, deleted: null })),
+    checks: [{ ok: true, note: `${n === 1 ? "1 picture" : `${n} pictures`}, saved without location or camera details` }],
+  });
+  const [joinStep, dayStep] = [c9.steps[0]!, c9.steps[1]!];
+  RUNS.forEach((x, i) => {
+    const said = (text: string, step: StepDto): SubmittedProofDto => ({ id: "p2", type: "text", label: step.proofs![1]!.label, text, checks: [] });
+    const paid = { status: "approved" as const, decidedBy: "builder" as const, payout: "paid" as const, latency: 0.8 + (i % 4) * 0.2 };
+    specs.push({ c: c9, step: 0, who: x.who, ago: days(x.from) + 1500, ...paid, proofs: [shots(2, joinStep.proofs![0]!.label), said("I expected a map first. The list of trails is good, but I did not see at once how to start one.", joinStep)] });
+    const last = Math.min(PLAY_DAYS, x.until ?? Math.floor(x.from) + 1);
+    for (let day = 1; day <= last; day++) {
+      // The tester you sign in as has today still to do.
+      if (x.missed?.includes(day) || (x.who === "Wanjiru K." && day === last)) continue;
+      const ago = days(x.from - (day - 1)) - (day > 1 ? 1200 + ((i * 977 + day * 641) % 5000) : 0);
+      const today = day === last && !x.until && last < PLAY_DAYS;
+      specs.push({ c: c9, step: 1, who: x.who, ago, occurrence: `d${day}`, ...(today ? { status: "pending_review" as const, dueIn: 86_400 - ago } : paid), proofs: [shots(1, dayStep.proofs![0]!.label), said(DAILY_NOTES[(i + day) % DAILY_NOTES.length]!, dayStep)] });
+    }
+  });
+
   for (const s of specs) {
     const step = s.c.steps[s.step]!;
     const testerId = tid(s.who);
@@ -816,7 +887,7 @@ async function seed(): Promise<MDB> {
     d.submissions.push(sub);
     const film = sub.evidenceUploadId ?? s.proofs?.find((p) => p.type === "recording")?.files?.[0]?.uploadId;
     if (film) d.marks = [...(d.marks ?? []), ...(s.marks ?? []).map(([atS, note]) => ({ id: uuid(r), submissionId: sub.id, uploadId: film, atS, note, createdAt: isoAgo(Math.max(30, s.ago - 600), now) }))];
-    d.claims.push({ id: claimId, stepId: step.id, occurrenceKey: sub.occurrenceKey, sessionCode: code, status: "submitted", startedAt: isoAgo(3600, now), reservedShannons: step.payoutShannons, expiresAt: isoIn(7200, now), campaignId: s.c.id, testerId });
+    d.claims.push({ id: claimId, stepId: step.id, occurrenceKey: sub.occurrenceKey, sessionCode: code, status: "submitted", startedAt: isoAgo(s.ago + 300, now), reservedShannons: step.payoutShannons, expiresAt: isoIn(7200, now), campaignId: s.c.id, testerId });
     if (s.payout && decidedAt) {
       const preimage = `0x${hex(32, r)}`;
       const paymentHash = `0x${await sha256HexOf(hexToBytes(preimage))}`;
@@ -843,6 +914,21 @@ async function seed(): Promise<MDB> {
       d.payouts.push(p);
       sub.payout = p;
     }
+  }
+
+  // Two testers of the Play run came every day, so each has the bonus on top.
+  for (const who of ["Linh T.", "Chidi O."]) {
+    const preimage = `0x${hex(32, r)}`;
+    const last = d.submissions.filter((s) => s.campaignId === c9.id && s.testerId === tid(who)).at(-1)!;
+    d.payouts.push({
+      ...d.payouts.find((p) => p.submissionId === last.id)!,
+      id: uuid(r),
+      kind: "bonus",
+      amountShannons: usd(TEMPLATES.play_pass.completionBonusUsd!).toString(),
+      preimage,
+      paymentHash: `0x${await sha256HexOf(hexToBytes(preimage))}`,
+      description: payoutDescription({ kind: "bonus", campaignId: c9.id, refId: uuid(r), evidenceSha256: last.evidenceSha256 }),
+    });
   }
 
   // Builder refund from the closed campaign's partly used tranche.

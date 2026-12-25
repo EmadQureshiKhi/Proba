@@ -5,11 +5,14 @@
 import {
   FEE_RATE,
   MIN_FEE_USD,
+  PLAY_DAYS,
   STEP_RULES,
   TEMPLATES,
   checkEventPolicy,
   checkStepPolicy,
+  isPlayRun,
   maxCampaignDays,
+  playLinkProblem,
   stepTerms,
   templateStepsFor,
   type BuilderCampaignDto,
@@ -51,6 +54,8 @@ export interface Draft {
   /** Approved steps a new tester must have. */
   minApproved: number;
   steps: DraftStep[];
+  /** A Play pass has other steps on the demo clock: the ones it had on the other clock, for switching back. */
+  otherClock?: DraftStep[];
 }
 
 /** Who can find it and join it: no part of what the budget pays for. */
@@ -90,21 +95,21 @@ export function draftFromTemplate(id: TemplateId, rules: Network = RULES): Draft
     listed: true,
     tags: id === "play_pass" ? ["Google Play", "Android"] : [],
     minApproved: 0,
-    steps:
-      id === "custom"
-        ? [newStep("custom")]
-        : templateStepsFor(id, rules).map((s) => ({
-            key: nextKey(),
-            kind: s.kind,
-            title: s.title,
-            instructions: s.instructions,
-            priceUsd: String(s.priceUsd),
-            maxPerTester: String(s.maxPerTester),
-            paymentCode: true,
-            ...(s.custom ? { custom: customFromStep(stepTerms(s, { sampleShop: false })) } : {}),
-          })),
+    steps: id === "custom" ? [newStep("custom")] : templateSteps(id, rules),
   };
 }
+
+const templateSteps = (id: TemplateId, rules: Network, demo = false): DraftStep[] =>
+  templateStepsFor(id, rules, demo).map((s) => ({
+    key: nextKey(),
+    kind: s.kind,
+    title: s.title,
+    instructions: s.instructions,
+    priceUsd: String(s.priceUsd),
+    maxPerTester: String(s.maxPerTester),
+    paymentCode: true,
+    ...(s.custom ? { custom: customFromStep(stepTerms(s, { sampleShop: false })) } : {}),
+  }));
 
 export function draftFromCampaign(c: CampaignDto & Pick<BuilderCampaignDto, "listed">): Draft {
   return {
@@ -158,7 +163,8 @@ export function draftReducer(state: Draft, a: DraftAction): Draft {
     case "field":
       return { ...state, [a.field]: a.value };
     case "demoClock":
-      return { ...state, demoClock: a.value };
+      if (state.template !== "play_pass" || a.value === state.demoClock) return { ...state, demoClock: a.value };
+      return { ...state, demoClock: a.value, steps: state.otherClock ?? templateSteps("play_pass", RULES, a.value), otherClock: state.steps };
     case "listing":
       return { ...state, ...a.patch };
     case "step":
@@ -215,6 +221,11 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
   } catch {
     e.appUrl = d.appUrl.trim() ? "That does not look like a web address. Include https://." : "Enter the address testers should open.";
   }
+  const play = isPlayRun({ template: d.template, demo: d.demoClock });
+  if (play && !e.appUrl) {
+    const problem = playLinkProblem(d.appUrl);
+    if (problem) e.appUrl = problem;
+  }
   if (needsAppNode(d)) {
     const pk = d.appNodePubkey.trim().toLowerCase();
     if (!pk) e.appNodePubkey = "A payment step needs your app's Fiber node public key.";
@@ -229,6 +240,8 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
     e.durationDays = `Choose between 1 and ${most} days. A locked budget is held for 8 days at most, and the time you have to review counts too.`;
   }
   if (d.demoClock && d.steps.some((s) => s.custom?.daily)) e.demoClock = "A step done once a day needs the real clock: on the demo clock a day is over in 24 seconds.";
+  const daily = d.steps.filter((s) => s.custom?.daily);
+  if (play && daily.length !== 1) e.steps = "A Play run has one step done once a day. Use a custom campaign for anything else.";
   const events = new Set<string>();
   for (const s of d.steps) {
     const k = `steps.${s.key}`;
@@ -240,6 +253,7 @@ export function validateDraft(d: Draft, ctx: DraftContext = { sampleShop: false 
     if (!Number.isFinite(price) || price < 0.01 || price > 100) e[`${k}.priceUsd`] = "Price each step between $0.01 and $100.";
     const max = num(s.maxPerTester);
     if (!Number.isInteger(max) || max < 1 || max > 60) e[`${k}.maxPerTester`] = "Between 1 and 60 times per tester.";
+    if (play && s.custom?.daily && max !== PLAY_DAYS) e[`${k}.maxPerTester`] = `Google counts ${PLAY_DAYS} days in a row, so this step is done ${PLAY_DAYS} times.`;
     for (const v of checkStepPolicy({ title: s.title, instructions: s.instructions })) {
       const key = `${k}.${v.field}`;
       e[key] ??= v.message;

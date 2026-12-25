@@ -5,9 +5,10 @@
  *
  * Only accounts with a browser that asked for reminders are looked at.
  */
-import { MarketFilters, MarketQuery, REJECT_REASONS, inMarket, shannonsToUsd, type PushMessage, type RejectReason } from "@proba/shared";
+import { MarketFilters, MarketQuery, PLAY_DAYS, PLAY_TESTERS, REJECT_REASONS, inMarket, shannonsToUsd, type PushMessage, type RejectReason } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { sql } from "../db/index.js";
+import type { Campaign } from "../db/types.js";
 import type { Job } from "../workers/runner.js";
 import { campaignSteps } from "./campaigns.js";
 import { planOccurrence } from "./claims.js";
@@ -16,7 +17,8 @@ import { blockedFor } from "./devices.js";
 import { openCampaigns, seenBy, withTagsNow } from "./market.js";
 import { waitingForOperator } from "./moderation.js";
 import { pausesOf } from "./pause.js";
-import { placesOf } from "./places.js";
+import { isIdle, placesOf } from "./places.js";
+import { playMoney, playRun, runBroken } from "./play.js";
 import { isDaily } from "./proofs.js";
 import { appealRoute } from "./review.js";
 import { notify } from "./push.js";
@@ -157,18 +159,22 @@ async function endings(ctx: Ctx, now: Date): Promise<Candidate[]> {
   const rows = await ctx.db
     .selectFrom("campaign as c")
     .innerJoin("account as a", "a.id", "c.builder_id")
-    .select(["c.id", "c.builder_id", "c.title", "c.closes_at", "c.paused_at", "c.ended_itself_at"])
+    .select(["c.id", "c.builder_id", "c.title", "c.closes_at", "c.paused_at", "c.ended_itself_at", "c.template", "c.demo"])
     // A long pause ends any campaign, also one without an end of its own.
     .where((eb) => eb.or([eb.and([eb("c.auto_end", "=", true), eb("c.status", "=", "live"), eb("c.paused_at", "is", null), eb("c.closes_at", "<=", new Date(now.getTime() + DAY))]), eb.and([eb("c.status", "=", "live"), eb("c.paused_at", "<=", ago(now, 2 * DAY))]), eb("c.ended_itself_at", ">", ago(now, DAY))]))
     .where(subscribed)
     .execute();
-  return rows.map((r) => {
-    const base = { accountId: r.builder_id, ref: r.id, gapMs: DAY, ttlS: 43_200 };
-    if (r.ended_itself_at) return { ...base, kind: "ended", since: r.ended_itself_at, message: { title: "Your campaign has ended", body: `${r.title}. What nobody used goes back to your wallet. Open Proba to receive it.`, url: `/build/${r.id}` } };
-    if (r.paused_at) return { ...base, kind: "pause_ending", since: new Date(r.paused_at.getTime() + 2 * DAY), message: { title: "Your paused campaign ends tomorrow", body: `${r.title}. Let it go on if the app works again.`, url: `/build/${r.id}` } };
-    const at = r.closes_at!;
-    return { ...base, kind: "ending", since: ago(at, DAY), message: { title: at <= now ? "Your campaign is ending" : `Your campaign ends in ${inWords(at.getTime() - now.getTime())}`, body: `${r.title}. Steps in progress get two more hours, and what nobody used comes back to you.`, url: `/build/${r.id}` } };
-  });
+  return rows.flatMap((r): Candidate[] => ending(r, now));
+}
+
+function ending(r: Pick<Campaign, "id" | "builder_id" | "title" | "closes_at" | "paused_at" | "ended_itself_at" | "template" | "demo">, now: Date): Candidate[] {
+  const base = { accountId: r.builder_id, ref: r.id, gapMs: DAY, ttlS: 43_200 };
+  if (r.ended_itself_at) return [{ ...base, kind: "ended", since: r.ended_itself_at, message: { title: "Your campaign has ended", body: `${r.title}. What nobody used goes back to your wallet. Open Proba to receive it.`, url: `/build/${r.id}` } }];
+  if (r.paused_at) return [{ ...base, kind: "pause_ending", since: new Date(r.paused_at.getTime() + 2 * DAY), message: { title: "Your paused campaign ends tomorrow", body: `${r.title}. Let it go on if the app works again.`, url: `/build/${r.id}` } }];
+  // A Play run only stops taking new testers then.
+  if (playRun(r)) return [];
+  const at = r.closes_at!;
+  return [{ ...base, kind: "ending", since: ago(at, DAY), message: { title: at <= now ? "Your campaign is ending" : `Your campaign ends in ${inWords(at.getTime() - now.getTime())}`, body: `${r.title}. Steps in progress get two more hours, and what nobody used comes back to you.`, url: `/build/${r.id}` } }];
 }
 
 // ---------- For testers ----------
@@ -273,7 +279,7 @@ async function places(ctx: Ctx, now: Date): Promise<Candidate[]> {
       .selectFrom("enrollment as e")
       .innerJoin("campaign as c", "c.id", "e.campaign_id")
       .innerJoin("account as a", "a.id", "e.tester_id")
-      .select(["e.id", "e.campaign_id", "e.tester_id", "c.title"])
+      .select(["e.id", "e.campaign_id", "e.tester_id", "e.email_at", "c.title", "c.template", "c.demo"])
       .where("e.status", "=", "active")
       .where("c.status", "=", "live")
       .where("c.paused_at", "is", null)
@@ -285,7 +291,7 @@ async function places(ctx: Ctx, now: Date): Promise<Candidate[]> {
       .selectFrom("enrollment as e")
       .innerJoin("campaign as c", "c.id", "e.campaign_id")
       .innerJoin("account as a", "a.id", "e.tester_id")
-      .select(["e.id", "e.tester_id", "e.released_at", "c.title", "c.slug"])
+      .select(["e.id", "e.tester_id", "e.released_at", "c.title", "c.slug", "c.template", "c.demo"])
       .where("e.status", "=", "released")
       .where("e.released_at", ">", ago(now, DAY))
       .where("c.status", "=", "live")
@@ -300,9 +306,14 @@ async function places(ctx: Ctx, now: Date): Promise<Candidate[]> {
       const left = p?.keptUntil && !p.busy ? p.keptUntil.getTime() - now.getTime() : 0;
       if (left <= 0 || left > 4 * HOUR) return [];
       const until = p!.keptUntil!;
-      return [{ accountId: m.tester_id, kind: "place", ref: `${m.id}:${until.getTime()}`, since: ago(until, 4 * HOUR), gapMs: DAY, ttlS: Math.floor(left / 1000), message: { title: `Your place is kept for ${inWords(left)}`, body: `${m.title}. Start a step to keep it.`, url: "/tasks" } }];
+      return [{ accountId: m.tester_id, kind: "place", ref: `${m.id}:${until.getTime()}`, since: ago(until, 4 * HOUR), gapMs: DAY, ttlS: Math.floor(left / 1000), message: { title: `Your place is kept for ${inWords(left)}`, body: `${m.title}. ${playRun(m) ? (m.email_at ? "Join the test and hand in the first step to keep it." : "Give your Google account to keep it.") : "Start a step to keep it."}`, url: "/tasks" } }];
     }),
-    ...lost.map((l) => ({ accountId: l.tester_id, kind: "place_lost", ref: l.id, since: l.released_at!, gapMs: DAY, ttlS: 43_200, message: { title: "Your place went to somebody else", body: `${l.title}: nothing was handed in for a day. You can join again while there is a place.`, url: `/c/${l.slug}` } })),
+    ...(await Promise.all(
+      lost.map(async (l) => {
+        const over = playRun(l) && (await runBroken(ctx.db, l.id));
+        return { accountId: l.tester_id, kind: "place_lost", ref: l.id, since: l.released_at!, gapMs: DAY, ttlS: 43_200, message: { title: "Your place went to somebody else", body: `${l.title}: ${over ? "nothing was handed in for three days. Other campaigns are open to you." : "nothing was handed in for too long. You can join again while there is a place."}`, url: over ? "/campaigns" : `/c/${l.slug}` } };
+      }),
+    )),
   ];
 }
 
@@ -371,6 +382,49 @@ async function newDays(ctx: Ctx, now: Date): Promise<Candidate[]> {
     }
   }
   return out;
+}
+
+/** Google Play runs: who is waited for, on both sides. */
+async function playRuns(ctx: Ctx, now: Date): Promise<Candidate[]> {
+  const campaigns = await ctx.db
+    .selectFrom("campaign as c")
+    .selectAll()
+    .where("c.template", "=", "play_pass")
+    .where("c.demo", "=", false)
+    .where("c.status", "=", "live")
+    .where("c.paused_at", "is", null)
+    .where(sql<boolean>`(EXISTS (SELECT 1 FROM push_subscription ps WHERE ps.account_id = c.builder_id) OR EXISTS (SELECT 1 FROM enrollment e JOIN push_subscription ps ON ps.account_id = e.tester_id WHERE e.campaign_id = c.id AND e.status = 'active'))`)
+    .execute();
+  const out: Candidate[] = [];
+  for (const c of campaigns) {
+    const places = await placesOf(ctx.db, [c.id], now);
+    const url = `/build/${c.id}/play`;
+    const toAdd = places.filter((p) => p.play!.standing.state === "to_add");
+    const newest = (at: number[]) => new Date(Math.max(...at));
+    if (toAdd.length) {
+      out.push({ accountId: c.builder_id, kind: "play_add", ref: c.id, since: again(newest(toAdd.map((p) => p.play!.facts.emailAt!)), now), gapMs: 3 * HOUR, ttlS: 43_200, message: { title: toAdd.length === 1 ? "A tester waits to be added to your test" : `${toAdd.length} testers wait to be added to your test`, body: `${c.title}. Put their Google accounts on the test's list in Play Console, then say so on Proba.`, url } });
+    }
+    const inTest = places.filter((p) => p.play!.facts.firstAt !== null && !isIdle(p, now));
+    const gone = places.filter((p) => p.play!.facts.firstAt !== null && isIdle(p, now));
+    if (gone.length) {
+      const short = (await playMoney(ctx.db, c, now)).missing > 0n;
+      out.push({ accountId: c.builder_id, kind: "play_away", ref: c.id, since: newest(gone.map((p) => p.keptUntil!.getTime())), gapMs: 12 * HOUR, ttlS: 86_400, message: { title: gone.length === 1 ? "A tester stopped coming" : `${gone.length} testers stopped coming`, body: `${c.title}: ${count(inTest.length, "tester is", "testers are")} in the test, and Google asks for ${PLAY_TESTERS}.${short ? " A replacement needs a little more budget." : ""}`, url } });
+    }
+    const done = inTest.map((p) => p.play!.facts.firstAt! + PLAY_DAYS * DAY).filter((at) => at <= now.getTime()).sort((a, b) => a - b);
+    if (done.length >= PLAY_TESTERS) {
+      out.push({ accountId: c.builder_id, kind: "play_done", ref: c.id, since: new Date(done[PLAY_TESTERS - 1]!), gapMs: 60 * DAY, ttlS: 86_400, message: { title: `${PLAY_TESTERS} testers have done their ${PLAY_DAYS} days`, body: `${c.title}. Apply for production in Play Console, then close the campaign: what is left comes back to you.`, url } });
+    }
+    for (const p of places) {
+      const { facts, standing } = p.play!;
+      if (standing.state === "invited") out.push({ accountId: p.testerId, kind: "play_added", ref: `${p.enrollmentId}:${facts.addedAt}`, since: new Date(facts.addedAt!), gapMs: DAY, ttlS: 86_400, message: { title: "You are on the test's list", body: `${c.title}. Join the test and open the app in the next two days to keep your place.`, url: "/tasks" } });
+      // A day before the place goes: the last chance to keep the days in a row.
+      const until = standing.state === "testing" && !p.busy ? (p.keptUntil?.getTime() ?? 0) : 0;
+      if (until > now.getTime() && until - now.getTime() <= DAY) out.push({ accountId: p.testerId, kind: "play_keep", ref: `${p.enrollmentId}:${until}`, since: new Date(until - DAY), gapMs: DAY, ttlS: Math.floor((until - now.getTime()) / 1000), message: { title: "Open the app today to keep your place", body: `${c.title}: nothing came from you for two days, and Google counts days in a row.`, url: "/tasks" } });
+    }
+  }
+  if (!out.length) return out;
+  const asked = new Set((await ctx.db.selectFrom("push_subscription").select("account_id").where("account_id", "in", [...new Set(out.map((o) => o.accountId))]).execute()).map((r) => r.account_id));
+  return out.filter((o) => asked.has(o.accountId));
 }
 
 /** A campaign opened that a tester asked to hear about. Proba's own practice campaigns are always there, so they are no news. */
@@ -471,7 +525,7 @@ export async function runReminders(ctx: Ctx, now: Date): Promise<number> {
   if (!ctx.push) return 0;
   if (!(await ctx.db.selectFrom("push_subscription").select("id").limit(1).executeTakeFirst())) return 0;
   for (const [id, at] of unreachable) if (at <= now.getTime()) unreachable.delete(id);
-  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), newCampaigns(ctx, now), takenDown(ctx, now), operators(ctx, now)])).flat();
+  const found = (await Promise.all([reviews(ctx, now), problems(ctx), builderWallet(ctx, now), endings(ctx, now), money(ctx, now), runningOut(ctx, now), rejections(ctx, now), places(ctx, now), backAgain(ctx, now), newDays(ctx, now), playRuns(ctx, now), newCampaigns(ctx, now), takenDown(ctx, now), operators(ctx, now)])).flat();
   const sent = await sendAll(ctx, found, now);
   await ctx.db.deleteFrom("reminder").where("sent_at", "<", ago(now, 60 * DAY)).execute();
   return sent;

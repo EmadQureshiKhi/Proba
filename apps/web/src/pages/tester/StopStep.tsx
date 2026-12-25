@@ -1,4 +1,4 @@
-import type { PublicCampaignDto, StepDto } from "@proba/shared";
+import { isPlayRun, type PublicCampaignDto, type StepDto } from "@proba/shared";
 import { useState } from "react";
 import { tester } from "../../api/endpoints";
 import { errorCode, errorMessage } from "../../api/errors";
@@ -8,9 +8,9 @@ import { Icon } from "../../ui/Icon";
 import { useToast } from "../../ui/Toast";
 
 /** Whether a step can be started again after it is stopped, which decides if stopping is a good idea. */
-export function startAgain(c: Pick<PublicCampaignDto, "status" | "pause" | "place" | "builderName" | "closesAt" | "template">, step: Pick<StepDto, "daily" | "kind">, startsLeft: number | undefined, now = Date.now()): string {
+export function startAgain(c: Pick<PublicCampaignDto, "status" | "pause" | "place" | "builderName" | "closesAt" | "template" | "demo">, step: Pick<StepDto, "daily" | "kind">, startsLeft: number | undefined, now = Date.now()): string {
   const daily = step.daily || step.kind === "daily_open";
-  const over = c.status !== "live" || (c.closesAt && Date.parse(c.closesAt) <= now && !(c.template === "play_pass" && daily));
+  const over = c.status !== "live" || (c.closesAt && Date.parse(c.closesAt) <= now && !isPlayRun(c));
   if (over) return "The campaign has ended, so you cannot start it again.";
   // Daily steps they began go on for a tester the builder blocked.
   if (c.place?.state === "blocked" && !daily) return `${c.builderName} takes no new steps from you, so you cannot start it again.`;

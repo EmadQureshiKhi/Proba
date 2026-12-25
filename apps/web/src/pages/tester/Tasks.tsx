@@ -14,7 +14,8 @@ import { PageHead } from "../../ui/PageHead";
 import { Banner, EmptyState, ErrorState, Skeleton } from "../../ui/States";
 import { CampaignTags } from "../builder/parts";
 import { PausedNote, StoppedNote } from "./AppProblem";
-import { PlaceNote } from "./PlaceNote";
+import { PlaceNote, lostText } from "./PlaceNote";
+import { PlayNote } from "./PlayNote";
 import { handsInLate } from "./late";
 
 type Entry = TaskFeedDetailDto["campaigns"][number];
@@ -33,6 +34,10 @@ const BLOCKED: Record<NonNullable<StepEntry["blocked"]>, string> = {
   blocked: "Closed to you",
   too_many_open: `${MAX_OPEN_STEPS} steps running`,
   try_later: "Wait a day",
+  email: "Account needed",
+  not_added: "Builder's turn",
+  earlier: "After step 1",
+  earlier_rejected: "Closed",
 };
 
 export function Tasks() {
@@ -76,12 +81,11 @@ export function Tasks() {
         ) : (
           <>
             {state.data.campaigns.map((e) => (
-              <CampaignTasks key={e.campaign.id} e={e} nextId={next?.step.id ?? null} />
+              <CampaignTasks key={e.campaign.id} e={e} nextId={next?.step.id ?? null} reload={res.reload} />
             ))}
             {state.data.lost?.map((l) => (
               <Banner key={l.campaignId} tone="info" icon="users" title={`Your place in ${l.title} went to somebody else`}>
-                Nothing was handed in for a day, so the next tester took it.{" "}
-                <Link to={`/c/${l.slug}`}>{l.slotsLeft > 0 ? "A place is free: join again" : "Look at the campaign"}</Link>
+                {lostText(l)} <Link to={l.final ? "/campaigns" : `/c/${l.slug}`}>{l.final ? "Find another campaign" : l.slotsLeft > 0 ? "A place is free: join again" : "Look at the campaign"}</Link>
               </Banner>
             ))}
           </>
@@ -91,7 +95,7 @@ export function Tasks() {
   );
 }
 
-function CampaignTasks({ e, nextId }: { e: Entry; nextId: string | null }) {
+function CampaignTasks({ e, nextId, reload }: { e: Entry; nextId: string | null; reload: () => Promise<void> }) {
   const c = e.campaign;
   const open = e.steps.filter((s) => !s.blocked).length;
   return (
@@ -103,14 +107,14 @@ function CampaignTasks({ e, nextId }: { e: Entry; nextId: string | null }) {
             <Link to={`/c/${c.slug}`}>{c.title}</Link>
           </h2>
         </div>
-        <span className="task-group-count">{open === 0 ? "Nothing to do right now" : open === 1 ? "1 step open" : `${open} steps open`}</span>
+        <span className="task-group-count">{open === 0 ? (e.steps.some((s) => s.blocked === "email") ? "Waiting for your Google account" : "Nothing to do right now") : open === 1 ? "1 step open" : `${open} steps open`}</span>
       </div>
       <div className="row task-group-tags">
         <CampaignTags c={c} />
       </div>
       <StoppedNote c={c} />
       <PausedNote c={c} />
-      <PlaceNote c={c} />
+      {e.play && c.place?.state !== "blocked" ? <PlayNote c={c} play={e.play} onChange={reload} /> : <PlaceNote c={c} />}
       <ul className="card tp-list">
         {e.steps.map((s) => (
           <TaskRow key={s.step.id} s={s} campaignId={c.id} rate={c.ckbUsdRate} isNext={s.step.id === nextId} late={handsInLate(c, s)} />
@@ -134,7 +138,7 @@ function TaskRow({ s, campaignId, rate, isNext, late }: { s: StepEntry; campaign
       </span>
       <div className="task-main">
         <div className="task-title">
-          <span className="truncate">{s.step.title}</span>
+          <span className="task-name">{s.step.title}</span>
           {isNext ? <span className="task-next">Next</span> : null}
         </div>
         <div className="task-meta">

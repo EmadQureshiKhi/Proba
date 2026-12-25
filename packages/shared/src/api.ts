@@ -430,7 +430,7 @@ export interface TaskFeedDto {
       remaining: number;
       activeClaim: ClaimDto | null;
       /** Why the step cannot be started now, if it cannot. */
-      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries" | "paused" | "blocked" | "too_many_open" | "try_later";
+      blocked: null | "campaign_full" | "not_live" | "budget" | "done" | "wait_next_day" | "ended" | "no_target" | "no_tries" | "paused" | "blocked" | "too_many_open" | "try_later" | "email" | "not_added" | "earlier" | "earlier_rejected";
       nextOccurrenceKey: string | null;
     }>;
   }>;

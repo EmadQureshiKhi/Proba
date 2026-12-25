@@ -18,6 +18,7 @@ import {
 } from "@proba/shared";
 import { createHarness, type Harness } from "./harness.js";
 import { fakeInvoice, newPreimage } from "../src/fiber/fake-hub.js";
+import { sql } from "../src/db/index.js";
 import { registerNode } from "../src/services/nodes.js";
 import { campaignRoutes } from "../src/http/routes/campaigns.js";
 import { testerRoutes } from "../src/http/routes/tester.js";
@@ -226,3 +227,19 @@ export async function recordAndSubmit(
 }
 
 export const BUG_FORM = { title: "Checkout freezes", steps: "Open cart, tap pay twice", expected: "One payment", actual: "App freezes", device: "Pixel 7, Chrome 131" };
+
+/**
+ * Let `ms` pass for a campaign: everything that has happened in it, and every deadline, moves that far into the past. What
+ * the app asks the clock then is what it would ask on that day.
+ */
+export async function passTime(h: Harness, campaignId: string, ms: number): Promise<void> {
+  const back = sql`make_interval(secs => ${ms / 1000}::float8)`;
+  const move = (columns: string[]) => sql.join(columns.map((c) => sql`${sql.ref(c)} = ${sql.ref(c)} - ${back}`));
+  const mine = sql`(SELECT id FROM enrollment WHERE campaign_id = ${campaignId})`;
+  await sql`UPDATE campaign SET ${move(["published_at", "closes_at", "paused_at"])} WHERE id = ${campaignId}`.execute(h.db);
+  await sql`UPDATE campaign_pause SET ${move(["started_at", "ended_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
+  await sql`UPDATE enrollment SET ${move(["created_at", "active_since", "released_at", "email_at", "added_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
+  await sql`UPDATE claim SET ${move(["created_at", "started_at", "expires_at"])} WHERE enrollment_id IN ${mine}`.execute(h.db);
+  await sql`UPDATE submission SET ${move(["created_at", "decided_at", "review_due_at", "appeal_until"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
+  await sql`UPDATE tranche SET ${move(["created_at", "received_at", "settle_deadline_at", "tlc_expiry_at", "settle_requested_at", "settled_at"])} WHERE campaign_id = ${campaignId}`.execute(h.db);
+}

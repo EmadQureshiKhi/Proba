@@ -1,4 +1,4 @@
-import { tooFewApproved, type PublicCampaignDto } from "@proba/shared";
+import { PLAY_DAYS, TEMPLATES, isPlayRun, tooFewApproved, usdToShannons, type PublicCampaignDto } from "@proba/shared";
 import { stepFacts, stepSummary } from "../../lib/step-facts";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -8,7 +8,8 @@ import { useResource } from "../../api/useResource";
 import { useAuth } from "../../auth/AuthProvider";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
-import { fmtWhen, plural, toBig } from "../../lib/format";
+import { fmtUsd, fmtWhen, plural, toBig } from "../../lib/format";
+import { lostText } from "./PlaceNote";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { Badge } from "../../ui/Status";
@@ -57,7 +58,9 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
   const [error, setError] = useState<string | null>(null);
   const [full, setFull] = useState(c.slotsLeft <= 0);
   const autoJoin = useRef(false);
-  const total = c.steps.reduce((a, s) => a + toBig(s.payoutShannons) * BigInt(s.maxPerTester), 0n);
+  const play = isPlayRun(c);
+  const bonusUsd = TEMPLATES[c.template].completionBonusUsd ?? 0;
+  const total = c.steps.reduce((a, s) => a + toBig(s.payoutShannons) * BigInt(s.maxPerTester), 0n) + usdToShannons(bonusUsd, c.ckbUsdRate);
   const isTester = me?.account.role === "tester";
   // Between its last minute and the job that closes it, a campaign takes nobody new either.
   const over = c.status === "live" && Boolean(c.closesAt) && Date.parse(c.closesAt!) <= Date.now();
@@ -91,7 +94,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     next.delete("join");
     setParams(next, { replace: true });
     if (c.enrolled) navigate(`/c/${c.slug}/welcome`, { replace: true });
-    else if (live && !full && !c.pause && !tooFew && place !== "blocked") void join();
+    else if (live && !full && !c.pause && !tooFew && place !== "blocked" && !c.place?.final) void join();
   }, [params, status, isTester]);
 
   let cta: React.ReactNode;
@@ -114,13 +117,19 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         Closed to you
       </button>
     );
+  } else if (c.place?.final) {
+    cta = (
+      <Link to="/campaigns" className="btn btn-lg btn-block">
+        Find another campaign
+      </Link>
+    );
   } else if (full) {
     cta = (
       <div className="stack stack-2">
         <button type="button" className="btn btn-lg btn-block" disabled>
           Campaign full
         </button>
-        <p className="small ink-2 center-text">Every place is taken. A place nobody uses for a day opens again, so look back later.</p>
+        <p className="small ink-2 center-text">Every place is taken. A place nobody uses opens again, so look back later.</p>
       </div>
     );
   } else if (c.pause) {
@@ -150,7 +159,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     cta = (
       <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => void join()} disabled={busy}>
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
-        {place === "released" ? "Take a place again" : "Join and start step 1"}
+        {place === "released" ? "Take a place again" : play ? "Join the test" : "Join and start step 1"}
       </button>
     );
   } else {
@@ -212,7 +221,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       ) : place === "released" && live ? (
         <div className="campaign-paused">
           <Banner tone="info" icon="users" title="Your place went to somebody else">
-            Nothing was handed in for a day, so the next tester took it. {full ? "When a place is free again, you can take it here." : "There is a place free now."}
+            {lostText({ final: c.place?.final })} {c.place?.final ? null : full ? "When a place is free again, you can take it here." : "There is a place free now."}
           </Banner>
         </div>
       ) : null}
@@ -235,7 +244,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
             <div className="progress" aria-hidden="true">
               <span style={{ width: `${slotsPct}%` }} />
             </div>
-            {live && c.closesAt && !c.pause ? <span className="small ink-2">Open until {fmtWhen(c.closesAt)}</span> : null}
+            {live && c.closesAt && !c.pause ? <span className="small ink-2">{play ? "Join until" : "Open until"} {fmtWhen(c.closesAt)}</span> : null}
           </div>
         </section>
 
@@ -304,7 +313,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
           </h2>
           <ul className="needs-list small">
             <li>
-              <Icon name="monitor" size={16} /> {youNeed(c.steps)}
+              <Icon name={play ? "phone" : "monitor"} size={16} /> {play ? "An Android phone with a Google account. The builder sees that address, to add you to the test." : youNeed(c.steps)}
             </li>
             <li>
               <Icon name="fingerprint" size={16} /> A passkey on this device. It also unlocks the wallet Proba sets up for you.
@@ -315,8 +324,13 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
               </li>
             ) : null}
             <li>
-              <Icon name="clock" size={16} /> A first step within a day of joining. After a day without one, your place can go to somebody else.
+              <Icon name="clock" size={16} /> {play ? `A few minutes a day for ${PLAY_DAYS} days in a row. After three days without a hand-in, your place can go to somebody else.` : "A first step within a day of joining. After a day without one, your place can go to somebody else."}
             </li>
+            {play ? (
+              <li>
+                <Icon name="award" size={16} /> {fmtUsd(bonusUsd)} more after your {PLAY_DAYS}th day, when you came every day.
+              </li>
+            ) : null}
             <li>
               <Icon name="shield" size={16} /> Nothing here asks for a rating, a review, a follow or a public install.
             </li>
@@ -324,7 +338,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         </section>
 
         {/* Pin the call to action on phones only when there is something to do. */}
-        <div className={`campaign-cta${live && !full && !c.pause && !tooFew && place !== "blocked" && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
+        <div className={`campaign-cta${live && !full && !c.pause && !tooFew && place !== "blocked" && !c.place?.final && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
           {error ? <div className="form-error">{error}</div> : null}
           {cta}
         </div>

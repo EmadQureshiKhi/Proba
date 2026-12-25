@@ -16,6 +16,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - Places, running steps and accounts per browser have limits, and builders see each tester's record and can stop taking steps from somebody ([your testers](builders.md#your-testers)).
 - Testers find open campaigns on a public list with filters and tags; builders choose who can find theirs and how many approved steps a new tester needs, and anybody can report one ([who can find and join it](builders.md#who-can-find-and-join-it)).
 - Testers can ask to hear about new campaigns that match their filters.
+- A Google Play closed test runs over its real 14 days: testers give their Google account, the builder adds it to the test, and each day is a screenshot and a line of text that the builder approves ([a Google Play closed test](builders.md#a-google-play-closed-test)).
 - On testnet Proba keeps practice campaigns of its own open, marked "Practice": a server job funds them from Proba's node with real holds, and opens the next one when one is full or over.
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
@@ -25,8 +26,8 @@ Only two parts stand in for something else: the Play daily-open check and the de
 Everything else below is real and runs on Fiber testnet; it is labelled so nobody mistakes it for a production setup.
 
 - **Dollar prices.** Prices are shown in dollars and paid in testnet CKB at a rate frozen per campaign.
-- **Play daily-open check.** It runs in demo mode, labelled "Play check in demo mode" in the UI: the server signs the daily attestation that a Play Integrity token from the builder's Android app provides in production.
-  It runs on testnet only: on mainnet a Play pass asks for a screenshot of the app every day, and the builder looks at it.
+- **Play daily-open check.** On the demo clock a day is over in 24 seconds, so the daily open is confirmed by the server and labelled "Play check in demo mode".
+  On the real clock, on testnet and on mainnet, each day is a screenshot of the app that the builder looks at.
 - **Demo clock.** Demo campaigns run on a labelled fast clock (1 s = 1 h) so 48-hour review timeouts and 14-day Play tests fit in a demo.
   Recording and upload windows keep real-time minimums.
 - **Sample merchant.** The app under test in the demo campaign is Proba's own fnn node and a static sample shop page, labelled "Sample merchant" and "Sample shop".
