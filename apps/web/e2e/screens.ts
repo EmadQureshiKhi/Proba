@@ -43,6 +43,9 @@ const SHOTS: Shot[] = [
   // Phase 8: the public list, tags, who can find a campaign, reports and operators.
   { name: "market", persona: "guest", path: "/campaigns" },
   { name: "market-tester", persona: "tester", path: "/campaigns" },
+  { name: "tester-overview", persona: "tester", path: "/overview" },
+  { name: "tester-overview-fresh", persona: "fresh", path: "/overview" },
+  { name: "card-needs-record", persona: "tester", path: "/c/coinflow-cashback-b2m9" },
   { name: "market-filtered", persona: "guest", path: "/campaigns?group=blockchain&tag=ckb&proof=link&device=phone&min=1&sort=pay" },
   { name: "market-nothing", persona: "guest", path: "/campaigns?q=submarine" },
   {

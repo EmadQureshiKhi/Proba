@@ -61,6 +61,7 @@ import {
   type ReportProblemBody,
   type TaskBlockedReason,
   type TaskFeedDetailDto,
+  tooFewApproved,
 } from "@proba/shared";
 import { publish } from "./bus";
 import { decideTag, market, openReports, opsCampaigns, ownTags, pickTags, report, settleReports, tagsOf } from "./market";
@@ -186,6 +187,7 @@ function baseDto(c: MCampaign): CampaignDto {
     closesAt: c.closesAt ?? null,
     pause: c.status === "live" ? (c.pause ?? null) : null,
     tags: tagsOf(c),
+    minApproved: c.minApproved ?? 0,
     stopped: c.stopped ?? null,
   };
 }
@@ -205,6 +207,7 @@ function publicDto(c: MCampaign): PublicCampaignDto {
     fundedUsd: shannonsToUsd(BigInt(b.lockedShannons) + BigInt(b.settledShannons), c.ckbUsdRate),
     enrolled: me ? c.enrolled.includes(me.id) : false,
     place: me?.role === "tester" ? placeOf(c, me.id) : null,
+    viewerApproved: c.minApproved && me?.role === "tester" ? trackRecord(me.id).approved : null,
   };
 }
 /** Accepted answers and codes stay with the builder. */
@@ -622,6 +625,7 @@ route("POST", "/api/campaigns", (req) => {
     tranches: [],
     enrolled: [],
     listed: body.listed ?? false,
+    minApproved: body.minApproved ?? 0,
     tags,
   };
   db().campaigns.push(c);
@@ -630,14 +634,15 @@ route("POST", "/api/campaigns", (req) => {
 route("GET", "/api/campaigns/:id", (_r, p) => builderDto(ownCampaign(p.id!)));
 route("PATCH", "/api/campaigns/:id", (req, p) => {
   const c = ownCampaign(p.id!);
-  const b = req.body as Partial<{ listed: boolean; tags: string[]; title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; durationDays: number; steps: StepInput[] }>;
+  const b = req.body as Partial<{ listed: boolean; tags: string[]; minApproved: number; title: string; appUrl: string; appNodePubkey: string; testers: number; demoClock: boolean; durationDays: number; steps: StepInput[] }>;
   if (c.status !== "draft" && c.status !== "live" && c.status !== "funding") throw new MockHttpError(409, "not_draft", "This campaign can no longer be edited.");
   // Who can find it has nothing to do with the locked budget.
-  if (c.status === "funding" && Object.keys(b).some((k) => k !== "listed" && k !== "tags")) throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
+  if (c.status === "funding" && Object.keys(b).some((k) => k !== "listed" && k !== "tags" && k !== "minApproved")) throw new MockHttpError(409, "funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
   const tags = b.tags ? pickTags(b.tags, refuse) : (c.tags ?? []);
   const listed = b.listed ?? Boolean(c.listed);
-  if (listed !== Boolean(c.listed) || tags.join() !== (c.tags ?? []).join()) {
-    Object.assign(c, { listed, tags });
+  const minApproved = b.minApproved ?? c.minApproved ?? 0;
+  if (listed !== Boolean(c.listed) || minApproved !== (c.minApproved ?? 0) || tags.join() !== (c.tags ?? []).join()) {
+    Object.assign(c, { listed, tags, minApproved });
     if (c.hidden) c.changedAt = new Date().toISOString();
     if (c.status === "live") emitCampaign(c);
   }
@@ -1012,6 +1017,8 @@ route("POST", "/api/campaigns/:id/enroll", (_r, p) => {
   if (isBlocked(c.builderId, a.id)) throw conflict("blocked", "This builder does not take you as a tester. Other campaigns are open to you.");
   if (c.status !== "live") throw bad("not_live", "This campaign is not live.");
   if (c.pause) throw conflict("paused", "This campaign is paused. Come back a little later.");
+  const tooFew = c.gone?.[a.id] ? null : tooFewApproved(c.minApproved ?? 0, trackRecord(a.id).approved);
+  if (tooFew) throw conflict("too_few_approved", tooFew);
   if (!makeRoom(c)) throw new MockHttpError(409, "campaign_full", "Campaign full.");
   join(c, a.id);
   emitCampaign(c);

@@ -73,6 +73,7 @@ export interface MCampaign {
   /** On the public list, its tags as slugs, and what an operator decided. */
   listed?: boolean;
   tags?: string[];
+  minApproved?: number;
   hidden?: { at: string; note: string } | null;
   changedAt?: string | null;
   stopped?: { at: string; note: string } | null;
@@ -111,7 +112,7 @@ export interface MDB {
   ledger: { seq: number; hash: string };
 }
 
-export const DB_VERSION = 13;
+export const DB_VERSION = 14;
 const KEY = "proba-mock-db";
 
 export const IDS = {
@@ -910,6 +911,7 @@ function otherCampaigns(now: number, testerIds: string[]): MCampaign[] {
       joined: 6,
       hoursAgo: 2,
       days: 7,
+      more: { minApproved: 3 },
       steps: [
         own("Create a wallet", "Install the test build and create a wallet. Record until you see your address.", 0.6, "phone", [{ id: "p1", type: "recording", label: "From the first screen to your address", minS: 30, maxS: 300, voice: false }], "The recording ends on a screen with a new address."),
         own("Send 1 CKB to yourself", "Send a small amount to your own address and open the transaction.", 1.4, "phone", [{ id: "p1", type: "link", label: "The transaction in the explorer", host: "explorer.nervos.org" }, text("What was unclear?")], "The transaction exists and the answer names a screen."),
@@ -961,6 +963,7 @@ function otherCampaigns(now: number, testerIds: string[]): MCampaign[] {
       joined: 4,
       hoursAgo: 5,
       days: 7,
+      more: { minApproved: 25 },
       steps: [own("Connect your wallet", "Connect the wallet you use most and claim the cashback.", 3, "any", [{ id: "p1", type: "screenshot", label: "Your balance after connecting", min: 1, max: 1, showCode: false }], "The picture shows a balance.")],
     }),
     seedOf({

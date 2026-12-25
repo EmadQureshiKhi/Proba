@@ -1917,6 +1917,25 @@
 .overview-list a.strong:hover {
   text-decoration: underline;
 }
+.record-figures {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0;
+}
+.record-figures > div + div {
+  padding-left: var(--s4);
+  border-left: 1px solid var(--line);
+}
+.record-figures dt {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+.record-figures dd {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .ok-icon {
   color: var(--settled);
   flex: none;

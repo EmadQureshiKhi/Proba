@@ -29,6 +29,14 @@ export interface TrackRecordDto {
   since: string;
 }
 
+/** The approved steps a builder can ask new testers to have. 0: everybody can join. */
+export const MIN_APPROVED = [0, 1, 3, 5, 10, 25] as const;
+export const MinApproved = z.number().int().refine((n) => (MIN_APPROVED as readonly number[]).includes(n), `Choose one of ${MIN_APPROVED.join(", ")}.`);
+
+/** Why this tester cannot join, in the same words everywhere; null when they can. */
+export const tooFewApproved = (asked: number, have: number): string | null =>
+  have >= asked ? null : `This builder asks for ${asked === 1 ? "an approved step" : `${asked} approved steps`} on Proba, and you have ${have === 0 ? "none yet" : `${have} so far`}. Campaigns open to everybody count towards it.`;
+
 /** Hints, never proof: families, offices and phone networks share addresses, and people share computers. */
 export interface TesterFlagsDto {
   /** Other testers of this campaign seen in the same browser. */

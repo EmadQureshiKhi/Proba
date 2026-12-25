@@ -104,7 +104,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     setServerError(problem);
     if (problem) return;
     // Unchanged: nothing to save, and a funded campaign keeps its holds.
-    if (campaignId && !termsChanged && !listingChange(initial, { listed: draft.listed, tags })) {
+    if (campaignId && !termsChanged && !listingChange(initial, { ...draft, tags })) {
       navigate(live ? `/build/${campaignId}` : `/build/${campaignId}/fund`);
       return;
     }
@@ -119,11 +119,11 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
     setBusy(true);
     try {
       const { tags } = withTyped(draft.tags, typedTag.current);
-      const { listed, tags: _tags, ...terms } = draftToBody(draft);
+      const { listed, tags: _tags, minApproved, ...terms } = draftToBody(draft);
       // Only what this page changed: who can find it may have changed elsewhere since, and does not touch a locked budget.
-      const listing = listingChange(initial, { listed: draft.listed, tags });
+      const listing = listingChange(initial, { ...draft, tags });
       const patch = { ...(funded && !termsChanged ? {} : terms), ...listing, template: undefined };
-      const saved = campaignId ? await api.update(campaignId, patch as never) : await api.create({ ...terms, listed, tags });
+      const saved = campaignId ? await api.update(campaignId, patch as never) : await api.create({ ...terms, listed, tags, minApproved });
       navigate(live ? `/build/${saved.id}?saved=1` : `/build/${saved.id}/fund`);
     } catch (err) {
       setServerError(errorMessage(err));
@@ -162,7 +162,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
           )
         }
       >
-        <p>{live ? "Testers already see this campaign. You can reword the title and the steps, and change who can find it; prices, steps and places stay as testers joined them." : "Point it at your app, check the steps and prices, then lock the budget on the next screen."}</p>
+        <p>{live ? "Testers already see this campaign. You can reword the title and the steps, and change who can find and join it; prices, steps and places stay as testers joined them." : "Point it at your app, check the steps and prices, then lock the budget on the next screen."}</p>
       </PageHead>
 
       <form className="split split-wide" onSubmit={onSubmit} noValidate>
@@ -173,7 +173,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
             </Banner>
           ) : funded && campaign ? (
             <Banner tone="info" icon="lock" title={`Your budget is locked in ${holdsOf(campaign).open === 1 ? "a hold" : `${holdsOf(campaign).open} holds`}`}>
-              Change a step, a price or a place and save, and Proba cancels those holds first; {holdsOf(campaign).onChain ? "their channel closed, so the money comes back to your wallet on chain when they run out" : "the money goes straight back to your wallet"}. Then you lock the new budget on the next screen. Who can find the campaign can change without that.
+              Change a step, a price or a place and save, and Proba cancels those holds first; {holdsOf(campaign).onChain ? "their channel closed, so the money comes back to your wallet on chain when they run out" : "the money goes straight back to your wallet"}. Then you lock the new budget on the next screen. Who can find and join the campaign can change without that.
             </Banner>
           ) : null}
           {submitted && errorCount > 0 ? (
@@ -243,7 +243,7 @@ function Editor({ initial, campaign }: { initial: Draft; campaign?: BuilderCampa
           <section className="card" aria-labelledby="listing-h">
             <div className="panel-head">
               <h2 id="listing-h" className="panel-label">
-                Who can find it
+                Who can find and join it
               </h2>
             </div>
             <div className="panel-body">

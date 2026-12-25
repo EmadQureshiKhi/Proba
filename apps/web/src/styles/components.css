@@ -996,6 +996,9 @@
   padding: var(--s4) var(--s5);
   border-top: 1px solid var(--line);
   background: var(--surface-foot);
+  /* In reach however long the dialog is. */
+  position: sticky;
+  bottom: 0;
 }
 @media (max-width: 560px) {
   .dialog-actions {

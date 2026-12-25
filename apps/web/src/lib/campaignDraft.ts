@@ -48,8 +48,13 @@ export interface Draft {
   /** On the public list, or only by its link. */
   listed: boolean;
   tags: string[];
+  /** Approved steps a new tester must have. */
+  minApproved: number;
   steps: DraftStep[];
 }
+
+/** Who can find it and join it: no part of what the budget pays for. */
+export type DraftListing = Pick<Draft, "listed" | "tags" | "minApproved">;
 
 /** What the draft cannot tell by itself. */
 export interface DraftContext {
@@ -60,7 +65,7 @@ export interface DraftContext {
 export type DraftAction =
   | { type: "field"; field: "title" | "appUrl" | "appNodePubkey" | "testers" | "durationDays"; value: string }
   | { type: "demoClock"; value: boolean }
-  | { type: "listing"; patch: Partial<Pick<Draft, "listed" | "tags">> }
+  | { type: "listing"; patch: Partial<DraftListing> }
   | { type: "step"; key: string; patch: Partial<Omit<DraftStep, "key" | "kind">> }
   | { type: "custom"; key: string; patch: Partial<DraftCustom> }
   | { type: "customize"; key: string }
@@ -84,6 +89,7 @@ export function draftFromTemplate(id: TemplateId, rules: Network = RULES): Draft
     durationDays: String(t.durationDays),
     listed: true,
     tags: id === "play_pass" ? ["Google Play", "Android"] : [],
+    minApproved: 0,
     steps:
       id === "custom"
         ? [newStep("custom")]
@@ -111,6 +117,7 @@ export function draftFromCampaign(c: CampaignDto & Pick<BuilderCampaignDto, "lis
     durationDays: String(c.durationDays ?? TEMPLATES[c.template].durationDays),
     listed: Boolean(c.listed),
     tags: c.tags?.map((t) => t.label) ?? [],
+    minApproved: c.minApproved ?? 0,
     steps: c.steps.map(stepFromDto),
   };
 }
@@ -276,6 +283,7 @@ export function draftToBody(d: Draft): CreateCampaignBody {
     demoClock: d.demoClock,
     listed: d.listed,
     tags: d.tags,
+    minApproved: d.minApproved,
     ...(d.template === "custom" ? { durationDays: Number(d.durationDays) } : {}),
     steps: d.steps.map((s) => ({
       kind: s.kind,
@@ -289,18 +297,19 @@ export function draftToBody(d: Draft): CreateCampaignBody {
   };
 }
 
-/** What changed about who can find it since the editor opened, or null. */
-export function listingChange(from: Pick<Draft, "listed" | "tags">, to: Pick<Draft, "listed" | "tags">): Partial<Pick<Draft, "listed" | "tags">> | null {
+/** What changed about who can find and join it since the editor opened, or null. */
+export function listingChange(from: DraftListing, to: DraftListing): Partial<DraftListing> | null {
   const change = {
     ...(from.listed !== to.listed ? { listed: to.listed } : {}),
     ...(from.tags.join("\n") !== to.tags.join("\n") ? { tags: to.tags } : {}),
+    ...(from.minApproved !== to.minApproved ? { minApproved: to.minApproved } : {}),
   };
   return Object.keys(change).length ? change : null;
 }
 
 /** The same without who can find it, which is no part of what the budget pays for. */
 export function draftTerms(d: Draft): string {
-  const { listed: _listed, tags: _tags, ...terms } = draftToBody(d);
+  const { listed: _listed, tags: _tags, minApproved: _min, ...terms } = draftToBody(d);
   return JSON.stringify(terms);
 }
 

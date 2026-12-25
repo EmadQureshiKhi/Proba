@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { customEvidenceSha256, type BuilderCampaignDto, type CampaignTesterDto, type ClaimDto, type CreateCampaignBody, type PublicCampaignDto, type ReportDto, type StepInput, type SubmissionDetailDto, type TaskFeedDetailDto, type TrackRecordDto } from "@proba/shared";
-import { call, claim, enroll, errorCode, fakeWebm, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type TestEnv, type Tester, type User } from "./fixtures.js";
+import { customEvidenceSha256, type BuilderCampaignDto, type CampaignTesterDto, type ClaimDto, type CreateCampaignBody, type MarketDto, type PublicCampaignDto, type ReportDto, type StepInput, type SubmissionDetailDto, type TaskFeedDetailDto, type TrackRecordDto } from "@proba/shared";
+import { call, claim, createDraft, enroll, errorCode, fakeWebm, fund, liveCampaign, makeTester, recordAndSubmit, setup, stepOf, testerInvoice, upload, type TestEnv, type Tester, type User } from "./fixtures.js";
 import { campaignBudget } from "../src/services/budget.js";
 import { networkKey } from "../src/services/testers.js";
 import { runEvidenceRetention } from "../src/workers/evidence-retention.js";
@@ -643,3 +643,69 @@ describe("what is kept", () => {
   });
 });
 
+describe("a builder who asks for a record", () => {
+  const approve = async (t: Tester, c: BuilderCampaignDto, kind: "first_run" | "think_aloud" = "first_run") => {
+    const s = await recordAndSubmit(env.h, t, c, stepOf(c, kind), kind === "think_aloud" ? { durationS: 400 } : {});
+    expect((await call(env.h, "POST", `/api/submissions/${s.res.body.id}/approve`, { user: builder })).status).toBe(200);
+  };
+
+  it("takes only testers who have it, and tells the others what is missing", async () => {
+    const [open, picky] = [await small(9), await small(9, { minApproved: 1, listed: true, tags: ["picky-one"] })];
+    const t = await makeTester(env.h);
+    expect(picky.minApproved).toBe(1);
+    expect(await card(picky)).toMatchObject({ minApproved: 1, viewerApproved: null });
+    expect(await card(picky, t)).toMatchObject({ viewerApproved: 0, enrolled: false });
+    expect((await card(open, t)).viewerApproved).toBeNull();
+    const no = await join(t, picky.id);
+    expect([no.status, errorCode(no)]).toEqual([409, "too_few_approved"]);
+    expect(no.raw).toContain("asks for an approved step on Proba, and you have none yet");
+    const list = async (q: string) => (await call<MarketDto>(env.h, "GET", `/api/market?tag=picky-one${q}`, { user: t })).body;
+    expect((await list("")).campaigns).toEqual([expect.objectContaining({ id: picky.id, minApproved: 1, fits: false })]);
+    expect((await list("&for=me")).total).toBe(0);
+
+    await enroll(env.h, t, open.id);
+    await approve(t, open);
+    expect((await card(picky, t)).viewerApproved).toBe(1);
+    expect((await list("&for=me")).campaigns).toEqual([expect.objectContaining({ id: picky.id, fits: true })]);
+    expect((await join(t, picky.id)).status).toBe(201);
+  });
+
+  it("can change it while the campaign is live, and whoever joined before stays", async () => {
+    const c = await small(9);
+    const t = await joined(c);
+    const change = (body: unknown) => call<BuilderCampaignDto>(env.h, "PATCH", `/api/campaigns/${c.id}`, { user: builder, body });
+    expect((await change({ minApproved: 5 })).body.minApproved).toBe(5);
+    expect((await join(t, c.id)).status).toBe(200);
+    expect(errorCode(await join(await makeTester(env.h), c.id))).toBe("too_few_approved");
+    // They lost their place, but not their terms.
+    await db().updateTable("enrollment").set({ status: "released", released_at: new Date() }).where("campaign_id", "=", c.id).where("tester_id", "=", t.accountId).execute();
+    expect((await join(t, c.id)).status).toBe(201);
+    for (const bad of [2, -1, 1.5, "3"]) expect((await change({ minApproved: bad })).status).toBe(400);
+    expect((await change({ minApproved: 0 })).body.minApproved).toBe(0);
+    expect((await join(await makeTester(env.h), c.id)).status).toBe(201);
+    const said = await db().selectFrom("ledger_event").select("data").where("campaign_id", "=", c.id).where("type", "=", "campaign.listing").orderBy("seq").execute();
+    expect(said.map((l) => (l.data as { minApproved: number }).minApproved)).toEqual([5, 0]);
+  });
+
+  it("changes it without touching a locked budget", async () => {
+    const draft = await createDraft(env.h, builder);
+    await fund(env.h, draft.id);
+    const r = await call<BuilderCampaignDto>(env.h, "PATCH", `/api/campaigns/${draft.id}`, { user: builder, body: { minApproved: 3 } });
+    expect([r.status, r.body.status, r.body.minApproved]).toEqual([200, "funding", 3]);
+  });
+
+  it("counts the same practice step once, however often it was done", async () => {
+    const t = await makeTester(env.h);
+    const rounds = [await small(9), await small(9)];
+    for (const c of rounds) {
+      await enroll(env.h, t, c.id);
+      await approve(t, c);
+    }
+    await approve(t, rounds[0]!, "think_aloud");
+    const record = async () => (await call<TrackRecordDto>(env.h, "GET", "/api/me/record", { user: t })).body;
+    expect(await record()).toMatchObject({ approved: 3, campaigns: 2 });
+    await db().updateTable("campaign").set({ standing_key: "practice", status: "closed" }).where("id", "=", rounds[0]!.id).execute();
+    await db().updateTable("campaign").set({ standing_key: "practice" }).where("id", "=", rounds[1]!.id).execute();
+    expect(await record()).toMatchObject({ approved: 2, campaigns: 1 });
+  });
+});

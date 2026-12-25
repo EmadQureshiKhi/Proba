@@ -1,4 +1,4 @@
-import type { PublicCampaignDto } from "@proba/shared";
+import { tooFewApproved, type PublicCampaignDto } from "@proba/shared";
 import { stepFacts, stepSummary } from "../../lib/step-facts";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -8,7 +8,7 @@ import { useResource } from "../../api/useResource";
 import { useAuth } from "../../auth/AuthProvider";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
-import { fmtWhen, toBig } from "../../lib/format";
+import { fmtWhen, plural, toBig } from "../../lib/format";
 import { Icon } from "../../ui/Icon";
 import { Money } from "../../ui/Money";
 import { Badge } from "../../ui/Status";
@@ -63,6 +63,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
   const over = c.status === "live" && Boolean(c.closesAt) && Date.parse(c.closesAt!) <= Date.now();
   const live = c.status === "live" && !over;
   const place = isTester ? (c.place?.state ?? null) : null;
+  const tooFew = isTester && !place && !c.enrolled ? tooFewApproved(c.minApproved ?? 0, c.viewerApproved ?? 0) : null;
   const slotsPct = Math.round(((c.testerCap - Math.max(0, c.slotsLeft)) / Math.max(1, c.testerCap)) * 100);
 
   async function join() {
@@ -76,7 +77,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       const code = errorCode(err);
       if (code === "campaign_full") setFull(true);
       // Paused, ended or closed to this tester since the page was opened.
-      if (code === "paused" || code === "not_live" || code === "blocked") onEnrolled();
+      if (code === "paused" || code === "not_live" || code === "blocked" || code === "too_few_approved") onEnrolled();
       setError(errorMessage(err));
       setBusy(false);
     }
@@ -90,7 +91,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
     next.delete("join");
     setParams(next, { replace: true });
     if (c.enrolled) navigate(`/c/${c.slug}/welcome`, { replace: true });
-    else if (live && !full && !c.pause && place !== "blocked") void join();
+    else if (live && !full && !c.pause && !tooFew && place !== "blocked") void join();
   }, [params, status, isTester]);
 
   let cta: React.ReactNode;
@@ -127,6 +128,17 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
       <button type="button" className="btn btn-lg btn-block" disabled>
         Paused, nobody can join right now
       </button>
+    );
+  } else if (tooFew) {
+    cta = (
+      <div className="stack stack-2">
+        <button type="button" className="btn btn-lg btn-block" disabled>
+          Needs {plural(c.minApproved!, "approved step")}
+        </button>
+        <p className="small ink-2 center-text">
+          {tooFew} <Link to="/campaigns?for=me">See the ones you can join</Link>.
+        </p>
+      </div>
     );
   } else if (status === "signed_in" && !isTester) {
     cta = (
@@ -297,6 +309,11 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
             <li>
               <Icon name="fingerprint" size={16} /> A passkey on this device. It also unlocks the wallet Proba sets up for you.
             </li>
+            {c.minApproved ? (
+              <li>
+                <Icon name="award" size={16} /> At least {plural(c.minApproved, "approved step")} on Proba, from any campaign.
+              </li>
+            ) : null}
             <li>
               <Icon name="clock" size={16} /> A first step within a day of joining. After a day without one, your place can go to somebody else.
             </li>
@@ -307,7 +324,7 @@ function CardView({ c, onEnrolled }: { c: PublicCampaignDto; onEnrolled: () => v
         </section>
 
         {/* Pin the call to action on phones only when there is something to do. */}
-        <div className={`campaign-cta${live && !full && !c.pause && place !== "blocked" && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
+        <div className={`campaign-cta${live && !full && !c.pause && !tooFew && place !== "blocked" && !(status === "signed_in" && !isTester) ? " sticky-cta" : ""}`}>
           {error ? <div className="form-error">{error}</div> : null}
           {cta}
         </div>

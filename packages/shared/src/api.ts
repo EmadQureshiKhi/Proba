@@ -9,7 +9,7 @@ import { CustomStep, MAX_RECORDING_BYTES, SubmittedProof, type ProofConfig, type
 import type { ConfirmationDto } from "./app-confirm.js";
 import { TEMPLATE_IDS } from "./templates.js";
 import type { Network } from "./network.js";
-import type { PlaceDto } from "./limits.js";
+import { MinApproved, type PlaceDto } from "./limits.js";
 import type { TagDto } from "./tags.js";
 
 // ---------- Auth (passkeys) ----------
@@ -123,6 +123,8 @@ export const CreateCampaignBody = z.object({
   listed: z.boolean().optional(),
   /** What testers search for, as the builder wrote it. At most MAX_TAGS different ones. */
   tags: z.array(z.string().max(60)).max(20).optional(),
+  /** Only testers with this many approved steps can join. 0: everybody. */
+  minApproved: MinApproved.optional(),
 });
 export type CreateCampaignBody = z.infer<typeof CreateCampaignBody>;
 export const UpdateCampaignBody = CreateCampaignBody.partial().omit({ template: true });
@@ -212,6 +214,8 @@ export interface CampaignDto {
   /** Set while the builder has it paused: nobody joins or starts a step, and running steps keep their time. */
   pause?: { since: string; note: string | null; endsAt: string } | null;
   tags?: TagDto[];
+  /** Approved steps a new tester must have. 0 or absent: everybody can join. */
+  minApproved?: number;
   /** Proba closed it, and why. Work handed in is still decided and paid. */
   stopped?: { at: string; note: string } | null;
   steps: StepDto[];
@@ -328,6 +332,8 @@ export interface PublicCampaignDto extends CampaignDto {
   enrolled: boolean;
   /** The viewer's place, once they have joined or were blocked. */
   place?: PlaceDto | null;
+  /** The viewer's approved steps, where the campaign asks for some. Null when no tester is signed in. */
+  viewerApproved?: number | null;
 }
 
 export const CreateClaimBody = z.object({

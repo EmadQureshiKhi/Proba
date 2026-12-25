@@ -11,7 +11,7 @@ import { campaignBudgets } from "./budget.js";
 import { freePlaces, placesOf } from "./places.js";
 import { isSampleMerchant } from "./sample-merchant.js";
 import { tagsNow, tagsOf } from "./tags.js";
-import { blockedBy } from "./testers.js";
+import { approvedSteps, blockedBy } from "./testers.js";
 
 /** More than this many open at once are not all looked at; the newest are. */
 const MOST = 500;
@@ -77,6 +77,8 @@ export async function openCampaigns(db: Db, now: Date): Promise<Listed[]> {
         demo: c.demo,
         sampleMerchant: isSampleMerchant(c.app_node_pubkey),
         joined: false,
+        minApproved: c.min_approved,
+        fits: c.min_approved === 0,
       },
     ];
   });
@@ -116,14 +118,15 @@ function currentList(ctx: Ctx, now: Date): Promise<Listed[]> {
 
 export async function market(ctx: Ctx, q: MarketQuery, viewer: Account | null, now: Date): Promise<MarketDto> {
   const all = await currentList(ctx, now);
-  const [joined, closed] =
+  const [joined, closed, approved] =
     viewer?.role === "tester" && all.length
       ? await Promise.all([
           ctx.db.selectFrom("enrollment").select("campaign_id").where("tester_id", "=", viewer.id).where("status", "=", "active").execute(),
           blockedBy(ctx.db, viewer.id),
+          all.some((c) => c.minApproved) ? approvedSteps(ctx.db, viewer.id) : 0,
         ])
-      : [[], new Set<string>()];
+      : [[], new Set<string>(), 0];
   const mine = new Set(joined.map((r) => r.campaign_id));
-  const seen = all.filter((c) => !closed.has(c.builderId)).map(({ builderId: _hidden, ...c }) => (mine.has(c.id) ? { ...c, joined: true } : c));
+  const seen = all.filter((c) => !closed.has(c.builderId)).map(({ builderId: _hidden, ...c }) => ({ ...c, joined: mine.has(c.id), fits: mine.has(c.id) || approved >= c.minApproved }));
   return marketPage(seen, q.tag ? { ...q, tag: (await tagsNow(ctx.db, tagsAsked(q))).join() } : q);
 }

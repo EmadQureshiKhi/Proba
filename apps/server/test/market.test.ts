@@ -180,7 +180,7 @@ describe("listed or by link only", () => {
     expect(await onList(c)).toBe(true);
     expect((await patch(c, { listed: true, tags: ["Fiber network"] })).status).toBe(200);
     const events = await db().selectFrom("ledger_event").select(["type", "data"]).where("campaign_id", "=", c.id).where("type", "=", "campaign.listing").execute();
-    expect(events.map((e) => e.data)).toEqual([{ listed: true, tags: ["fiber"] }]);
+    expect(events.map((e) => e.data)).toEqual([{ listed: true, tags: ["fiber"], minApproved: 0 }]);
     // Prices stay locked, and then nothing of the request is kept.
     expect(errorCode(await patch(c, { listed: false, testers: 99 }))).toBe("live_locked");
     expect((await own(c)).body.listed).toBe(true);
@@ -313,7 +313,7 @@ describe("the public list", () => {
 describe("filters and sorting", () => {
   const make = (i: number, p: Partial<MarketCampaignDto> = {}): MarketCampaignDto => ({
     id: `id-${String(i).padStart(3, "0")}`, slug: `s-${i}`, title: `Campaign ${i}`, builderName: "Harbor Labs", appHost: "app.example", tags: [], groups: [], publishedAt: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(), closesAt: null,
-    slotsLeft: 1, testerCap: 5, perTesterShannons: "1", ckbUsdRate: 1, perTesterUsd: 1, steps: [{ title: "First run", kind: "first_run" }], proofs: ["recording"], device: "any", demo: false, sampleMerchant: false, joined: false, ...p,
+    slotsLeft: 1, testerCap: 5, perTesterShannons: "1", ckbUsdRate: 1, perTesterUsd: 1, steps: [{ title: "First run", kind: "first_run" }], proofs: ["recording"], device: "any", demo: false, sampleMerchant: false, joined: false, minApproved: 0, fits: true, ...p,
   });
   const q = (v: Record<string, unknown> = {}) => MarketQuery.parse(v);
   const ids = (all: MarketCampaignDto[], v: Record<string, unknown>) => marketPage(all, q(v)).campaigns.map((c) => Number(c.slug.slice(2)));

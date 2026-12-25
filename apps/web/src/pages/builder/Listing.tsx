@@ -1,13 +1,13 @@
 /** Who can find a campaign: on the public list with a few tags, or only with its link. */
-import { MAX_TAGS, MAX_TAG_LENGTH, SUGGESTED_TAGS, tagProblem, tagSlug, toTag, toTags, type BuilderCampaignDto } from "@proba/shared";
+import { MAX_TAGS, MIN_APPROVED, MAX_TAG_LENGTH, SUGGESTED_TAGS, tagProblem, tagSlug, toTag, toTags, type BuilderCampaignDto } from "@proba/shared";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link } from "react-router";
 import { campaigns as api } from "../../api/endpoints";
 import { errorMessage } from "../../api/errors";
-import { toBig } from "../../lib/format";
+import { plural, toBig } from "../../lib/format";
 import { afterPress } from "../../lib/press";
 import { Dialog } from "../../ui/Dialog";
-import { FieldError } from "../../ui/Field";
+import { Field, FieldError } from "../../ui/Field";
 import { Icon } from "../../ui/Icon";
 import { Badge } from "../../ui/Status";
 import { Banner } from "../../ui/States";
@@ -18,6 +18,8 @@ export interface ListingValue {
   listed: boolean;
   /** As the builder wrote them; suggested ones in their own spelling. */
   tags: string[];
+  /** Approved steps a new tester must have. */
+  minApproved: number;
 }
 
 const slugsOf = (tags: string[]) => tags.map((t) => toTag(t).slug);
@@ -70,6 +72,15 @@ export function ListingFields({ value, typed, trouble, onChange }: { value: List
         </div>
       </fieldset>
       <TagInput tags={value.tags} typed={typed} trouble={trouble} onChange={(tags) => onChange({ tags })} />
+      <Field label="Who can join" hint={value.minApproved ? "New testers cannot take a place, so it can take longer to fill." : "Ask for a record when you need testers who have done this before."}>
+        <select className="select" value={value.minApproved} onChange={(e) => onChange({ minApproved: Number(e.target.value) })}>
+          {MIN_APPROVED.map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? "Everybody" : `Testers with at least ${plural(n, "approved step")} on Proba`}
+            </option>
+          ))}
+        </select>
+      </Field>
     </div>
   );
 }
@@ -206,6 +217,7 @@ export function ListingCard({ c, onChange }: { c: BuilderCampaignDto; onChange: 
             "List it, and any tester can join while there is a place free."
           )}
         </p>
+        {c.minApproved ? <p className="small ink-2">Only testers with at least {plural(c.minApproved, "approved step")} on Proba can join.</p> : null}
         {c.tags?.length ? (
           <div className="market-tags">
             {c.tags.map((t) => (
@@ -224,7 +236,7 @@ export function ListingCard({ c, onChange }: { c: BuilderCampaignDto; onChange: 
 }
 
 function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; open: boolean; onClose: () => void; onChange: (c: BuilderCampaignDto) => void }) {
-  const from = (): ListingValue => ({ listed: Boolean(c.listed), tags: c.tags?.map((t) => t.label) ?? [] });
+  const from = (): ListingValue => ({ listed: Boolean(c.listed), tags: c.tags?.map((t) => t.label) ?? [], minApproved: c.minApproved ?? 0 });
   const [value, setValue] = useState<ListingValue>(from);
   const typed = useRef("");
   const [was, setWas] = useState(open);
@@ -248,7 +260,7 @@ function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; 
     if (problem) return setTrouble({ message: problem });
     setBusy(true);
     try {
-      onChange(await api.update(c.id, { listed: value.listed, tags }));
+      onChange(await api.update(c.id, { listed: value.listed, tags, minApproved: value.minApproved }));
       onClose();
       toast(value.listed ? "Saved. Testers can find it." : "Saved. Only the link leads to it now.", "checkCircle");
     } catch (err) {
@@ -261,7 +273,7 @@ function ListingDialog({ c, open, onClose, onChange }: { c: BuilderCampaignDto; 
     <Dialog
       open={open}
       onClose={() => !busy && onClose()}
-      title="Who can find this campaign?"
+      title="Who can find and join it?"
       actions={
         <>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>

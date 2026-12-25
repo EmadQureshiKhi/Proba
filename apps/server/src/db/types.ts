@@ -163,6 +163,10 @@ export interface CampaignTable {
   hidden_at: NullableTimestamp;
   hidden_note: string | null;
   stopped_at: NullableTimestamp;
+  /** 030: approved steps a new tester must have. */
+  min_approved: Generated<number>;
+  /** One of Proba's own practice campaigns, and which. */
+  standing_key: string | null;
   stopped_note: string | null;
 }
 

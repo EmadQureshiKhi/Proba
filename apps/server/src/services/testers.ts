@@ -58,19 +58,23 @@ async function tell(ctx: Ctx, builderId: string, testerId: string): Promise<void
   for (const { id } of rows) ctx.bus.publish({ type: "campaign.updated", campaignId: id });
 }
 
-/** Steps decided for these testers, leaving out campaigns of a builder they share a browser with. */
-export async function trackRecords(db: Db, testerIds: string[]): Promise<Map<string, TrackRecordDto>> {
+/**
+ * Steps decided for these testers, leaving out campaigns of a builder they share a browser with. The same step of Proba's
+ * practice campaigns counts once, however often one was joined. Testers, builders and the check on joining all read this.
+ */
+export async function trackRecords(db: Db | Tx, testerIds: string[]): Promise<Map<string, TrackRecordDto>> {
   if (!testerIds.length) return new Map();
   const [accounts, counts] = await Promise.all([
     db.selectFrom("account").select(["id", "created_at"]).where("id", "in", testerIds).execute(),
     db
       .selectFrom("submission as s")
       .innerJoin("campaign as c", "c.id", "s.campaign_id")
+      .innerJoin("step_def as d", "d.id", "s.step_def_id")
       .select("s.tester_id")
       .select([
-        sql<string>`count(*) FILTER (WHERE s.status = 'approved')`.as("approved"),
+        sql<string>`count(DISTINCT CASE WHEN c.standing_key IS NULL THEN s.id::text ELSE c.standing_key || ' ' || d.position END) FILTER (WHERE s.status = 'approved')`.as("approved"),
         sql<string>`count(*) FILTER (WHERE s.status = 'rejected')`.as("rejected"),
-        sql<string>`count(DISTINCT s.campaign_id) FILTER (WHERE s.status = 'approved')`.as("campaigns"),
+        sql<string>`count(DISTINCT coalesce(c.standing_key, s.campaign_id::text)) FILTER (WHERE s.status = 'approved')`.as("campaigns"),
       ])
       .where("s.tester_id", "in", testerIds)
       .where((eb) => eb.not(sharedBrowser("c.builder_id", "s.tester_id")))
@@ -85,6 +89,8 @@ export async function trackRecords(db: Db, testerIds: string[]): Promise<Map<str
     }),
   );
 }
+
+export const approvedSteps = async (db: Db | Tx, testerId: string): Promise<number> => (await trackRecords(db, [testerId])).get(testerId)?.approved ?? 0;
 
 /** What two addresses of one connection have in common: all of an IPv4 address, the first half of an IPv6 one. */
 export function networkKey(ip: string | null): string | null {

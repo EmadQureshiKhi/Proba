@@ -43,7 +43,7 @@ import { freePlaces, isIdle, placesOf } from "./places.js";
 import { campaignTags, setTags } from "./tags.js";
 import { currentCkbUsdRate } from "./rates.js";
 import { isSampleMerchant } from "./sample-merchant.js";
-import { isBlocked } from "./testers.js";
+import { approvedSteps, isBlocked } from "./testers.js";
 
 /** daily_open occurrences are keyed d1..d14. */
 export const MAX_DAILY_DAYS = 14;
@@ -253,6 +253,7 @@ export async function createCampaign(ctx: Ctx, builderId: string, body: CreateCa
             clock_speed: clockSpeed,
             demo: draft.demo,
             listed: body.listed ?? false,
+            min_approved: body.minApproved ?? 0,
           })
           .returningAll()
           .executeTakeFirstOrThrow();
@@ -339,7 +340,7 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
     if (c.status === "live") return updateWording(tx, c, body);
     if (c.status === "funding") {
       // Who can find it has nothing to do with the locked budget.
-      if (Object.keys(body).every((k) => k === "listed" || k === "tags")) return c;
+      if (Object.keys(body).every((k) => LISTING_FIELDS.includes(k))) return c;
       throw conflict("funding", "Change the budget first: that cancels the holds and makes the campaign editable again.");
     }
     const current = await tx.selectFrom("step_def").selectAll().where("campaign_id", "=", c.id).execute();
@@ -379,16 +380,19 @@ export async function updateCampaign(ctx: Ctx, campaignId: string, raw: unknown)
   });
 }
 
-/** Who can find the campaign, and its tags. No terms testers joined on, so it can change until the campaign closes. */
+const LISTING_FIELDS = ["listed", "tags", "minApproved"];
+
+/** Who can find the campaign and join it. No terms testers joined on, so it can change until the campaign closes. */
 async function updateListing(tx: Tx, c: Campaign, body: UpdateCampaignInput): Promise<Campaign> {
-  if (body.listed === undefined && body.tags === undefined) return c;
+  if (body.listed === undefined && body.tags === undefined && body.minApproved === undefined) return c;
   const before = (await campaignTags(tx, c.id)).tags;
   const tags = body.tags ? await setTags(tx, c.id, body.tags, c.builder_id) : before;
   const listed = body.listed ?? c.listed;
+  const minApproved = body.minApproved ?? c.min_approved;
   const slugs = (list: TagDto[]) => list.map((t) => t.slug);
-  if (listed === c.listed && slugs(tags).join() === slugs(before).join()) return c;
-  if (c.status === "live") await appendLedger(tx, { campaignId: c.id, type: "campaign.listing", refId: c.id, data: { listed, tags: slugs(tags) } });
-  return tx.updateTable("campaign").set({ listed, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
+  if (listed === c.listed && minApproved === c.min_approved && slugs(tags).join() === slugs(before).join()) return c;
+  if (c.status === "live") await appendLedger(tx, { campaignId: c.id, type: "campaign.listing", refId: c.id, data: { listed, tags: slugs(tags), minApproved } });
+  return tx.updateTable("campaign").set({ listed, min_approved: minApproved, updated_at: new Date() }).where("id", "=", c.id).returningAll().executeTakeFirstOrThrow();
 }
 
 const words = (s: StepInput): string => [s.title, s.instructions, ...(s.custom ? [s.custom.doneRule, ...s.custom.proofs.map((p) => p.label)] : [])].join("\n");
@@ -590,8 +594,9 @@ export async function builderCampaignDto(db: Db, c: Campaign, now = new Date()):
   };
 }
 
-export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | null, now = new Date()): Promise<PublicCampaignDto> {
-  const [steps, builder, places, budget, mine, blocked, { tags }] = await Promise.all([
+export async function publicCampaignDto(db: Db, c: Campaign, viewer: Pick<Account, "id" | "role"> | null, now = new Date()): Promise<PublicCampaignDto> {
+  const viewerId = viewer?.id ?? null;
+  const [steps, builder, places, budget, mine, blocked, { tags }, approved] = await Promise.all([
     campaignSteps(db, c.id),
     db.selectFrom("account").select("display_name").where("id", "=", c.builder_id).executeTakeFirstOrThrow(),
     placesOf(db, [c.id], now),
@@ -599,6 +604,7 @@ export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | 
     viewerId ? db.selectFrom("enrollment").select("status").where("campaign_id", "=", c.id).where("tester_id", "=", viewerId).executeTakeFirst() : undefined,
     viewerId ? isBlocked(db, c.builder_id, viewerId) : false,
     campaignTags(db, c.id),
+    c.min_approved && viewer?.role === "tester" ? approvedSteps(db, viewer.id) : null,
   ]);
   const own = places.find((p) => p.testerId === viewerId);
   const keptUntil = own && !own.busy && !blocked && c.status === "live" ? (own.keptUntil?.toISOString() ?? null) : null;
@@ -609,6 +615,7 @@ export async function publicCampaignDto(db: Db, c: Campaign, viewerId: string | 
     slotsLeft: freePlaces(c, places, now),
     fundedUsd: Math.round(shannonsToUsd(budget.funded, Number(c.ckb_usd_rate)) * 100) / 100,
     enrolled: Boolean(own),
+    viewerApproved: approved,
     place: blocked || mine?.status === "removed" ? { state: "blocked", keptUntil: null } : mine ? { state: own ? "held" : "released", keptUntil } : null,
   };
 }

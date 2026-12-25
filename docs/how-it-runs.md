@@ -14,7 +14,7 @@ Everything below runs on CKB testnet unless marked otherwise.
 - An app can confirm a step itself with a signed message from its server; the step is then handed in and approved without the tester being there ([how to connect an app](builders.md#your-app-confirms-it)).
 - Campaigns end by themselves on their last day, and builders can pause them; reminders are real browser notifications ([running a campaign](builders.md#while-your-campaign-runs)).
 - Places, running steps and accounts per browser have limits, and builders see each tester's record and can stop taking steps from somebody ([your testers](builders.md#your-testers)).
-- Testers find open campaigns on a public list with filters and tags; builders choose who can find theirs, and anybody can report one ([who can find it](builders.md#who-can-find-it)).
+- Testers find open campaigns on a public list with filters and tags; builders choose who can find theirs and how many approved steps a new tester needs, and anybody can report one ([who can find and join it](builders.md#who-can-find-and-join-it)).
 - Hold invoices, settlement, cancellation, refunds, the exposure rule, review timeouts, appeals and the campaign closer run as described in [architecture.md](architecture.md).
 
 ## Demo mode (labelled in the app)

@@ -50,7 +50,7 @@ export function testerRoutes(app: FastifyInstance, ctx: Ctx): void {
     const c = await findCampaign(ctx.db, stringParam(req, "slug", "Campaign not found"));
     if (!c) throw notFound("Campaign not found");
     if (!isPublic(c) && viewer?.id !== c.builder_id && viewer?.role !== "operator") throw notFound("Campaign not found");
-    return publicCampaignDto(ctx.db, c, viewer?.id ?? null);
+    return publicCampaignDto(ctx.db, c, viewer);
   });
 
   app.post("/api/campaigns/:id/enroll", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {

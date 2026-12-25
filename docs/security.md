@@ -96,7 +96,7 @@ What each side trusts Proba to do, and how it is checked:
 - One browser brings at most 3 accounts to a campaign on testnet and 1 on mainnet, and an account counts for every browser it was used in.
   Proba knows a browser by a random cookie that scripts cannot read and other sites never get; the server keeps only its hash, and deletes it when the browser has not been seen for 400 days.
 - Builders see hints that two testers share a browser or a network, never the address or the cookie. Addresses noted at joining are deleted 30 days after the campaign closes.
-- The builder's own accounts are counted too: the public report says how many testers used a browser the builder signed in from, and steps from such campaigns do not count towards a tester's record.
+- The builder's own accounts are counted too: the public report says how many testers used a browser the builder signed in from, and steps from such campaigns do not count towards a tester's record, which is also what a builder's minimum is checked against.
 - A builder can stop taking new steps from a tester, in all of their campaigns. Work already handed in is still decided and paid.
 - Anybody can report a campaign, signed in or not. One open report counts per account or address, and a visitor's address is kept only as a hash, for 30 days.
 - Operators can take a campaign off the public list or close it, always with a written reason its builder reads, and each decision is in the campaign's ledger. Closing never takes money from a tester or a builder: work handed in is decided and paid, and the rest of the budget returns.

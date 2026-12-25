@@ -203,6 +203,10 @@
 .market-facts .icon {
   color: var(--ink-3);
 }
+.market-facts .is-missing,
+.market-facts .is-missing .icon {
+  color: var(--locked);
+}
 .market-foot {
   display: flex;
   flex-wrap: wrap;
@@ -230,7 +234,8 @@
   }
   .market-selects {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
   .market-selects .select {
     width: 100%;
@@ -238,7 +243,11 @@
 }
 @media (max-width: 640px) {
   .market-selects {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .market-selects > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   /* One line to swipe through, so the first campaign is on the first screen. */
   .market-groups {

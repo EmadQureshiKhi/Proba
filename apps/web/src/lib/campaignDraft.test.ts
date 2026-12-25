@@ -117,6 +117,9 @@ describe("campaign draft", () => {
     expect(listingChange(d, d)).toBeNull();
     expect(listingChange(d, quiet)).toEqual({ listed: false, tags: ["CKB"] });
     expect(listingChange(d, { ...d, tags: ["CKB"] })).toEqual({ tags: ["CKB"] });
+    expect(listingChange(d, { ...d, minApproved: 3 })).toEqual({ minApproved: 3 });
+    // Neither does who can join: a locked budget stays as it is.
+    expect(draftTerms({ ...d, minApproved: 3 })).toBe(draftTerms(d));
   });
 
   it("opens a campaign from before the list as link only, with the tags it has", () => {

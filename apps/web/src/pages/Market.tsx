@@ -22,7 +22,7 @@ const PROOF_ICON: Record<ProofType, IconName> = { recording: "video", screenshot
 const PROOF_SHORT: Record<ProofType, string> = { recording: "Screen recording", screenshot: "Screenshots", text: "Written answer", link: "A link", payment: "Pay in the app", confirm: "Checked by the app" };
 const DEVICE_SHORT = { phone: "On a phone", desktop: "On a computer", both: "Phone and computer" } as const;
 const PAYS = ["0.5", "1", "2", "5", "10"];
-const FILTERS = ["q", "group", "tag", "proof", "device", "min"] as const;
+const FILTERS = ["q", "group", "tag", "proof", "device", "min", "for"] as const;
 
 /** The same list needs the same request, whatever order the address has its filters in. */
 function queryOf(params: URLSearchParams): string {
@@ -62,7 +62,7 @@ export function Market() {
         Open campaigns with a place free and the money for it already locked. Each step is paid as soon as it is approved.
       </PageHead>
 
-      <Filters data={data} params={params} onChange={set} />
+      <Filters data={data} params={params} onChange={set} tester={me?.account.role === "tester"} />
 
       {res.state.status === "error" ? (
         <div className="card">
@@ -118,7 +118,7 @@ export function Market() {
   );
 }
 
-function Filters({ data, params, onChange }: { data: MarketDto | null; params: URLSearchParams; onChange: (c: Record<string, string | null>) => void }) {
+function Filters({ data, params, onChange, tester }: { data: MarketDto | null; params: URLSearchParams; onChange: (c: Record<string, string | null>) => void; tester: boolean }) {
   const [text, setText] = useState(params.get("q") ?? "");
   const asked = params.get("q") ?? "";
   const sent = useRef(asked);
@@ -161,6 +161,7 @@ function Filters({ data, params, onChange }: { data: MarketDto | null; params: U
           onChange={(device) => onChange({ device })}
         />
         <Pick label="Pay per tester" value={params.get("min")} any="Any pay" options={PAYS.map((p) => [p, `$${p} or more`])} onChange={(min) => onChange({ min })} />
+        {tester ? <Pick label="Who can join" value={params.get("for")} any="Any record" options={[["me", "I can join"]]} onChange={(v) => onChange({ for: v })} /> : null}
         <Pick label="Sort" value={params.get("sort")} any={SORT_LABEL.newest} options={MARKET_SORTS.filter((s) => s !== "newest").map((s) => [s, SORT_LABEL[s]])} onChange={(sort) => onChange({ sort })} />
       </div>
       {data && data.groups.length ? (
@@ -269,7 +270,7 @@ function Card({ c, onTag }: { c: MarketCampaignDto; onTag: (slug: string) => voi
         {names.slice(0, 3).join(", ")}
         {names.length > 3 ? ` and ${names.length - 3} more` : ""}
       </p>
-      {c.proofs.length || c.device !== "any" ? (
+      {c.proofs.length || c.device !== "any" || c.minApproved ? (
         <ul className="market-facts small">
           {c.proofs.map((p) => (
             <li key={p}>
@@ -281,6 +282,12 @@ function Card({ c, onTag }: { c: MarketCampaignDto; onTag: (slug: string) => voi
             <li>
               <Icon name={c.device === "phone" ? "phone" : "monitor"} size={14} />
               {DEVICE_SHORT[c.device]}
+            </li>
+          ) : null}
+          {c.minApproved ? (
+            <li className={c.fits ? undefined : "is-missing"}>
+              <Icon name="award" size={14} />
+              {plural(c.minApproved, "approved step")} asked for
             </li>
           ) : null}
         </ul>

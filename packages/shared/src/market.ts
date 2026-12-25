@@ -38,6 +38,10 @@ export interface MarketCampaignDto {
   sampleMerchant: boolean;
   /** The viewer has a place in it. */
   joined: boolean;
+  /** Approved steps a new tester must have; 0 when everybody can join. */
+  minApproved: number;
+  /** The viewer has them. */
+  fits: boolean;
 }
 
 export const MARKET_SORTS = ["newest", "pay", "places", "ending"] as const;
@@ -56,6 +60,8 @@ export const MarketQuery = z.object({
   device: flag(DEVICES),
   /** Pays at least this many dollars per tester. */
   min: z.coerce.number().min(0).max(10_000).optional().catch(undefined),
+  /** me: only campaigns the viewer has the record for. */
+  for: flag(["me"]),
   sort: z.enum(MARKET_SORTS).catch("newest").default("newest"),
   offset: z.coerce.number().int().min(0).max(10_000).catch(0).default(0),
 });
@@ -98,6 +104,7 @@ export function inMarket(c: MarketCampaignDto, q: MarketQuery): boolean {
   if (q.proof && !c.proofs.includes(q.proof)) return false;
   if (q.device && q.device !== "any" && c.device !== "any" && c.device !== q.device) return false;
   if (q.min && c.perTesterUsd < q.min) return false;
+  if (q.for === "me" && !c.fits) return false;
   if (!q.q) return true;
   const text = words([c.title, c.builderName, c.appHost, ...c.tags.map((t) => t.label), ...c.steps.map((s) => s.title)].join("\n"));
   return words(q.q).split(/\s+/).every((w) => text.includes(w));

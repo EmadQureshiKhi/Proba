@@ -1,4 +1,4 @@
-import type { PayoutDto, SubmissionDto, TaskFeedDetailDto } from "@proba/shared";
+import type { PayoutDto, SubmissionDto, TaskFeedDetailDto, TrackRecordDto } from "@proba/shared";
 import { Link } from "react-router";
 import { me as meApi } from "../../api/endpoints";
 import { useStreamEvents } from "../../api/stream";
@@ -6,7 +6,7 @@ import { useResource } from "../../api/useResource";
 import { useAuth } from "../../auth/AuthProvider";
 import { useTitle } from "../../app/guards";
 import { STEP_ICON } from "../../lib/campaignDraft";
-import { fmtLatency, fmtRelative, secondsBetween, toBig } from "../../lib/format";
+import { fmtDate, fmtLatency, fmtRelative, secondsBetween, toBig } from "../../lib/format";
 import { blendedRate } from "../../lib/rate";
 import { chipFor } from "../../wallet/phases";
 import { useWallet } from "../../wallet/WalletProvider";
@@ -21,6 +21,7 @@ interface Data {
   tasks: TaskFeedDetailDto;
   payouts: PayoutDto[];
   subs: SubmissionDto[];
+  record: TrackRecordDto;
 }
 
 /** The tester's home: what to do next, what they earned, and their wallet, from the same data as the other pages. */
@@ -29,8 +30,8 @@ export function Overview() {
   const { me } = useAuth();
   const { state: wallet } = useWallet();
   const res = useResource<Data>("tester-overview", async () => {
-    const [tasks, p, s] = await Promise.all([meApi.tasks(), meApi.payouts(), meApi.submissions()]);
-    return { tasks, payouts: p.payouts.filter((x) => x.kind !== "refund"), subs: s.submissions };
+    const [tasks, p, s, record] = await Promise.all([meApi.tasks(), meApi.payouts(), meApi.submissions(), meApi.record()]);
+    return { record, tasks, payouts: p.payouts.filter((x) => x.kind !== "refund"), subs: s.submissions };
   });
   useStreamEvents(["payout.paid", "payout.updated", "submission.decided", "campaign.updated", "campaign.closed"], () => void res.reload());
   const { state } = res;
@@ -179,6 +180,38 @@ export function Overview() {
               <Link to="/wallet" className="btn btn-sm">
                 Open wallet
               </Link>
+            </div>
+          </section>
+
+          <section className="card" aria-labelledby="record-h">
+            <div className="card-head">
+              <h2 id="record-h" className="section-title">
+                Your record
+              </h2>
+              {d ? <span className="small ink-2">Since {fmtDate(d.record.since)}</span> : null}
+            </div>
+            <div className="card-body stack stack-3">
+              {!d ? (
+                <Skeleton h={72} />
+              ) : (
+                <dl className="record-figures">
+                  <div>
+                    <dt>Approved</dt>
+                    <dd>{d.record.approved}</dd>
+                  </div>
+                  <div>
+                    <dt>Rejected</dt>
+                    <dd>{d.record.rejected}</dd>
+                  </div>
+                  <div>
+                    <dt>Campaigns</dt>
+                    <dd>{d.record.campaigns}</dd>
+                  </div>
+                </dl>
+              )}
+              <p className="small ink-2">
+                Builders see these numbers beside your work, and some ask for a few approved steps before you can join. <Link to="/campaigns?for=me">Campaigns you can join</Link>
+              </p>
             </div>
           </section>
 

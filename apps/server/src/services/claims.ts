@@ -9,7 +9,7 @@
  * occurrence for good; an expired or released claim is revived on the next claim of the same key.
  */
 import { randomInt } from "node:crypto";
-import { ACCOUNTS_PER_BROWSER, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, START_AGAIN_S, TEMPLATES, type LostPlaceDto, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, usdToShannons } from "@proba/shared";
+import { ACCOUNTS_PER_BROWSER, MAX_OPEN_STEPS, MAX_STARTS, MAX_WRONG_ANSWERS, START_AGAIN_S, TEMPLATES, type LostPlaceDto, type ReproductionTargetDto, type TaskBlockedReason, type TaskFeedDetailDto, type TaskFeedStepDto, tooFewApproved, usdToShannons } from "@proba/shared";
 import type { Ctx } from "../context.js";
 import { sql, type Db, type Tx } from "../db/index.js";
 import type { Account, Campaign, Claim, Enrollment, StepDef } from "../db/types.js";
@@ -23,7 +23,7 @@ import { claimOpen, expireOverdue, lateUntil } from "./late.js";
 import { pausedMs, pausesOf, type Pause } from "./pause.js";
 import { claimDto, stepDto } from "./dto.js";
 import { freePlaces, makeRoomInTx, placesOf } from "./places.js";
-import { blockedBy, isBlocked } from "./testers.js";
+import { approvedSteps, blockedBy, isBlocked } from "./testers.js";
 import { deleteUpload } from "./evidence.js";
 import { isDaily, noTriesLeft } from "./proofs.js";
 
@@ -76,6 +76,9 @@ export async function enroll(ctx: Ctx, account: Account, campaignId: string, met
     if ((await othersInBrowser(tx, c.id, account.id)) >= allowed) {
       throw conflict("browser_limit", allowed === 1 ? "Another account used in this browser already joined this campaign. Each person tests it once." : `${allowed} accounts used in this browser already joined this campaign, which is the most it can have.`);
     }
+    // Whoever had a place before met the builder's terms of that day.
+    const tooFew = c.min_approved && !existing ? tooFewApproved(c.min_approved, await approvedSteps(tx, account.id)) : null;
+    if (tooFew) throw conflict("too_few_approved", tooFew);
     if (!(await makeRoomInTx(tx, c, now))) throw conflict("campaign_full", "This campaign has all the testers it needs.");
     if (existing) {
       const again = await tx.updateTable("enrollment").set({ status: "active", active_since: now, released_at: null, ip: meta.ip, ip_country: meta.country }).where("id", "=", existing.id).returningAll().executeTakeFirstOrThrow();
@@ -415,7 +418,7 @@ export async function taskFeed(ctx: Ctx, account: Account, now: Date): Promise<T
           .groupBy("step_def_id")
           .execute(),
         campaignBudget(ctx.db, c.id),
-        publicCampaignDto(ctx.db, c, account.id, now),
+        publicCampaignDto(ctx.db, c, account, now),
         pausesOf(ctx.db, c.id),
         ctx.db.selectFrom("app_problem").selectAll().where("campaign_id", "=", c.id).where("tester_id", "=", account.id).orderBy("created_at", "desc").execute(),
       ]);

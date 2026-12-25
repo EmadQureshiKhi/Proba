@@ -39,7 +39,7 @@ const OVERVIEW = `Proba pays real testers per verified step over Fiber Network (
 - An approved step is paid by Proba's hub to an invoice the tester's own node issued, whose description carries the evidence hash; the receipt shows the payment hash and the preimage that proves it.
 - At close, unused tranches are cancelled and the unused part of a settled tranche is refunded to the builder.
 - Policy enforced in code: no step may reward a rating, a review, a follow or a public install.
-- A builder can put a campaign on the public list of open campaigns, with up to 5 tags, or share it by link only.
+- A builder can put a campaign on the public list of open campaigns, with up to 5 tags, or share it by link only, and can ask new testers for a number of approved steps (minApproved).
 Use find_campaigns for campaigns that take testers now, get_live_stats for live numbers, get_campaign and get_public_report for any public campaign by its slug, get_step_rules for the rules, and verify_preimage to check a receipt yourself.`;
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });

@@ -23,7 +23,7 @@ import {
   type TagGroup,
 } from "@proba/shared";
 import { SAMPLE_MERCHANT_PUBKEY, budgetOf, getDb, type MCampaign } from "./db";
-import { isBlocked, slotsLeft } from "./places";
+import { isBlocked, slotsLeft, trackRecord } from "./places";
 import { liveUuid } from "./util";
 
 export interface MTag {
@@ -111,6 +111,8 @@ export function market(q: MarketQuery): MarketDto {
         demo: c.demo,
         sampleMerchant: c.appNodePubkey === SAMPLE_MERCHANT_PUBKEY,
         joined: Boolean(me && c.enrolled.includes(me.id)),
+        minApproved: c.minApproved ?? 0,
+        fits: !c.minApproved || Boolean(me && (c.enrolled.includes(me.id) || trackRecord(me.id).approved >= c.minApproved)),
       };
     });
   return marketPage(list, q.tag ? { ...q, tag: tagsAsked(q).map((s) => known(s).mergedInto ?? s).join() } : q);
